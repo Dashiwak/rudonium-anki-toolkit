@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Читает допустимые направления синхронизации для полей и сопоставляет их с типом записи.
+ * Автоматически сформированные значения требуют отдельного учёта при обратной записи.
+ */
 export type BidirectionalFieldDirection = 'both' | 'to-anki' | 'to-obsidian'
 
 export interface BidirectionalFieldRule {

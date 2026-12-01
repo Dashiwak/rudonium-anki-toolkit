@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Элементы управления оптимизацией изображений. Сохранённые параметры проходят проверку в
+ * image-optimizer перед использованием при экспорте.
+ */
 import { Setting } from 'obsidian'
 import type { ToggleComponent } from 'obsidian'
 import type MyPlugin from '../main'
@@ -48,8 +52,9 @@ export function installImageOptimizationSettings(container: HTMLElement, plugin:
         row.addToggle(toggle => {
             toggles.set(key, toggle)
             toggle.onChange(value => {
+                const stored = readImageOptimization(plugin.settings.IMAGE_OPTIMIZATION)
+                if (value === (stored[key] || key === 'keepOriginal' && choosingOriginalsFolder)) return
                 if (key === 'keepOriginal') {
-                    const stored = readImageOptimization(plugin.settings.IMAGE_OPTIMIZATION)
                     choosingOriginalsFolder = value && !isAbsoluteFolder(stored.originalsFolder)
                     if (choosingOriginalsFolder) {
                         feedback = undefined

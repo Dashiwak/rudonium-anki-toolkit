@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Вычисляет вставку именованного поля в карточку-страницу. Значение может содержать несколько
+ * строк, Markdown или блок кода, поэтому важны окружающие переносы.
+ */
 import type { BidirectionalBlock } from './bidirectional-blocks'
 import type { PageCard } from './page-card'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'

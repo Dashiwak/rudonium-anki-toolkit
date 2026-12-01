@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Создаёт резервные копии колоды и коллекции. Для изменения состава копии сначала определите
+ * активный профиль, затем проследите проверку уже записанного архива.
+ */
 import { files as fs, paths as path, fileErrorCode } from './desktop-io'
 import type { DesktopFiles as NodeFiles, DesktopPaths as NodePath, FileStat } from './desktop-io'
 import * as AnkiConnect from './anki'

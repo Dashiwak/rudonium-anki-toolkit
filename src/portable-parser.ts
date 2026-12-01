@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Объединяет настройки парсера с текстом заметки и метаданными. Аудит и предпросмотр должны
+ * использовать те же правила разметки и владения полями, что обычный экспорт.
+ */
 import { pageContentTags } from './page-frontmatter'
 import { knowledgeBulletExpression, isKnowledgeBullet, isKnowledgeRule, currentCardExpression, remNoteExpression } from './card-format-presets'
 import { makeSpanOverlap } from './markdown-pipeline'
@@ -15,6 +19,7 @@ import { parseYaml } from 'obsidian'
 import type { App, CachedMetadata, TAbstractFile, TFile, TFolder } from 'obsidian'
 import { readCardTagOverride, reconcileCardTags } from './bidirectional-markdown'
 import { legacyFieldSections } from './legacy-field-sections'
+import { linkedSectionBlock, readSectionCards } from './section-cards'
 import { pageBlock, pageHeading, findPresetBlocks, presetReaders, readPageCard } from './page-card'
 import type { BidirectionalBlock } from './bidirectional-blocks'
 import { explicitBlockNamedFields, findBidirectionalBlocks, isWritableBlockExtraName } from './bidirectional-blocks'
@@ -23,6 +28,7 @@ import { pageFieldIsAvailable } from './page-named-fields'
 import type { OneWayNamedLayout } from './oneway-history'
 import { commentSpans, typeInExplicitMatch } from './card-export-diagnostics'
 import { linkFieldsToCard } from './card-source-link-fields'
+import { sourceSuffixes } from './bidirectional-source-fields'
 import * as markdownPatterns from './constants'
 import type { CustomRegexpOptions } from './custom-regexp-worker'
 import { parentFolderPath, resolveFolderDeck } from './deck-routes'
@@ -127,6 +133,12 @@ export function applyAuthoredTags(scanned: AllFile, content: string, bullets: re
         else {
             const readers = presetReaders(cardExpressions.get(scanned) ?? {})
             if (readers.length) additional = findPresetBlocks(content, readers, findIdMarkers(content, syntax), undefined, syntax)
+        }
+    }
+    if (scanned.sectionCards && content.includes('anki-bidirectional-tags:')) {
+        for (const section of scanned.sectionCards) {
+            const block = linkedSectionBlock(section)
+            if (block) additional.push(block)
         }
     }
     const overrides = authoredCardTagOverrides(content, bullets, syntax, additional)
@@ -447,7 +459,7 @@ export async function parsePortableMarkdown(app: App, data: ParsedSettings, file
     scanned.idDateWarnings = collectAnkiIdDateWarnings(content, options.syntax)
     const sourceDateWarningCount = scanned.idDateWarnings.length
     if (options.audit) scanned.auditNoteRanges = []
-    if (options.preview || options.trackRanges || data.export_rules?.length) scanned.previewCandidates = []
+    if (options.preview || options.trackRanges || options.audit || data.export_rules?.length) scanned.previewCandidates = []
     const { noteTypes, syntax } = options
     if (noteTypes) scanned.acceptExplicitType = (source, inline) => {
         const declared = typeInExplicitMatch(source, inline, syntax)
@@ -462,7 +474,7 @@ export async function parsePortableMarkdown(app: App, data: ParsedSettings, file
         return model ? [{ ...bullet, model, ...(view && { start: view.toParsed(bullet.start), end: view.toParsed(bullet.end) }) }] : []
     })
     scanned.pageCard = readPageCard(parserText, data.custom_regexps, syntax, data.page_model) ?? null
-    await scanned.scanFile(options.regexpOptions)
+    await scanned.scanFile(options.regexpOptions, syntax)
     if (view) {
         for (const candidate of scanned.previewCandidates ?? []) {
             candidate.start = view.toRaw(candidate.start)
@@ -482,6 +494,7 @@ export async function parsePortableMarkdown(app: App, data: ParsedSettings, file
         }
         if (scanned.markdownWarningLines?.length) scanned.markdownWarningLines = scanned.markdownWarningLines.map(view.toRawLine)
         for (const warning of scanned.idDateWarnings.slice(sourceDateWarningCount)) warning.line = view.toRawLine(warning.line)
+        if (scanned.sectionCards) scanned.sectionCards = readSectionCards(content, data.custom_regexps, undefined, syntax)
         if (scanned.pageCard) scanned.pageCard = readPageCard(content, data.custom_regexps, syntax, data.page_model) ?? null
         scanned.original_file = content
         scanned.file = content
@@ -506,11 +519,26 @@ export async function parsePortableMarkdown(app: App, data: ParsedSettings, file
         const layout = oneWayNamedLayout(scanned, candidate, data, syntax)
         if (layout) candidate.namedLayout = layout
     }
-    if (url) {
-        for (const { identifier, note } of scanned.notes_to_edit) {
-            note.fields = linkFieldsToCard(note.fields, url, app.vault.getName(), file.path, identifier,
-                data.file_link_fields?.[note.modelName])
+    const linkedCandidates = new Map(scanned.previewCandidates?.map(card => [card.note, card]))
+    for (const { identifier, note } of scanned.notes_to_edit) {
+        const link = data.file_link_fields?.[note.modelName], context = data.context_fields?.[note.modelName]
+        if (url) note.fields = linkFieldsToCard(note.fields, url, app.vault.getName(), file.path, identifier, link)
+        if (!link && !context) continue
+        const candidate = linkedCandidates.get(note)
+        const suffixes = sourceSuffixes(note.fields, identifier, file.path, data.vault_name,
+            data.add_file_link ? link : undefined, data.add_context ? context : undefined)
+        const authored = new Set<string>()
+        for (const name of new Set([link, context])) {
+            if (!name || !Object.hasOwn(note.fields, name)) continue
+            const value = note.fields[name]
+            const body = suffixes?.[name] ? value.slice(0, -suffixes[name].length) : value
+            if (body || name === data.fields_dict[note.modelName]?.[0] || candidate?.authoredFields?.includes(name) ||
+                scanned.pageCard?.namedFields?.has(name) || candidate?.explicitNoteBlock &&
+                content.slice(candidate.start, candidate.end).split(/\r?\n/u).some(line => line.startsWith(name + ':'))) authored.add(name)
         }
+        scanned.linkedSourceFields ??= new Map()
+        scanned.linkedSourceFields.set(identifier, { vault: data.vault_name, path: file.path, id: identifier,
+            file: link, context, suffixes, authored })
     }
     if (options.preview) {
         const bounds = frontmatterBounds(content)

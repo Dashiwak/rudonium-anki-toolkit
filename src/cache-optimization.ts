@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Определяет устаревшие пути и повторяющиеся ссылки в кеше. Перед удалением записи проверяется,
+ * что соответствующий файл действительно исчез.
+ */
 import type { Vault } from 'obsidian'
 import type { MediaIndex } from './media-sync'
 

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Модифицирует методы исходного FileManager через синтаксическое дерево TypeScript. Имя класса и
+ * сигнатура искомого метода проверяются до замены тела.
+ */
 "use strict";
 
 function patchManager(source, ts) {
@@ -81,6 +85,9 @@ function patchManager(source, ts) {
     trashDeletedPages = false
     private absentDeletes = new Set<number>()
     private readonly deleteEffects = new WeakMap<AllFile, ReadonlyMap<number, LocalDeleteEffect>>()
+    planningIssuePolicy?: (message: string) => { id: number; code: ExportCardIssue["code"]; stop: boolean } | undefined
+    checkIssuesBeforeMedia = false
+    planningStopped = false
     beforeMutation?: () => Promise<BackupCheck>
     ankiProfile?: string
     checkAnkiProfile?: (confirmCommitted?: boolean) => Promise<string>
@@ -88,6 +95,7 @@ function patchManager(source, ts) {
     recoveryIdMarkers?: (text: string) => readonly { id: number }[]
     onWriteRequest?: (answered: boolean) => void
     onConfirmedNote?: (action: Exclude<ExportConfirmedAction, 'unsuspend' | 'normalize'> | 'resume', id: number) => void
+    onMediaChanged?: (destination: 'Anki' | 'Obsidian', path: string) => void
     onSyncChange?: (row: Omit<SyncHistoryChange, 'profile' | 'mode'>) => void
     private readonly moveOwners = new WeakMap<AnkiConnect.AnkiConnectRequest, number>()
     private readonly deletedFields = new Map<number, [string, string][]>()
@@ -761,6 +769,7 @@ function checkFastResponses(
                 deckRule: portableCardExportRuleRoute(note) ?? deckRule,
                 modelName: note.modelName,
                 authoredFields: authoredFieldNames(file, candidates.get(identifier), note.fields),
+                sourceFields: file.linkedSourceFields?.get(identifier),
                 namedLayout: candidates.get(identifier)?.namedLayout,
                 repairedPair: file.separatorRepairs?.has(note) ? this.data.fields_dict[note.modelName]?.slice(0, 2) : undefined,
                 sharedPageFields: file.pageCard?.sharedFields ? [...file.pageCard.sharedFields.values.keys()] : undefined,
@@ -784,14 +793,28 @@ function checkFastResponses(
             list.push(detail);
             this.previewDeckMoves.set(path, list);
         } : undefined;
-        const pathsById = new Map(notes.map(note => [note.id, note.path] as const));
-        this.existingChanges = await prepareExistingNoteChanges(notes, (path, message) => this.retry(path, message),
+        const sourcesById = new Map(notes.map(note => [note.id, note] as const));
+        const markerLines = new Map<string, Map<number, number>>();
+        const report = (path: string, message: string) => {
+            const issue = this.planningIssuePolicy?.(message);
+            if (!issue) { this.retry(path, message); return; }
+            if (issue.stop) this.planningStopped = true;
+            if (this.retryMessages.has(path + ": " + message)) return;
+            let lines = markerLines.get(path);
+            if (!lines) {
+                const file = this.ownFiles.find(source => source.path === path);
+                lines = new Map((file ? findIdMarkers(file.original_file, this.diagnosticSyntax) : []).map(marker => [marker.id, marker.line] as const));
+                markerLines.set(path, lines);
+            }
+            this.recordCardIssue(path, { code: issue.code, id: issue.id, deck: sourcesById.get(issue.id)?.deck, line: lines.get(issue.id) ?? 1, message });
+        };
+        this.existingChanges = await prepareExistingNoteChanges(notes, report,
             this.linkedSnapshots, onDeckMove, {
                 history: this.oneWayHistory,
                 allowDeckMoves: collectDeckMoves,
                 capture: includeDeckDetails ? undefined : receipt => this.oneWayReceipts.push(receipt),
                 onFieldConflict: conflict => {
-                    const path = pathsById.get(conflict.id);
+                    const path = sourcesById.get(conflict.id)?.path;
                     if (!path) return;
                     const list = this.previewFieldConflicts.get(path) ?? [];
                     list.push(conflict);
@@ -1400,8 +1423,12 @@ function checkFastResponses(
         const writableMedia = (plan: MediaPlan) => plan.notes.some(path =>
             ready.has(path) && !mediaProblems.has(path) && !pendingTagged.has(path) && !duplicateMediaOnly.has(path));
         let backedUpProfile: string | undefined;
-        if (this.beforeMutation && !this.stopAfterPacket?.() && media.some(plan => mediaWillWrite(plan) &&
-            writableMedia(plan))) {
+        const writesMedia = (this.beforeMutation || this.checkIssuesBeforeMedia) && media.some(plan => writableMedia(plan) && mediaWillWrite(plan));
+        if (writesMedia && this.checkIssuesBeforeMedia && !this.stopAfterPacket?.()) {
+            await this.prepareExistingUpdates();
+            if (this.planningStopped) return new Set<string>();
+        }
+        if (this.beforeMutation && !this.stopAfterPacket?.() && writesMedia) {
             await verifyProfile();
             backedUpProfile = (await this.beforeMutation()).profile;
             for (const file of allowed) if (ready.has(file.path) && !current(file)) ready.delete(file.path);
@@ -1420,7 +1447,7 @@ function checkFastResponses(
             }, backedUpProfile ?? profile, verifyProfile, this.onWriteRequest, this.onSyncChange && ((plan, filename) => {
                 for (const path of plan.notes) this.onSyncChange?.({ action: 'media', direction: 'to-anki', path,
                     title: filename, fields: [{ name: 'Checksum', before: plan.remoteBefore ?? undefined, after: plan.record.digest }] });
-            }));
+            }), this.onMediaChanged);
         if (profileProblem()) {
             retryPaths(ready, "export stopped during attachment checks");
             return sentPaths;
@@ -1432,6 +1459,7 @@ function checkFastResponses(
         this.applyMediaAliases(verifiedMedia, allowed);
         if (media.length) this.linkedSnapshots.clear();
         await this.prepareExistingUpdates();
+        if (this.planningStopped) return sentPaths;
         const eligible = () => allowed.filter(file => ready.has(file.path) && !mediaProblems.has(file.path) &&
             !this.blockedUpdates.has(file.path) && current(file));
         let exportFiles = eligible();
@@ -1458,6 +1486,7 @@ function checkFastResponses(
             if (check.created) {
                 this.linkedSnapshots.clear();
                 await this.prepareExistingUpdates();
+                if (this.planningStopped) return sentPaths;
                 exportFiles = eligible();
             }
         }

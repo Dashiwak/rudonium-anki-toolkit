@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Описывает используемые настольные операции с путями, файлами и хешами. Эта граница позволяет
+ * подставлять файловую систему в автоматических проверках.
+ */
 import { constants, createReadStream, promises } from 'node:fs'
 import * as paths from 'node:path'
 import * as hashes from 'node:crypto'

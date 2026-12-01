@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Распознаёт исходники Anki Exporter и Anki AST Sync. Маркеры внутри ограждённого кода должны
+ * оставаться частью примера или ответа.
+ */
 import { parseYaml } from 'obsidian'
 import { splitMigrationMarkdown, withoutMigrationKeys } from './migration-markdown'
 import type { MigrationAdapter, MigrationCandidate, MigrationContext } from './page-migration-context'

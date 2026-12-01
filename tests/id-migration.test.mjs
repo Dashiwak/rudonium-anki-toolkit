@@ -28,6 +28,7 @@ const linkedFile = join(temporary, 'image-receipts.mjs');
 writeFileSync(linkedFile, 'export const setImageReceiptDirectory = (app, folder) => { app.receiptDirectory = folder };');
 writeFileSync(hostFile, `
 const createClassList = ${createClassList}
+export const getLanguage = () => globalThis.testObsidianLanguage ?? 'en';
 export const modals = [];
 export const notices = [];
 export class FileSystemAdapter { constructor(root) { this.root = root } getBasePath() { return this.root } }
@@ -167,10 +168,13 @@ try {
     await until(() => current()?.contentEl.textContent.includes('Anki IDs recorded in the previous index: 2'));
     assert.deepEqual(readdirSync(regular.target), []);
     assert.equal(monitors.size, 0);
+    assert.equal(current().titleEl.textContent, 'First launch of Rudonium');
+    assert.match(current().contentEl.textContent,/Copy settings from Obsidian to Anki to Rudonium\?/);
+    assert.ok(current().contentEl.children.some(el => el.tag === 'details'));
     current().close();
     regular.plugin.migrationRibbon.open();
     await until(() => !!current());
-    click('Use existing settings');
+    click('Copy settings');
     await until(() => regular.starts() === 1 && !current());
     assert.equal(regular.plugin.migrationRibbon.removed, true);
     for (const path of names) assert.deepEqual(readFileSync(join(regular.target, path)), readFileSync(join(regular.source, path)));
@@ -199,7 +203,7 @@ try {
         tick();
         const expectedId = bothEnabled ? previous : oldId;
         await until(() => current()?.contentEl.textContent.includes('Source plugin folder: ' + expectedId));
-        click('Use existing settings');
+        click('Copy settings');
         await until(() => switched.starts() === 1 && !current());
         assert.deepEqual(readFileSync(join(switched.target, 'data.json')),
             readFileSync(join(switched.config, 'plugins', expectedId, 'data.json')));
@@ -208,7 +212,7 @@ try {
 
     const retry = fixture(true, attempt => { if (attempt === 1) throw new Error('temporary settings read failure'); });
     await retry.pause();
-    click('Use existing settings');
+    click('Copy settings');
     await until(() => current()?.contentEl.textContent.includes('temporary settings read failure'));
     assert.equal(retry.plugin.migrationRibbon.removed, false);
     assert.deepEqual(readFileSync(join(retry.source, 'data.json')), readFileSync(join(retry.target, 'data.json')));
@@ -220,7 +224,7 @@ try {
     const stale = fixture();
     assert.equal(await stale.pause(), true);
     writeFileSync(join(stale.source, 'data.json'), JSON.stringify({ ...sourceState, 'File Hashes': { 'other.md': 'new' } }));
-    click('Use existing settings');
+    click('Copy settings');
     await until(() => current().contentEl.textContent.includes('Migration could not finish'));
     assert.deepEqual(readdirSync(stale.target), []);
     current().close();
@@ -239,6 +243,9 @@ try {
     await until(() => resumed.starts() === 1 && !current());
     assert.deepEqual(readFileSync(join(resumed.target, 'data.json')), settings);
     assert.equal(readFileSync(join(resumed.target, 'fast-scan-index.json'), 'utf8'), index);
+    assert.equal(existsSync(join(resumed.target,'rupos-migration-pending.json')), false);
+    assert.equal(existsSync(join(resumed.target,'rudonium-migration-complete.json')), true);
+    assert.equal(await resumed.pause(),false);
     console.log('PASS interrupted import resumes with verified files and preserves the existing copy');
 
     const existing = fixture();
@@ -266,12 +273,12 @@ try {
     writeFileSync(join(predecessor,'rupos-migration-pending.json'), JSON.stringify({ member:'old upstream plan' }));
     assert.equal(await fromFork.pause(), true);
     assert.match(current().contentEl.textContent, /Source plugin folder: rupos-anki-toolkit/);
-    click('Use existing settings');
+    click('Copy settings');
     await until(() => fromFork.starts() === 1 && !current());
     assert.deepEqual(JSON.parse(readFileSync(join(fromFork.target,'data.json'))),metadata);
     for (const name of deep) assert.deepEqual(readFileSync(join(fromFork.target,name)),readFileSync(join(predecessor,name)));
     for (const name of ['manifest.json','main.js','styles.css','unrelated.txt']) assert.equal(existsSync(join(fromFork.target,name)),false);
-    assert.equal(JSON.parse(readFileSync(join(fromFork.target,'rupos-migration-complete.json'))).sourceId,previous);
+    assert.equal(JSON.parse(readFileSync(join(fromFork.target,'rudonium-migration-complete.json'))).sourceId,previous);
     console.log('PASS previous fork wins over upstream; settings extras, operation journals, receipts, archive baselines and binary backups are retained');
 
     const partial = fixture();
@@ -335,9 +342,9 @@ try {
     console.log('PASS installing the new manifest in the former folder stops before writing');
 
     const cleanChoice=fixture();
-    assert.equal(await cleanChoice.pause(),true);click('Use new settings');
+    assert.equal(await cleanChoice.pause(),true);click('Start with defaults');
     await until(()=>cleanChoice.starts()===1&&!current());
-    assert.equal(JSON.parse(readFileSync(join(cleanChoice.target,'rupos-migration-complete.json'))).mode,'fresh');
+    assert.equal(JSON.parse(readFileSync(join(cleanChoice.target,'rudonium-migration-complete.json'))).mode,'fresh');
     assert.equal(existsSync(join(cleanChoice.target,'data.json')),false);
     assert.equal(await cleanChoice.pause(),false);
     console.log('PASS explicitly choosing fresh settings skips copying and does not reopen migration on restart');
@@ -363,7 +370,7 @@ try {
     const originalLink = fsp.link;
     try {
         fsp.link = async () => { throw Object.assign(new Error('unsupported'),{code:'ENOTSUP'}); };
-        assert.equal(await fallback.pause(),true);click('Use existing settings');
+        assert.equal(await fallback.pause(),true);click('Copy settings');
         await until(()=>fallback.starts()===1&&!current());
         assert.deepEqual(readFileSync(join(fallback.source,'data.json')),readFileSync(join(fallback.target,'data.json')));
         console.log('PASS an unsupported hard-link operation falls back to verified exclusive copy');
@@ -379,11 +386,11 @@ try {
             if (!intercepted && args[0]===join(halted.source,'data.json')) { intercepted=true; halted.plugin.disposeMigration(); }
             return result;
         };
-        click('Use existing settings');
+        click('Copy settings');
         await until(()=>intercepted&&!current());
         await until(()=>!readdirSync(halted.target).some(file=>file.includes('migration-stage-')));
         assert.equal(halted.starts(),0);
-        assert.deepEqual(readdirSync(halted.target),['rupos-migration-pending.json']);
+        assert.deepEqual(readdirSync(halted.target),['rudonium-migration-pending.json']);
         console.log('PASS unloading during copy leaves a resumable checkpoint and does not publish unfinished state');
     } finally { fsp.copyFile = originalCopyFile; }
     assert.equal(await halted.pause(),true);click('Resume migration');await until(()=>halted.starts()===1&&!current());
@@ -391,7 +398,7 @@ try {
     const withCards = fixture();
     assert.equal(await withCards.pause(), true);
     assert.ok(!current().contentEl.children.some(el => el.tag === 'label'));
-    click('Use existing settings');
+    click('Copy settings');
     await until(() => withCards.starts() === 1 && !current());
     assert.ok(existsSync(join(withCards.target,'data.json')));
     console.log('PASS native settings import starts the plugin without offering to convert existing cards');
@@ -399,9 +406,47 @@ try {
     const localized = fixture();
     writeFileSync(join(localized.source,'data.json'),JSON.stringify({...sourceState,settings:{...sourceState.settings,INTERFACE_LANGUAGE:'ru'}}));
     assert.equal(await localized.pause(),true);
-    assert.match(current().contentEl.textContent,/Папка прежнего плагина/);click('Перейти с прежними настройками');
+    assert.match(current().contentEl.textContent,/Папка прежнего плагина/);click('Скопировать настройки');
     await until(()=>localized.starts()===1&&!current());
     console.log('PASS the migration preview uses a saved Russian language preference');
+
+    globalThis.testObsidianLanguage = 'ru-RU';
+    const upstreamRussianHost = fixture();
+    assert.equal(await upstreamRussianHost.pause(),true);
+    assert.equal(current().titleEl.textContent, 'Первый запуск Rudonium');
+    assert.match(current().contentEl.textContent,/Скопировать настройки из Obsidian to Anki в Rudonium\?/);
+    click('Скопировать настройки');
+    await until(()=>upstreamRussianHost.starts() === 1 && !current());
+    assert.deepEqual(readdirSync(upstreamRussianHost.target).sort(), ['data.json', 'rudonium-migration-complete.json']);
+    delete globalThis.testObsidianLanguage;
+    console.log('PASS upstream settings without a language use the actual Obsidian locale');
+
+    for (const mode of ['fresh','copied']) {
+        const upgraded = fixture();
+        const completed = JSON.stringify({version:1, mode, sourceId:oldId});
+        writeFileSync(join(upgraded.target,'rupos-migration-complete.json'), completed);
+        writeFileSync(join(upgraded.target,'rupos-migration-pending.json'), '{}');
+        if (mode === 'copied') writeFileSync(join(upgraded.target,'data.json'), 'existing local configuration');
+        for (let restart = 0; restart < 2; restart++) {
+            assert.equal(await upgraded.pause(), false);
+            assert.equal(current(),undefined);
+            assert.equal(readFileSync(join(upgraded.target,'rudonium-migration-complete.json'),'utf8'),completed);
+            assert.ok(!readdirSync(upgraded.target).some(name=>name.startsWith('rupos-')));
+            if (mode === 'copied') assert.equal(readFileSync(join(upgraded.target,'data.json'),'utf8'),'existing local configuration');
+        }
+    }
+    console.log('PASS previous completed and fresh markers are upgraded once, preserving destination settings and source files');
+
+    const conflictingPlans = fixture();
+    for (const [prefix, payload] of [['rupos','first'], ['rudonium','second']]) {
+        writeFileSync(join(conflictingPlans.target, prefix+'-migration-pending.json'), JSON.stringify({version:2,
+            sourceId:oldId, files:[{path:'data.json',hash:digest(payload)}]}));
+    }
+    assert.equal(await conflictingPlans.pause(),true);
+    assert.match(notices.at(-1),/different transfers/);
+    assert.equal(existsSync(join(conflictingPlans.target,'data.json')),false);
+    assert.equal(readdirSync(conflictingPlans.target).length,2);
+    console.log('PASS conflicting active plans cannot silently replace one another');
 
     const external = fixture();
     const unrelated = join(temporary, 'external.json');

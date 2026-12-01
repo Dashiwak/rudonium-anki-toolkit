@@ -13,7 +13,7 @@ const hash = text => require('node:crypto').createHash('md5').update(text).diges
 const md5 = { hashStr: hash };
 before(async () => {
     const modules = new Map();
-    for (const name of ['cursor-card', 'legacy-field-sections', 'bidirectional-fields', 'archived-card', 'markdown-pipeline', 'image-field-links', 'export-recovery', 'anki-transport', 'suspend-marker', 'suspend-label',
+    for (const name of ['cursor-card', 'card-format-presets', 'legacy-field-sections', 'bidirectional-fields', 'archived-card', 'markdown-pipeline', 'image-field-links', 'export-recovery', 'anki-transport', 'suspend-marker', 'suspend-label',
         'page-frontmatter', 'duplicate-markers', 'id-marker-literals', 'anki-id-marker', 'oneway-suspend', 'export-plan']) {
         const text = readFileSync(overlay.file(name + '.ts'), 'utf8');
         modules.set('./' + name, new vm.SourceTextModule(stripTypeScriptTypes(text, { mode: 'transform' })));

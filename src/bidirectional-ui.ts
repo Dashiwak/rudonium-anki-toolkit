@@ -2,10 +2,16 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает различия по полям и выбранное направление. Подтверждённые пользователем решения
+ * передаются исполнителю синхронизации вместе с контекстом предпросмотра.
+ */
+import { showSyncResultNotice } from './sync-result-notice'
 import { checkedCount } from './sync-outcome'
 import { Modal, Notice } from 'obsidian'
 import type { App } from 'obsidian'
 import { openAuditAnkiNote, openAuditSource, renderFieldComparison } from './sync-difference-ui'
+import type { DuplicateMarkerSyntax } from './duplicate-markers'
 import type { VaultIdLocation } from './vault-id-index'
 import { englishUi, uiDiagnostic } from './interface-language'
 import type { UiText } from './interface-language'
@@ -30,6 +36,7 @@ export interface BidirectionalPreviewChange {
 }
 
 export interface BidirectionalPreviewRow {
+    deck?: string
     id: number
     path: string
     line?: number
@@ -38,13 +45,17 @@ export interface BidirectionalPreviewRow {
     changes: readonly BidirectionalPreviewChange[]
     issues?: readonly string[]
     duplicates?: readonly VaultIdLocation[]
+    issueKind?: import("./sync-outcome").SyncIssueKind
     recoverable?: boolean
+    foldIssue?: boolean
 }
 
 export interface BidirectionalPreview {
+    syntax?: DuplicateMarkerSyntax
     profile: string
     scopeLabel: string
     scanned: number
+    auditSkippedResult?: () => (() => void) | undefined
     previewNewCard?: () => Promise<void>
     mountPreference?: (container: HTMLElement) => () => void
     rows: readonly BidirectionalPreviewRow[]
@@ -152,8 +163,8 @@ class BidirectionalPreviewModal extends Modal {
                     t('No changes to apply.', 'Нет изменений для переноса.'))
             } else status.setText('')
         }
-        const skipped = preview.foldRecoverable ? preview.rows.filter(row => row.recoverable) : []
-        this.showRows(this.contentEl, skipped.length ? preview.rows.filter(row => !row.recoverable) : preview.rows, update)
+        const skipped = preview.foldRecoverable ? preview.rows.filter(row => row.foldIssue ?? row.recoverable) : []
+        this.showRows(this.contentEl, skipped.length ? preview.rows.filter(row => !(row.foldIssue ?? row.recoverable)) : preview.rows, update)
         if (skipped.length) {
             const details = this.contentEl.createEl('details')
             details.createEl('summary', { text: t(`Cards skipped: ${skipped.length}. Obsidian and Anki may be out of sync.`,
@@ -218,7 +229,7 @@ class BidirectionalPreviewModal extends Modal {
             this.controls.push(source, anki)
             source.onclick = () => {
                 if (!this.busy) void this.navigate(source, () =>
-                    openAuditSource(this.app, row, { modal: this, isClosed: () => this.closed }, t))
+                    openAuditSource(this.app, row, { modal: this, isClosed: () => this.closed }, t, this.preview.syntax))
             }
             anki.onclick = () => {
                 if (!this.busy) void this.navigate(anki, () => openAuditAnkiNote(row.id, { active: this.preview.profile }, t))
@@ -235,7 +246,7 @@ class BidirectionalPreviewModal extends Modal {
                     location.onclick = () => {
                         if (!this.busy) void this.navigate(location, () =>
                             openAuditSource(this.app, { ...occurrence, markerLine: occurrence.line },
-                                { modal: this, isClosed: () => this.closed }, t))
+                                { modal: this, isClosed: () => this.closed }, t, this.preview.syntax))
                     }
                 }
             }
@@ -342,10 +353,14 @@ class BidirectionalPreviewModal extends Modal {
             if (this.closed && previews.get(this.app) === this) previews.delete(this.app)
         }
         if (complete && !this.closed) this.close()
-        if (this.closed) new Notice(message)
-        else {
+        const audit = this.preview.auditSkippedResult?.()
+        if (this.closed) {
+            if (audit) showSyncResultNotice(message, t, audit)
+            else new Notice(message)
+        } else {
             status.classList.add('rudonium-text-error')
             status.setText(message)
+            if (audit) status.createEl('button', { text: t('Run Audit', 'Провести аудит') }).onclick = audit
             for (const control of this.controls) if (!this.directionButtons.has(control)) control.disabled = false
         }
     }

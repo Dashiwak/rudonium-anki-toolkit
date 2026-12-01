@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает настройки внешнего вида и положения ID. Массовое преобразование запускается отдельным
+ * действием после просмотра плана.
+ */
 import { Notice, Setting } from 'obsidian'
 import type MyPlugin from '../main'
 import { savePluginDataInOrder, withFastScanReadLock } from './fast-scan'
@@ -34,8 +38,8 @@ export function installIdMarkerSettings(container: HTMLElement, plugin: MyPlugin
         }))
     const pageLocation = () => pageIdLocation(plugin.settings.PAGE_ID_LOCATION)
     const location = new Setting(body).setName(t('ID location for card pages', 'Расположение ID страницы-карточки'))
-        .setDesc(t('Used when a page is first linked or imported. To move an existing ID, run “Move this page ID”.',
-            'Для первой привязки и импорта страницы. Чтобы переместить уже записанный ID, выполните команду «Перенести ID этой страницы».'))
+        .setDesc(t('The selected location applies when a whole page gets its first ID. Use Move page IDs to relocate existing links. Each #anki-section keeps its ID below its heading.',
+            'Здесь будет записан первый ID страницы. Чтобы переместить существующие ID, нажмите «Перенести ID страниц…». У каждого раздела с #anki-section свой ID под заголовком.'))
     const example = body.createEl('details')
     example.createEl('summary', { text: t('Page ID example', 'Пример расположения ID') })
     const sample = example.createEl('pre')

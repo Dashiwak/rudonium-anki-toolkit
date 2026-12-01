@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Сверяет вложения исходных заметок с данными Anki в рамках аудита. Проверяйте принадлежность
+ * выбранной колоде, когда одна ссылка на вложение встречается в нескольких местах.
+ */
 import { TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import * as AnkiConnect from './anki'

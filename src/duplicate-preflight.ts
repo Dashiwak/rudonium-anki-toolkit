@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Проверяет возможные дубли до отправки записей. Сравнение с существующими данными Anki и поиск
+ * нескольких владельцев одного ID выявляют разные ситуации.
+ */
 import { isDuplicateFirstFieldErrorMessage, withAnkiDeadline } from './anki-transport'
 import { sameFieldValue } from './anki-field-value'
 

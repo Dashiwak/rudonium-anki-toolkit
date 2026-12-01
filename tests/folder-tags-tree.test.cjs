@@ -45,6 +45,75 @@ class TFolder {
     constructor(path, ...children) { this.path = path; this.children = children }
 }
 
+test('a saved folder profile reopens with its included and excluded branches and filters the next scan', async () => {
+    const selector = new Element('div')
+    const choose = (root, label) => root.elements().find(el => el.textContent === label)
+    let activeModal, selectProfile, stored
+    class Modal {
+        contentEl = new Element('div')
+        titleEl = new Element('h2')
+        modalEl = new Element('div')
+        open() { activeModal = this; this.onOpen() }
+    }
+    class Setting {
+        constructor(parent) {
+            this.parent = parent
+            this.descEl = parent.createDiv()
+            parent.contains = () => false
+            parent.ownerDocument = { activeElement: null }
+            parent.querySelector = () => null
+        }
+        setName() { return this }
+        setDesc() { return this }
+        addButton(build) {
+            const element = this.parent.createEl('button')
+            build({ setButtonText(text) { element.setText(text); return this },
+                onClick(handler) { element.onclick = handler; return this } })
+            return this
+        }
+        addDropdown(build) {
+            build({ addOption() { return this }, setValue() { return this }, setDisabled() { return this },
+                onChange(handler) { selectProfile = handler; return this } })
+            return this
+        }
+    }
+    const core = new TFolder('0 Core'), words = new TFolder('1 Dictionary'), grammar = new TFolder('2 Grammar')
+    const root = new TFolder('/', core, words, grammar)
+    const files = ['0 Core/A.md', '1 Dictionary/A.md', '2 Grammar/Nested/B.md', 'other.md'].map(path => ({ path }))
+    const plugin = { settings: {}, app: { vault: { getRoot: () => root, getMarkdownFiles: () => files,
+        getAbstractFileByPath: path => root.children.find(folder => folder.path === path) } },
+        async saveData(data) { stored = JSON.stringify(data.settings) } }
+    const lock = (_plugin, run) => run()
+    const modules = await load(['sync-profiles-ui', 'folder-tree', 'sync-profiles'], { Modal, Setting, TFolder,
+        installModalLayout() {}, withFastScanReadLock: lock, savePluginDataInOrder: lock, uiFor: () => (_en, ru) => ru,
+        uiDiagnostic: String }, {}, { crypto: require('node:crypto').webcrypto })
+    const ui = modules['sync-profiles-ui']
+    ui.installSyncProfileSettings(selector, plugin)
+    choose(selector, 'Настроить профили').click()
+    const view = activeModal.contentEl
+    choose(view, 'Создать профиль').click()
+    view.elements().find(el => el.attr.type === 'text').value = 'Тест'
+    for (const [folder, rule] of [[core, 'exclude'], [words, 'include'], [grammar, 'include']]) {
+        const control = view.elements().find(el => el.attr['aria-label'] === 'Правило для папки ' + folder.path)
+        control.value = rule
+        control.onchange()
+    }
+    assert.ok(choose(view, 'Включённые папки (2)'))
+    assert.ok(choose(view, 'Исключённые папки (1)'))
+    assert.equal(stored, undefined)
+    await choose(view, 'Сохранить профиль').onclick()
+    assert.ok(choose(view, 'Изменить'))
+    const saved = JSON.parse(stored)
+    assert.equal(saved.ACTIVE_SYNC_FOLDER_PROFILE, '')
+    assert.equal(saved.SYNC_FOLDER_PROFILES[0].name, 'Тест')
+    await selectProfile(saved.SYNC_FOLDER_PROFILES[0].id)
+    plugin.settings = JSON.parse(stored)
+    assert.deepEqual([...modules['sync-profiles'].resolveSyncScope(plugin).paths], files.slice(1,3).map(f => f.path))
+    choose(view, 'Изменить').click()
+    assert.ok(choose(view, 'Включённые папки (2)'))
+    assert.ok(choose(view, 'Исключённые папки (1)'))
+})
+
 test('folder tags mount on demand, survive toggles, and edit only the selected path', async () => {
     const nested = 'Страны/Австрия'
     const root = new TFolder('/', new TFolder('Страны', new TFolder(nested)), new TFolder('constructor'), new TFolder('__proto__'))

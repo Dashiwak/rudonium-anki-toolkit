@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Подключает подсветку проблемных карточек к редактору Obsidian. Правила для отдельных строк
+ * вынесены в editor-warning-rules, чтобы их можно было проверять без интерфейса.
+ */
 import { editorInfoField, parseLinktext } from 'obsidian'
 import { StateEffect, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'

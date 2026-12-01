@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Определяет выбранный исходный плагин и области поиска при переносе. Для неоднозначных файлов
+ * учитываются как признаки формата, так и выбранная владельцем папка.
+ */
 import type MyPlugin from '../main'
 import type { UiText } from './interface-language'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
@@ -29,6 +33,10 @@ export interface MigrationCandidate {
     /** Source metadata indicates an established link even if no numeric note ID is available. */
     needsLink?: boolean
     preservedTags?: string[]
+    /** Obsidian block anchor or local schedule to leave outside the exported block. */
+    retained?: string
+    /** Keep a source heading so incoming Obsidian section links continue to resolve. */
+    heading?: string
     anchor?: string
     id?: number
     /** Known original Anki model/deck if specified by the source. */

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Хранит цель действия под курсором. При повторном использовании цели сравнивается состояние
+ * заметки, чтобы команда не выполнилась над сместившейся карточкой.
+ */
 import type MyPlugin from '../main'
 import type { AllFile, CardPreviewCandidate } from './file'
 import { imageFieldMediaKeys } from './image-field-links'

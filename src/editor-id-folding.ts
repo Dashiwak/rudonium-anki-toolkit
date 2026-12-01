@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Управляет видимостью служебных маркеров ID в CodeMirror. Сворачивание меняет представление
+ * текста в редакторе, исходные цифры остаются в документе.
+ */
 import * as Obsidian from 'obsidian'
 import { Prec, StateEffect, type EditorState, type StateEffectType } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'

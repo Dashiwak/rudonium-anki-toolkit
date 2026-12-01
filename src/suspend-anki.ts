@@ -1,4 +1,8 @@
 /*! SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * Читает и изменяет приостановку учебных карточек в Anki. Проверяйте состояние конкретных
+ * карточек, поскольку одна запись может иметь несколько шаблонов.
+ */
 import type MyPlugin from '../main'
 import * as AnkiConnect from './anki'
 import { checkPinnedAnkiProfile, requireExpectedAnkiProfile } from './anki-profile'

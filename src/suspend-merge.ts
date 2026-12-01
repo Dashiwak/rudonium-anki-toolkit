@@ -1,4 +1,8 @@
 /*! SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * Сводит изменения приостановки, сделанные с обеих сторон. Изменившийся набор учебных карточек
+ * требует повторной сверки до применения решения.
+ */
 import type { SuspendCard } from './suspend-anki'
 import type { SuspendSelection } from './suspend-marker'
 

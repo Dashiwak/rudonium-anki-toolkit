@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Выбирает колоду для пути с учётом папки и её родителей. При вложенных назначениях проверьте,
+ * какое правило имеет приоритет.
+ */
 import { englishUi } from './interface-language'
 import type { UiText } from './interface-language'
 

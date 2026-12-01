@@ -6,7 +6,7 @@ const pageFile = require("./benchmark/page-file.cjs");
 const { load } = require("./benchmark/migration-modules.cjs");
 
 const real = [
-    "page-migration", "page-migration-router", "page-migration-context", "migrate-rudonium-page",
+    "page-migration", "migration-records", "page-migration-router", "page-migration-context", "migrate-rudonium-page",
     "migrate-yanki", "migrate-flashcards", "migrate-deck", "migrate-forge-bridge", "migrate-ast-exporter",
     "migration-markdown", "page-card", "card-format-presets", "portable-parser", "audit-repair-match",
     "markdown-pipeline", "duplicate-markers", "id-marker-literals", "anki-id-marker", "card-preview-metadata",
@@ -46,7 +46,7 @@ function parseYaml(raw) {
     return props;
 }
 
-async function setup(files, collection) {
+async function setup(files, collection, blocks = false) {
     const calls = [], backups = [], handlers = new Map();
     const platforms = new Set([".obsidian-anki-bridge/data.json", ".obsidian/plugins/anki-forge/data.json", ".obsidian/plugins/yanki/manifest.json"]);
     let revision = 0;
@@ -66,10 +66,15 @@ async function setup(files, collection) {
     const plugin = { fields_dict: layouts, settings: { CUSTOM_REGEXPS: { Basic: "other format" }, Defaults: { Deck: "Knowledge" }, Syntax: {} },
         saveAllData: async () => {}, app: { vault, metadataCache: { getCache: () => ({}) },
             workspace: { getLeavesOfType: () => [] }, plugins: { enabledPlugins: new Set() } } };
+    if (blocks) plugin.settings.CUSTOM_REGEXPS = {}
     const api = {
+        FormatConverter: class {
+            format(s) { return s; }
+            format_note_with_frozen_fields() {}
+        },
         parseYaml, MarkdownView: class {}, hasPendingAnkiWrite: () => false, hasPendingBidirectionalWrite: () => false,
         settingsWithoutAuditMode: s => s, scanProfileFreeSettings: s => s, isSyncAuditReportPath: () => false,
-        settingToData: (_app, s, fields) => ({ ...base, fields_dict: fields, page_model: s.PAGE_MODEL, custom_regexps: s.CUSTOM_REGEXPS, page_id_location: s.PAGE_ID_LOCATION }),
+        settingToData: (_app, s, fields) => ({ ...base, ...(blocks ? { NOTE_REGEXP:/^START[ \t]*\r?\n([\s\S]*?)^END[ \t]*(?=\r?$)/gmu, TAG_REGEXP:/(?!)()/u, DECK_REGEXP:/(?!)()/u, FROZEN_REGEXP:/(?!)/gu } : {}), fields_dict: fields, page_model: s.PAGE_MODEL, custom_regexps: s.CUSTOM_REGEXPS, page_id_location: s.PAGE_ID_LOCATION }),
         withFastScanReadLock: async (_p, fn) => fn(() => revision),
         requireExpectedAnkiProfile: async (_p, expected) => { if (expected) assert.equal(expected, "User"); return "User"; },
         createFullMigrationBackup: async () => { backups.push(files.map(f => f.text)); return "/verified/Obsidian.zip"; },
@@ -94,9 +99,10 @@ async function setup(files, collection) {
         },
     };
     // Execute the actual injected AllFile page methods. Replace only upstream RegexNote's HTML renderer.
-    const modules = await load(real, api, { file: pageFile().replace("from './page-card.mjs'", "from './page-card'"), anki: "export {}" });
+    const modules = await load(blocks ? [...real, "note"] : real, api, {
+        ...(blocks ? {} : {file: pageFile().replace("from './page-card.mjs'", "from './page-card'")}), anki: "export {}" });
     const engine = modules["page-migration"];
-    return { plugin, backups, calls,
+    return { plugin, backups, calls, engine, records: modules["migration-records"],
         preview: (folder, model = "Basic") => engine.previewPageMigration(plugin, { folder, model, checkMissingIds: true }),
         apply: (plan, paths, links) => engine.applyPageMigration(plugin, plan, new Set(paths), undefined, undefined, undefined, false, links),
         read: text => modules["page-card"].readPageCard(text, {}, undefined, plugin.settings.PAGE_MODEL),
@@ -259,4 +265,156 @@ test("native blocks containing local-notes boundaries remain untouched", async (
     assert.equal(source.text, before);
     assert.deepEqual(collection, snapshot);
     assert.deepEqual(h.backups, []);
+});
+
+
+test("select and migrate independent linked and new records in one file, then rescan the remaining source", async () => {
+    const crlf = "\r\n";
+    const raw = ["---","topic: travel","---","Introduction", "<!-- anki-note-id:3001 -->","A? :: First", "",
+        "Keep these paragraphs and [[a link]].", "New? :: Second", "", "```markdown", "Example? :: Literal", "```", ""].join(crlf);
+    const doc = file("Lesson.md", raw);
+    const h = await setup([doc],[remote(3001,"Basic","Knowledge","A?","First")], true);
+    const preview = () => h.engine.previewPageMigration(h.plugin, {model:"Basic",source:"anki-exporter",checkMissingIds:true});
+    let plan = await preview();
+    assert.deepEqual([...plan.rows].map(r => [r.range.line, r.status, r.reason]), [[5,"ready",undefined],[9,"ready",undefined]]);
+    const previewed = plan.rows[0], next = raw.replace("<!-- anki-note-id:3001 -->"+crlf+"A? :: First", previewed.after);
+    let result = await h.engine.applyPageMigration(h.plugin, plan, new Set([previewed.key]));
+    assert.equal(result.stopped, undefined); assert.equal(doc.text, next);
+    assert.match(doc.text, /<!--ID: 3001-->/);
+    plan = await preview();
+    assert.equal(plan.rows.length, 1);
+    assert.equal(plan.rows[0].id, undefined);
+    await assert.rejects(h.engine.applyPageMigration(h.plugin,plan,new Set([plan.rows[0].key])), /Confirm the unlinked/);
+    const expected = next.replace("New? :: Second",plan.rows[0].after);
+    result = await h.engine.applyPageMigration(h.plugin,plan,new Set([plan.rows[0].key]),undefined,undefined,undefined,true);
+    assert.equal(result.stopped, undefined); assert.equal(doc.text,expected);
+    assert.deepEqual([...result.converted], ["Lesson.md"]);
+    assert.deepEqual([...((await preview()).rows)].map(r => r.status), ["already"]);
+});
+
+test("multi-card apply backs up once, preserves siblings, and rejects a changed source without partial writes", async () => {
+    const doc = file("Set.md", "Q1 :: A1\nQ2 :: A2\n");
+    const h = await setup([doc], [], true);
+    const preview = () => h.engine.previewPageMigration(h.plugin,{model:"Basic",source:"anki-exporter",checkMissingIds:true});
+    let plan = await preview(); const keys = new Set(plan.rows.map(r => r.key));
+    assert.equal(keys.size,2);
+    doc.text += "Tail";
+    await assert.rejects(h.engine.applyPageMigration(h.plugin,plan,keys,undefined,undefined,undefined,true), /stale/);
+    assert.equal(h.backups.length,0);
+    plan = await preview();
+    const result = await h.engine.applyPageMigration(h.plugin,plan,new Set(plan.rows.map(r => r.key)),undefined,undefined,undefined,true);
+    assert.equal(result.stopped,undefined);
+    assert.deepEqual([...result.converted],["Set.md"]);
+    assert.equal(h.backups.length,1);
+    assert.equal(doc.text,"START\nBasic\nFront: Q1\nBack: A1\nEND\nSTART\nBasic\nFront: Q2\nBack: A2\nEND\nTail");
+});
+
+test("mixed-document adapters find complete sections, callouts, fences, IDs and SourceRange offsets", async () => {
+    const { records } = await setup([], []);
+    const span = (text, source) => [...records.inspectMigrationRecords("Cards/Lesson.md",text,{source,t:s=>s})]
+        .map(({candidate,range}) => [candidate.front,candidate.back,range && text.slice(range.start,range.end),candidate.id,candidate.status]);
+    const basic = "Q ⇢%%oab:basic:v1%%A", dump = "D ⇢{%%oab:dump:v1%%\nLine 1\n\nLine 2\n}⇠%%oab:end:v1%%";
+    assert.deepEqual(span("Notes\n"+basic+"\nOther\n"+dump+"\nNotes","anki-bridge"),
+        [["Q","A",basic,undefined,"candidate"],["D","Line 1\n\nLine 2",dump,undefined,"candidate"]]);
+    const heading = "## Q #card\nA\n\n### Inner\nB", box = "> [!CARD] Other\n> Another", fence = "```flashcard\nfront: F\nback: G\n```";
+    assert.deepEqual(span(heading+"\n\n## Plain\nIntro\n"+box+"\nEnd\n"+fence,"flashcards"),
+        [["Q","A\n\n### Inner\nB",heading,undefined,"candidate"],["Other","Another",box,undefined,"candidate"],["F","G",fence,undefined,"candidate"]]);
+    const ast = "---\nAnkiSync: on\n---\n#### Q1\n:::\nA1\n#### Q2\n:::\nA2\n## Notes\nKeep";
+    assert.deepEqual(span(ast,"anki-ast-sync").map(v=>v.slice(0,2)), [["Q1","A1"],["Q2","A2"]]);
+    const head = "---\ndeckType: head\ndeckLevel: 2\n---\n## Q1\nA1\n<!--ID: 22-->\n## Q2\nA2";
+    assert.deepEqual(span(head,"deck-to-anki").map(v=>[v[0],v[1],v[3]]), [["Q1","A1",22],["Q2","A2",undefined]]);
+    const list = "---\ndeckType: list\n---\n- Q1 ^23\n  A1\n- Q2\n  A2";
+    assert.deepEqual(span(list,"deck-to-anki").map(v=>[v[0],v[1],v[3]]), [["Q1","A1",23],["Q2","A2",undefined]]);
+    const sr = "Q1::A1 <!--SR:!2025-01-20,1,220-->\nQ2::A2";
+    assert.deepEqual(span(sr,"spaced-repetition").map(v=>v.slice(0,2)), [["Q1","A1"],["Q2","A2"]]);
+    const forge = "Q1::A1\n^af-key1\nQ2 #card\nA2\n\nMore\n^af-key2";
+    assert.deepEqual(span(forge,"anki-forge").map(v=>v.slice(0,2)), [["Q1","A1"],["Q2","A2\n\nMore"]]);
+    const code = "~~~\nQ::code\n~~~\n%%\nQ::hidden\n%%\n<!--\nQ::hidden\n-->\n    Q::indented\nQ::real";
+    assert.deepEqual(span(code,"flashcards").map(v=>v.slice(0,2)), [["Q","real"]]);
+});
+
+test("a copied source ID within the same Markdown file cannot be applied", async () => {
+    const f = file("Duplicate.md", "<!-- anki-note-id:33 -->\nQ1 :: A1\n<!-- anki-note-id:33 -->\nQ2 :: A2");
+    const h = await setup([f],[],true);
+    const plan = await h.engine.previewPageMigration(h.plugin,{model:"Basic",source:"anki-exporter"});
+    assert.deepEqual([...plan.rows].map(r=>r.status),["review","review"]);
+    await assert.rejects(h.engine.applyPageMigration(h.plugin, plan, new Set(plan.rows.map(r=>r.key))), /stale/);
+    assert.equal(h.backups.length,0);
+});
+
+test("migrating a Deck To Anki list item keeps its Obsidian block link and numeric Anki note ID", async () => {
+    const id = 1700000000023;
+    const doc = file("Places.md", [
+        "---", "deckType: list", "---",
+        "- Capital of Austria? ^" + id, "  Vienna",
+        "- Capital of Hungary?", "  Budapest",
+        "See [[#^" + id + "]].",
+    ].join("\n"));
+    const h = await setup([doc], [remote(id, "ob-deck-basic", "Knowledge", "Capital of Austria?", "Vienna", [])], true);
+    const plan = await h.engine.previewPageMigration(h.plugin, {model: "Basic", source: "deck-to-anki"});
+    const row = plan.rows.find(r => r.id === id);
+    assert.equal(row?.status, "ready", row?.reason);
+    const result = await h.apply(plan, [row.key]);
+    assert.equal(result.stopped, undefined);
+    assert.ok(doc.text.includes("<!--ID: " + id + "-->\nEND\n^" + id + "\n- Capital of Hungary?\n  Budapest"));
+    assert.ok(doc.text.endsWith("See [[#^" + id + "]]."));
+});
+
+test("an unknown Deck To Anki archive status leaves every list item for review", async () => {
+    const doc = file("Uncertain.md", "---\ndeckType: list\ndeckStatus: archived\n---\n- Q1\n  A1\n- Q2\n  A2");
+    const h = await setup([doc], [], true);
+    const plan = await h.engine.previewPageMigration(h.plugin, {model: "Basic", source: "deck-to-anki", checkMissingIds: true});
+    assert.deepEqual([...plan.rows].map(row => row.status), ["review"]);
+    assert.deepEqual(h.calls, []);
+});
+
+for (const change of ["cancel", "enable source", "change settings"]) test("migration rechecks " + change + " at the Markdown write boundary", async () => {
+    const original = "First :: One\nSecond :: Two\n";
+    const doc = file("Cards.md", original);
+    const h = await setup([doc], [], true);
+    const plan = await h.engine.previewPageMigration(h.plugin, {model:"Basic", source:"anki-exporter", checkMissingIds:true});
+    assert.deepEqual([...plan.rows].map(row => row.status), ["ready", "ready"]);
+    const controller = new AbortController();
+    const vault = h.plugin.app.vault, processFile = vault.process.bind(vault);
+    vault.process = (f, transform) => processFile(f, current => {
+        if (change === "cancel") controller.abort();
+        else if (change === "enable source") h.plugin.app.plugins.enabledPlugins.add("anki-exporter");
+        else h.plugin.settings.Defaults.Deck = "Other";
+        return transform(current);
+    });
+    const result = await h.engine.applyPageMigration(h.plugin, plan, new Set(plan.rows.map(row => row.key)),
+        undefined, controller.signal, undefined, true);
+    assert.equal(doc.text, original);
+    assert.deepEqual([...result.converted], []);
+    assert.ok(result.stopped);
+    assert.equal(h.backups.length, 1);
+});
+
+test("migration retains the user's change made while saving the page model and refuses the stale preview", async () => {
+    const original = "<!-- anki-note-id:3050 -->\nA? :: One\n";
+    const doc = file("Card.md", original), h = await setup([doc], [remote(3050,"Basic","Knowledge","A?","One")]);
+    h.plugin.saveAllData = async () => { h.plugin.settings.Defaults.Deck = "New selection"; };
+    const plan = await h.preview();
+    assert.equal(plan.rows[0].status, "ready", plan.rows[0].reason);
+    const result = await h.apply(plan, [doc.path]);
+    assert.equal(doc.text, original);
+    assert.match(result.stopped, /stale/i);
+    assert.deepEqual([...result.converted], []);
+    assert.equal(h.plugin.settings.PAGE_MODEL, undefined);
+    assert.equal(h.plugin.settings.Defaults.Deck, "New selection");
+});
+
+test("migration rechecks the saved file once per phase when many records from that file are chosen", async () => {
+    const count = 12, doc = file("Set.md", Array.from({length:count}, (_, i) => "Q" + i + " :: A" + i).join("\n"));
+    const h = await setup([doc], [], true);
+    const plan = await h.engine.previewPageMigration(h.plugin, {model:"Basic", source:"anki-exporter", checkMissingIds:true});
+    assert.equal(plan.rows.length, count);
+    let reads = 0;
+    const vault = h.plugin.app.vault, read = vault.read.bind(vault);
+    vault.read = f => { reads++; return read(f); };
+    const result = await h.engine.applyPageMigration(h.plugin, plan, new Set(plan.rows.map(row => row.key)),
+        undefined, undefined, undefined, true);
+    assert.equal(result.stopped, undefined);
+    assert.deepEqual([...result.converted], [doc.path]);
+    assert.equal(reads, 2, "verify the selected file before and after backup");
 });

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Отмечает границы сохранённой архивной карточки и скрывает её от обычного экспорта. При
+ * редактировании обёртки проверяйте извлечение исходного текста вместе с его переносами строк.
+ */
 import { hasPageYamlIdText, mayHavePageTag, pageHeading, archivedPageProperty } from './page-frontmatter'
 import { parseAnkiIdMarker } from './anki-id-marker'
 import { findPageAnswerBoundary, maskIdMarkerHtmlLiterals, pageAnswerEnd } from './id-marker-literals'

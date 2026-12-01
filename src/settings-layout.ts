@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Создаёт группы настроек и сохраняет их раскрытие при перерисовке. Стабильный идентификатор
+ * группы позволяет восстановить выбор между открытиями окна.
+ */
 import type MyPlugin from '../main'
 
 type LayoutSettings = Pick<MyPlugin, 'settings'> & { app?: LayoutStorage }

@@ -6,7 +6,7 @@ const { load } = require('./benchmark/migration-modules.cjs')
 
 const syntax = { 'Delete Note Line': 'снять.[*]?' }
 const label = syntax['Delete Note Line']
-const names = ['archived-card', 'markdown-pipeline', 'duplicate-markers', 'anki-id-marker', 'id-marker-literals', 'deletion-source', 'bidirectional-blocks', 'bidirectional-markdown', 'linked-bullets', 'page-card', 'card-format-presets', 'export-recovery']
+const names = ['section-cards', 'card-preview-metadata', 'archived-card', 'markdown-pipeline', 'duplicate-markers', 'anki-id-marker', 'id-marker-literals', 'deletion-source', 'bidirectional-blocks', 'bidirectional-markdown', 'linked-bullets', 'page-card', 'card-format-presets', 'export-recovery']
 const api = { Md5: { hashStr: text => createHash('md5').update(text).digest('hex') }, isRecoveryTag: () => false }
 const fixtures = load([...names, 'anki'], api, { anki: 'export const invoke = () => { throw new Error() }' })
 const modules = fixtures.then(result => result['deletion-source'])
@@ -56,6 +56,19 @@ test('page-local opt-in and full-page fingerprint cover YAML and route; unchange
     const card = plan.directives[0].card
     assert.notEqual(m.deletionSignature(text, 'x.md', card), m.deletionSignature(text, 'y.md', card))
     assert.notEqual(m.deletionSignature(text, 'x.md', card), m.deletionSignature(text.replace('local', 'other'), 'x.md', card))
+})
+
+test('a mixed whole page and public section cannot be deleted as a single page; the private appendix is preserved', async () => {
+    const m = await modules
+    const page = joined(['# Page #anki-page', label, 'ID: 77', 'Public answer', ''])
+    const section = joined(['## Example #anki-section', 'Material'])
+    const rules = { Basic: '@page', Sections: '@section' }
+    assert.throws(() => m.explicitDeletes(page + section, syntax, rules), /whole-page card or section cards/)
+    const privatePage = page + '<!--rudonium-answer-end-->\r\n' + section
+    const plan = m.explicitDeletes(privatePage, syntax, rules)
+    const result = m.cleanConfirmedDeletes(privatePage, plan, new Set([77]), 'remove', true)
+    assert.equal(result.trash, false)
+    assert.ok(result.text.includes(section))
 })
 
 test('unknown adjacent source keeps its ID, mixed/invalid source ranges fail closed', async () => {

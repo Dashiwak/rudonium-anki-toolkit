@@ -2,8 +2,13 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Регистрирует обработчики ссылок между карточкой и исходной заметкой. Для преобразования самих
+ * полей используйте card-source-link-fields.
+ */
 import { MarkdownView, Notice } from 'obsidian'
 import type { App, Plugin, TFile } from 'obsidian'
+import { explicitNoteEndLine } from './card-format-presets'
 import { findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax, IdMarker } from './duplicate-markers'
 import { openAuditSource } from './sync-difference-ui'
@@ -32,10 +37,10 @@ function sourceMarkers(content: string, syntax: DuplicateMarkerSyntax): SourceMa
     return markers.map(marker => {
         const row = marker.line - 1
         if (!/^[ \t]*(?:<!--[ \t]*)?$/.test(lines[row].slice(0, marker.column))) return marker
-        if (begin && end && lines[row + 1]?.trim() === end) {
+        if (begin && end && explicitNoteEndLine(lines[row + 1], end, begin)) {
             for (let cursor = row - 1; cursor >= 0; cursor--) {
                 const text = lines[cursor].trim()
-                if (text === end) break
+                if (explicitNoteEndLine(lines[cursor], end, begin)) break
                 if (text === begin) return { ...marker, cardLine: cursor + 1, cardEndLine: marker.line + 1 }
             }
         }
@@ -132,7 +137,7 @@ export function registerCardSourceLinks(plugin: Plugin, getSyntax: () => Duplica
         if (!source) throw new Error(t(`Anki ID ${id} was not found in the vault. Source recorded in the link — ${path}.`,
             `ID Anki ${id} не найден в хранилище. Путь к источнику из ссылки — ${path}.`))
         await openAuditSource(app, { path: source.path, id, line: source.cardLine ?? source.line,
-            endLine: source.cardEndLine ?? source.line, markerLine: source.line }, undefined, t)
+            endLine: source.cardEndLine ?? source.line, markerLine: source.line }, undefined, t, syntax)
     }
 
     plugin.registerObsidianProtocolHandler(action, params => {

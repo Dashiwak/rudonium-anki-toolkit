@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Разбирает Markdown Yanki и ссылку noteId на запись Anki. Для файлов без служебной отметки
+ * необходимо учитывать явно выбранную пользователем папку.
+ */
 import { parseYaml } from 'obsidian'
 import type { MigrationAdapter, MigrationCandidate } from './page-migration-context'
 

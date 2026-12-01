@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Собирает сведения, нужные для предпросмотра из редактора. Для карточки-страницы учитывается и
+ * текст перед распознанным содержимым.
+ */
 import type { CachedMetadata, HeadingCache } from 'obsidian'
 
 interface EditorLine {

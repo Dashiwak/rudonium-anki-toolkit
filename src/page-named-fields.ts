@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Разбирает дополнительные именованные поля карточек-страниц. Многострочные значения могут
+ * содержать заголовки, списки и ссылки, похожие на начало другого поля.
+ */
 import { explicitFieldLabel, isBidirectionalFieldName } from './bidirectional-fields'
 import type { ExplicitFieldSpan } from './bidirectional-blocks'
 import type { PageCard } from './page-card'

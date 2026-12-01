@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Общие идентификаторы плагина, адрес документации и сведения о предшественниках. При изменении
+ * справочных ссылок начните с этого файла и проверьте обе локали быстрого старта.
+ */
 import type { App } from 'obsidian'
 
 export const rudoniumPluginId = 'rudonium-anki-toolkit'
-export const supportUrl = 'https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue'
+const projectUrl = 'https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit'
+export const supportUrl = projectUrl + '/issue'
+export const documentationBaseUrl = projectUrl + '/blob?file=docs/'
 export const previousRudoniumId = 'rupos-anki-toolkit'
 export const upstreamPluginId = 'obsidian-to-anki-plugin'
 

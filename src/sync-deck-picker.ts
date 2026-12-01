@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Даёт пользователю выбрать обычную колоду Anki для проверки. При вложенных колодах выбор
+ * сохраняет полное имя со всеми уровнями.
+ */
 import { Modal } from 'obsidian'
 import type { App } from 'obsidian'
 import { readSyncAuditDeckNames, syncAuditDeckKey } from './sync-audit'
@@ -16,7 +20,8 @@ export class SyncAuditDeckPicker extends Modal {
     private readonly abort = new AbortController()
 
     constructor(app: App, onChoose: (deck: string) => void, obsidianDecks: readonly string[] = [],
-        onDismiss?: () => void, private readonly t: UiText = englishUi) {
+        onDismiss?: () => void, private readonly t: UiText = englishUi,
+        private readonly selection?: 'affected' | 'unknown') {
         super(app)
         this.onChoose = onChoose
         this.obsidianDecks = obsidianDecks
@@ -29,6 +34,10 @@ export class SyncAuditDeckPicker extends Modal {
         this.modalEl.classList.add('rudonium-modal-42rem')
         installModalLayout(this, t)
 
+        if (this.selection) this.contentEl.createEl('p', { text: this.selection === 'affected'
+            ? t('Choose a deck with skipped items.', 'Выберите колоду, в которой были пропуски.')
+            : t('The deck could not be determined for some skipped items. Select a deck to check.',
+                'Для части пропусков колода неизвестна. Выберите колоду для проверки.') })
         const label = this.contentEl.createEl('label', { text: t('Search Decks', 'Поиск колод') })
         const search = label.createEl('input', { attr: {
             type: 'search', autocomplete: 'off', placeholder: t('Deck name', 'Название колоды'),
@@ -41,7 +50,7 @@ export class SyncAuditDeckPicker extends Modal {
         list.classList.add('rudonium-sync-deck-picker-list')
         const selected = this.contentEl.createEl('p')
         selected.classList.add('rudonium-wrap-anywhere')
-        const status = this.contentEl.createEl('p', { text: t('Loading deck names from Anki…', 'Загружаю список колод из Anki…'), attr: { role: 'status' } })
+        const status = this.contentEl.createEl('p', { text: this.selection === 'affected' ? '' : t('Loading deck names from Anki…', 'Загружаю список колод из Anki…'), attr: { role: 'status' } })
         const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
         footer.classList.add('rudonium-wrap-controls')
         const typed = footer.createEl('button', { text: t('Check Typed Name', 'Проверить введённую колоду') })
@@ -58,7 +67,7 @@ export class SyncAuditDeckPicker extends Modal {
             if (deck !== undefined) list.value = deck
             else list.selectedIndex = -1
             check.disabled = deck === undefined
-            typed.hidden = deck !== undefined || !search.value.trim()
+            typed.hidden = this.selection === 'affected' || deck !== undefined || !search.value.trim()
             selected.setText(deck === undefined ? '' : t(`Selected — ${deck}`, `Выбрана колода «${deck}»`))
         }
         const filter = () => {
@@ -78,7 +87,7 @@ export class SyncAuditDeckPicker extends Modal {
             filter()
         }
         const start = (deck: string | undefined) => {
-            if (!deck?.trim() || this.abort.signal.aborted) return
+            if (!deck?.trim() || this.abort.signal.aborted || this.selection === 'affected' && !byKey.has(syncAuditDeckKey(deck))) return
             this.close()
             this.onChoose(deck)
         }
@@ -110,6 +119,7 @@ export class SyncAuditDeckPicker extends Modal {
 
         addDecks(this.obsidianDecks)
         search.focus()
+        if (this.selection === 'affected') return
         void readSyncAuditDeckNames(this.abort.signal).then(decks => {
             if (this.abort.signal.aborted) return
             addDecks(decks)

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Собирает сведения о сделанных в ходе двусторонней синхронизации запросах. Записи журнала должны
+ * описывать итог операции, в том числе частичное выполнение.
+ */
 import type MyPlugin from '../main'
 import type { AnkiConnectRequest } from './anki'
 import type { NoteSnapshot } from './anki-delta'
-import { recordSyncChanges, syncHistoryLimit } from './sync-change-history'
+import { recordSyncChanges, historyRetention } from './sync-change-history'
 import type { SyncHistoryChange } from './sync-change-history'
 
 type Entry = Omit<SyncHistoryChange, 'mode' | 'profile'>
@@ -26,11 +30,12 @@ export class BidirectionalChanges {
 
     add(entry: Entry): void {
         this.rows.push({ ...entry, mode: 'two-way', profile: this.profile })
-        if (this.rows.length >= 2 * syncHistoryLimit) this.rows.splice(0, this.rows.length - syncHistoryLimit)
+        const limit = historyRetention(this.plugin)
+        if (this.rows.length >= 2 * limit) this.rows.splice(0, this.rows.length - limit)
     }
 
     async flush(): Promise<void> {
-        if (this.rows.length) await recordSyncChanges(this.plugin, this.rows.slice(-syncHistoryLimit))
+        if (this.rows.length) await recordSyncChanges(this.plugin, this.rows.slice(-historyRetention(this.plugin)))
     }
 
     async remoteWrite(requests: LoggedRequest[], write: () => Promise<void>,
@@ -58,7 +63,7 @@ export class BidirectionalChanges {
                         if (saved !== wanted) unconfirmed.push(name)
                         else if (old !== saved) fields.push({ name, before: old, after: saved })
                     }
-                    if (fields.length) this.add({ ...common, action: 'edit', fields })
+                    if (fields.length) this.add({ ...common, action: 'edit', fields, undo: { kind: 'fields', model: after.modelName } })
                     if (unconfirmed.length) this.add({ ...common, action: 'unknown', detail: unconfirmed.join(', ') })
                 } else if (request.action === 'addTags' || request.action === 'removeTags') {
                     const lower = (values: string[]) => values.map(value => value.toLowerCase()).sort()
@@ -70,7 +75,11 @@ export class BidirectionalChanges {
                     const actual = lower(after.tags)
                     if (JSON.stringify([...wanted].sort()) !== JSON.stringify(actual)) this.add({ ...common, action: 'unknown', detail: request.action })
                     else if (JSON.stringify(lower(before.tags)) !== JSON.stringify(actual))
-                        this.add({ ...common, action: 'tags', fields: [{ name: 'Tags', before: before.tags.join(' '), after: after.tags.join(' ') }] })
+                        this.add({ ...common, action: 'tags',
+                            undo: { kind: 'tags', model: after.modelName,
+                                added: after.tags.filter(tag => !lower(before.tags).includes(tag.toLowerCase())),
+                                removed: before.tags.filter(tag => !actual.includes(tag.toLowerCase())) },
+                            fields: [{ name: 'Tags', before: before.tags.join(' '), after: after.tags.join(' ') }] })
                 }
             }
         }

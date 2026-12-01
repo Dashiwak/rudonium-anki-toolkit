@@ -49,6 +49,7 @@ class TFile { constructor(path) { this.path = path; } }
 class MarkdownView {
     containerEl = new Element("editor");
     editor = {
+        getValue: () => "Question :: Answer\n<!--ID: 101-->",
         lineCount: () => 2, getLine: line => line === 0 ? "Question :: Answer" : "<!--ID: 101-->",
         setSelection: (from, to) => { this.selection = { from, to }; }, scrollIntoView() {}, focus() {},
     };
@@ -85,6 +86,9 @@ async function loadModules(search) {
     }
     const api = {
         Modal, ItemView, Notice, MarkdownView, TFile, uiFor: () => english, englishUi: english, uiDiagnostic: text => String(text),
+        findIdMarkers(text) { return [...text.matchAll(/ID: (\d+)/g)].map(match => ({
+            id: Number(match[1]), line: text.slice(0, match.index).split("\n").length,
+            column: match.index - text.lastIndexOf("\n", match.index) - 1 })); },
         installModalLayout() {}, setIcon(el, name) { el.icon = name; },
         exportCardIssueText: issue => "Missing ID " + issue.id, localizeExportError: text => String(text),
         readPendingAuditRepairs: async () => [], searchAuditRepairMatches: async () => search,
@@ -143,7 +147,7 @@ function makeHost() {
     return { plugin, file, leaves };
 }
 
-test("missing-ID notice keeps the current record on Show, advances on Skip, and opens repair for the current deck, ID and source", async () => {
+test("missing-ID notice keeps the current record on Show, advances on Skip, and opens the audit for the current note’s deck", async () => {
     global.document = page;
     global.createFragment = () => page.createDocumentFragment();
     const modules = await loadModules();
@@ -151,8 +155,8 @@ test("missing-ID notice keeps the current record on Show, advances on Skip, and 
     modules["./obsidian-navigation"].registerRecordReview(plugin);
     const report = modules["./export-review-ui"];
     const cards = [101, 102, 103].map(id => ({ path: "Test.md", issue: { id, line: 2, code: "missing-id", deck: "D" + id } }));
-    let repair;
-    const show = () => report.showMissingAnkiCardNotice(plugin.app, cards, english, (deck, target) => { repair = { deck, ...target }; });
+    let auditDeck;
+    const show = () => report.showMissingAnkiCardNotice(plugin.app, cards, english, deck => { auditDeck = deck; });
     const click = (notice, label) => notice.el.button(label).onclick({ stopPropagation() {} });
     show();
     const first = notices.at(-1);
@@ -161,7 +165,7 @@ test("missing-ID notice keeps the current record on Show, advances on Skip, and 
     assert.doesNotMatch(first.el.textContent, /102|103|Other missing/);
     await click(first, "Show Note");
     assert.equal(first.hidden, undefined);
-    assert.deepEqual(leaves[0].view.selection.from, { line: 1, ch: 0 });
+    assert.deepEqual(leaves[0].view.selection.from, { line: 1, ch: 4 });
     assert.equal(plugin.app.setting.containerEl.isConnected, false);
     leaves[1].view.contentEl.button("Return to settings").onclick();
     assert.equal(plugin.app.setting.opened, "rudonium-anki-toolkit");
@@ -169,16 +173,16 @@ test("missing-ID notice keeps the current record on Show, advances on Skip, and 
     assert.equal(first.hidden, true);
     const second = notices.at(-1);
     assert.match(second.el.textContent, /Missing ID 102/);
-    assert.equal(second.el.button("Run Audit"), undefined);
-    await click(second, "Review Repair");
-    assert.deepEqual(repair, { deck: "D102", id: 102, path: "Test.md" });
+    assert.equal(second.el.button("Review Repair"), undefined);
+    await click(second, "Run Audit");
+    assert.equal(auditDeck, "D102");
     show();
     for (const id of [101, 102, 103]) {
         const current = notices.at(-1);
         assert.match(current.el.textContent, new RegExp("Missing ID " + id));
         await click(current, "Skip");
     }
-    assert.equal(notices.at(-1).hidden, true);
+    assert.match(notices.at(-1).el, /Skipped 3 notes.*out of sync/);
 });
 
 test("Skip All closes this scan's missing-ID queue and stale controls cannot advance a later scan", async () => {
@@ -195,7 +199,8 @@ test("Skip All closes this scan's missing-ID queue and stale controls cannot adv
     const count = notices.length;
     await click(second, "Skip All");
     assert.equal(second.hidden, true);
-    assert.equal(notices.length, count);
+    assert.equal(notices.length, count + 1);
+    assert.match(notices.at(-1).el, /Skipped 3 notes.*out of sync/);
     show(cards);
     const nextScan = notices.at(-1);
     assert.match(nextScan.el.textContent, /Missing ID 101/);
@@ -356,4 +361,46 @@ test("one-way preview applies quiet separator repairs with selected notes and do
     input.onchange();
     tree.button("Export Changes").onclick();
     assert.deepEqual([...submitted.paths.get("Cards.md")], ["field:1", "spacing:1"]);
+});
+
+test("cancelling a skip preference save cannot replace a newer export notice or resume the previous scan", async () => {
+    global.document = page;
+    global.createFragment = () => page.createDocumentFragment();
+    const modules = await loadModules();
+    const { plugin } = makeHost();
+    const review = modules["./export-review-ui"];
+    const card = (id, code) => ({ path: "Test.md", issue: { id, code, line: 2 } });
+    let saved;
+    const writing = new Promise(resolve => { saved = resolve; });
+    const first = review.showMissingAnkiCardNotice(plugin.app, [card(1, "missing-id"), card(2, "unmatched-id")],
+        english, undefined, undefined, { persist: () => writing });
+    const click = (notice, label) => notice.el.button(label).onclick({ stopPropagation() {} });
+    const clicked = click(notices.at(-1), "Always skip this type");
+    const second = review.showMissingAnkiCardNotice(plugin.app, [card(3, "missing-id")], english);
+    const fresh = notices.at(-1);
+    saved();
+    await clicked;
+    assert.equal(notices.at(-1), fresh, "a pending save for the first notice must never draw over the next scan");
+    assert.equal(await first, false);
+    await click(fresh, "Skip");
+    assert.equal(await second, true);
+});
+
+test("opening a report selects the current unsaved editor without a second copy or disk reload", async () => {
+    global.document = page;
+    const modules = await loadModules();
+    const { plugin, file, leaves } = makeHost();
+    const workspace = plugin.app.workspace;
+    const existing = workspace.getLeaf("tab");
+    existing.view.file = file;
+    existing.view.getViewType = () => "markdown";
+    existing.view.editor.getValue = () => "New line in the active editor";
+    existing.openFile = () => assert.fail("reloading an open file can discard the editor’s live contents");
+    workspace.activeLeaf = existing;
+    modules["./obsidian-navigation"].registerRecordReview(plugin);
+    await modules["./obsidian-navigation"].openObsidianFile(plugin.app, file.path, undefined, editor => {
+        assert.equal(editor.getValue(), "New line in the active editor");
+    });
+    assert.equal(workspace.active, existing);
+    assert.equal(leaves.filter(leaf => leaf.view instanceof MarkdownView).length, 1);
 });

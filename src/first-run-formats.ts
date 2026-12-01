@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Определяет, требуется ли пользователю первая настройка формата. При изменениях этому коду нужны
+ * примеры ранее настроенных и только созданных хранилищ.
+ */
 import type { PluginSettings } from './interfaces/settings-interface'
 
 type FormatSettings = Pick<PluginSettings, 'QUICK_START_STATUS' | 'CUSTOM_REGEXPS' | 'FILE_LINK_FIELDS' |

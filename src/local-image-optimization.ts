@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Окно оптимизации изображений в хранилище. Здесь показывается предлагаемое действие, а выбор
+ * параметров и преобразование байтов вынесены в image-optimizer.
+ */
 import { checkedCount } from './sync-outcome'
 import { files as fs, paths as nodePath } from './desktop-io'
 import { Modal, Notice, TFile, TFolder } from 'obsidian'

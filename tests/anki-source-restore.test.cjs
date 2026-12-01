@@ -41,10 +41,10 @@ async function fixture(values = fields) {
     }
     const modules = await load(['anki-source-restore', 'anki-source-restore-format', 'anki-id-marker', 'vault-id-index',
         'duplicate-markers','card-preview-metadata','linked-bullets','card-source-link-fields','setting-to-data',
-        'anki','constants','format','note','file','portable-parser','bidirectional-blocks','card-export-diagnostics',
+        'custom-regexp-worker','anki','constants','format','note','file','portable-parser','bidirectional-blocks','card-export-diagnostics',
         'markdown-pipeline','card-format-presets','page-card','deck-routes','page-id-location','bidirectional-markdown'], api,
         { anki: 'export {}' })
-    return { ...modules['anki-source-restore'], plugin, file, note }
+    return { ...modules['anki-source-restore'], plugin, file, note, presets: modules['card-format-presets'].cardFormatPresets }
 }
 
 test('restore the upstream dictionary note at its linked path with its ID, fields and custom markers', async () => {
@@ -199,4 +199,48 @@ test('a reviewed block cannot duplicate an existing card with matching edited fi
     await assert.rejects(commitAnkiSourceRestore(plugin, plan, undefined, { line: 1, block }),
         error => error.code === 'duplicate')
     assert.equal(file.text, '!--\nEnDic26\n-FW: LOOK HAPPY\n!---\n')
+})
+
+
+test('saved Q/A format survives restoration and re-parsing with the original ID; unrepresented fields fall back to a full block', async () => {
+    const { prepareAnkiSourceRestore, commitAnkiSourceRestore, plugin, note, file, presets } = await fixture({ Front: 'Question', Back: 'Answer', Extra: '' })
+    const expression = presets.find(item => item.id === 'qa').expression
+    plugin.settings.CUSTOM_REGEXPS[model] = expression
+    note.tags = []
+    const plan = await prepareAnkiSourceRestore(plugin, id, 'User', { path })
+    assert.match(plan.block, /^Q: Question\r?\nA: Answer\r?\nID: 1778136066587$/u)
+    await commitAnkiSourceRestore(plugin, plan)
+    assert.ok(file.text.includes('A: Answer'))
+    file.text = ''
+    note.fields.Extra.value = 'Keep this extra field'
+    const full = await prepareAnkiSourceRestore(plugin, id, 'User', { path })
+    assert.ok(full.block.includes('Extra: Keep this extra field'))
+    assert.ok(full.block.startsWith('!--'))
+})
+
+test('viewer exposes the entire immutable LF snapshot and selectable EOF without modifying source bytes', async () => {
+    const { prepareAnkiSourceRestore, restoreFileText, restoreInsertionContext, plugin, file } = await fixture()
+    file.text = '\uFEFFtop\r\nsecond\rthird'
+    const ready = await prepareAnkiSourceRestore(plugin, id, 'User', { path })
+    file.text = 'external edit'
+    assert.equal(restoreFileText(ready), 'top\nsecond\nthird\n')
+    assert.equal(ready.maxLine, 4)
+    assert.equal(restoreInsertionContext(ready, 4).blockLine, 5)
+})
+
+test('cancelling restoration while the vault queues its write preserves the destination and permits a retry', async () => {
+    const {prepareAnkiSourceRestore, commitAnkiSourceRestore, plugin, file} = await fixture()
+    const plan = await prepareAnkiSourceRestore(plugin, id, 'User')
+    const original = file.text
+    const controller = new AbortController()
+    const process = plugin.app.vault.process
+    plugin.app.vault.process = async (target, write) => {
+        controller.abort()
+        return process(target, write)
+    }
+    await assert.rejects(commitAnkiSourceRestore(plugin, plan, controller.signal), error => error.name === 'AbortError')
+    assert.equal(file.text, original)
+    plugin.app.vault.process = process
+    await commitAnkiSourceRestore(plugin, plan)
+    assert.equal(file.text.split(String(id)).length, 2)
 })

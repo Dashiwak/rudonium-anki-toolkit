@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * На этапе подготовки исходного экспортёра добавляет изоляцию пользовательских выражений и
+ * обработку карточек-страниц. При изменении шаблона патча сверяйте количество точных совпадений в
+ * исходном коде.
+ */
 "use strict";
 
 function patchAcceptedMatches(searchCode) {
@@ -27,6 +32,8 @@ function pageMethods() {
     private presetStartBlocked?: (start: number) => boolean
     private multilineOwnsRange?: MultilineOwnership
     pageCard?: PageCard | null
+    sectionCards?: PageCard[]
+    private sectionEols = new WeakMap<AnkiConnectNote, string>()
     private namedFieldProtection?: Map<string, ReadonlySet<string> | undefined>
 
     namedSyncFrozenFields(model: string): ReadonlySet<string> | undefined {
@@ -46,12 +53,25 @@ function pageMethods() {
         return cache.get(model);
     }
 
-    async scanFile(options?: CustomRegexpOptions): Promise<void> {
-        const page = this.pageCard === undefined ? readPageCard(this.original_file, this.custom_regexps ?? {}, undefined, this.data.page_model) : this.pageCard;
+    async scanFile(options?: CustomRegexpOptions, syntax?: DuplicateMarkerSyntax): Promise<void> {
+        const page = this.pageCard === undefined ? readPageCard(this.original_file, this.custom_regexps ?? {}, syntax, this.data.page_model) : this.pageCard;
+        // Only files explicitly marked by the author enter the section parser.
+        const sections = this.original_file.includes('#anki-section') ? readSectionCards(this.original_file, this.custom_regexps ?? {}, page, syntax) : [];
+        if (sections.length && page) throw new Error("Choose either a whole-page card or section cards in this note. / Выберите для заметки карточку-страницу или карточки из разделов.");
         if (!page) {
             this.multilineOwnsRange = this.file.includes(':::anki') ? multilineOwnership(this.file, this.custom_regexps ?? {}, [this.data.NOTE_REGEXP,
                 this.data.INLINE_REGEXP, this.data.EMPTY_REGEXP, this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]) : undefined;
-            return this.scanBlockFormats(options);
+            if (!sections.length) return this.scanBlockFormats(options);
+            this.sectionCards = sections;
+            const saved = this.file;
+            const bullets = this.linkedBullets;
+            this.file = maskSectionCards(saved, sections);
+            const claimed = (start: number, end: number) => sections.some(section => section.start < end && start < section.end);
+            this.linkedBullets = bullets?.filter(bullet => !claimed(bullet.start, bullet.end)) ?? [];
+            try { await this.scanBlockFormats(options); }
+            finally { this.file = saved; this.linkedBullets = bullets; }
+            for (const section of sections) this.addHeadingCandidate(section, section.start, saved, true);
+            return;
         }
         this.pageCard = page;
         // Validate the target before allowing Anki to create a note with nowhere to save its ID.
@@ -73,6 +93,11 @@ function pageMethods() {
         if (this.all_notes_to_add.length || this.notes_to_edit.length || this.notes_to_delete.length) {
             throw new Error("Unexpected nested card in whole-page mode.");
         }
+        this.addHeadingCandidate(page, rangeStart, saved, false);
+    }
+
+    /** Both layouts use the production Markdown renderer and the same file/context mappings. */
+    private addHeadingCandidate(page: PageCard, rangeStart: number, saved: string, section: boolean) {
         const names = this.data.fields_dict[page.model];
         if (!names || names.length < 2) throw new Error("Page cards need an Anki note type with at least two fields.");
         const layout = page.fieldPair;
@@ -109,7 +134,8 @@ function pageMethods() {
         } else {
             this.regex_notes_to_add.push(parsed.note);
             this.regex_id_indexes.push(page.insertion);
-            this.all_notes_to_add = this.regex_notes_to_add.slice();
+            this.all_notes_to_add.push(parsed.note);
+            if (section) this.sectionEols.set(parsed.note, page.eol);
         }
         this.previewCandidates?.push({ start: rangeStart, end: page.end, note: parsed.note,
             identifier: page.id, authoredFields,
@@ -180,7 +206,7 @@ function patchCustomRegexpIsolation(source, ts) {
             "        const patterns: CustomRegexpPattern[] = [];",
             "        for (const noteType in this.custom_regexps) {",
             "            const expression = this.custom_regexps[noteType];",
-            "            if (pageOnly || !expression || expression === pageCardExpression) continue;",
+            "            if (pageOnly || !expression || isHeadingFormat(expression)) continue;",
             "            for (const hasId of [true, false]) for (const hasTags of [true, false]) {",
             "                patterns.push(this.customRegexpPattern(expression, hasId, hasTags, noteType));",
             "            }",
@@ -199,7 +225,7 @@ function patchCustomRegexpIsolation(source, ts) {
             "                return (from, to) => blocked(from) || this.linkedBulletOverlap(from, to) || !!this.multilineOwnsRange?.(from, to);",
             "            });",
             line,
-            "            if (pageOnly || this.custom_regexps[note_type] === pageCardExpression) continue;",
+            "            if (pageOnly || isHeadingFormat(this.custom_regexps[note_type])) continue;",
             "            this.presetStartBlocked = readDelimitedRule(this.custom_regexps[note_type])",
             "                ? (wizardGuard ??= wizardStartGuard(this.file, this.ignore_spans, [this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]))",
             "                : (isKnowledgeRule(this.custom_regexps[note_type]) || namedCardExpressions.has(currentCardExpression(this.custom_regexps[note_type])))",
@@ -238,13 +264,20 @@ function patchCustomRegexpIsolation(source, ts) {
     if (writer) collect(writer);
     if (source.includes("function string_insert(") && !inserts.length) throw new Error("Missing ID insertion in writeIDs.");
     for (const at of inserts.reverse()) source = source.slice(0, at) + ", this.tableIdPositions()" + source.slice(at);
+    // The stock regexp writer puts an ID after a matched row. Sections reserve
+    // the start of the line under their heading, so write only the marker and its EOL.
+    source = source.replace(/regex_inserts\.push\(\[id_position, "\\n" \+ (id_to_str\(identifier, false, this\.data\.comment(?:, date)?\))\]\)/,
+        'const eol = this.sectionEols.get(this.regex_notes_to_add[index])\n                    const marker = $1\n                    regex_inserts.push([id_position, eol ? marker.trimEnd() + eol : "\\n" + marker])');
+    source = source.replace(/const double_regexp:[^\n]+/u, line => line.replaceAll('\\r|\\n', '\\r(?!\\n)|\\n'));
     source = patchPageIdWriter(source);
-    return "import { multilineOwnership, checkWizardRowModels } from './wizard-card-ownership'\n" +
+    return "import type { DuplicateMarkerSyntax } from './duplicate-markers'\n" +
+        "import { readSectionCards, maskSectionCards } from './section-cards'\n" +
+        "import { multilineOwnership, checkWizardRowModels } from './wizard-card-ownership'\n" +
         "import type { MultilineOwnership } from './wizard-card-ownership'\n" +
         "import { readDelimitedRule } from './delimited-rule'\n" +
         "import { insertPageFooterId, validatePageYamlPlacement, readPageCard, writePageId, isLinkedPageSchema, needsLinkedPageLayout, pageSourceContext, pageExportFieldNames, pageContentTags } from './page-card'\n" +
         "import type { PageCard } from './page-card'\n" +
-        "import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, namedCardExpressions, pageCardExpression } from './card-format-presets'\n" +
+        "import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, namedCardExpressions, isHeadingFormat } from './card-format-presets'\n" +
         "import { presetStartGuard, wizardStartGuard, tableIdConflicts } from './card-export-diagnostics'\n" +
         "import { checkedCustomAnkiMatches, copyMatchForRegexNote } from './anki-id-marker'\n" +
         "import type { AnkiIdDateWarning } from './anki-id-marker'\n" +

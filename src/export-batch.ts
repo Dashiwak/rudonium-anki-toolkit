@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Разбивает экспорт на группы запросов и сопоставляет ответы с операциями. После частичного сбоя
+ * различайте подтверждённые, отклонённые и ещё не отправленные операции.
+ */
 import type { AnkiConnectRequest } from './anki'
 import { AnkiWritePendingError, hasPendingAnkiWrite, isDefiniteAddNoteRejection, pendingAnkiWriteMessage, withAnkiDeadline, withAnkiWriteDeadline } from './anki-transport'
 

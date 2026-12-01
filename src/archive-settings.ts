@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Определяет, какие пути попадают в архив обмена. При изменении фильтра папок сверяйте результат
+ * предварительной выборки с реальным набором файлов.
+ */
 import type { TFile } from 'obsidian'
 import type MyPlugin from '../main'
 import { savePluginDataInOrder, withFastScanReadLock } from './scan-state'

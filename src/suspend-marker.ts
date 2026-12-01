@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Находит и изменяет отметки приостановки в исходнике. Привязывайте метку к той же записи, что и
+ * ближайший действующий маркер ID.
+ */
 import { hasPageYamlIdText, mayHavePageTag, pageControlStart, pageHeading, pageLifecycleSlot, pageYamlId } from './page-frontmatter'
 import { activeCardMarkdown } from './archived-card'
 import { maskLegacyFieldSections } from './legacy-field-sections'

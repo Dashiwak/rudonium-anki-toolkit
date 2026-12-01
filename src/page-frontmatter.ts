@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Читает границы YAML, заголовок и управляющие элементы карточки-страницы. При записи меняется
+ * только собственное свойство, чтобы комментарии и порядок пользовательских ключей сохранились.
+ */
 import { pageTagOffsets } from './id-marker-literals'
 import { readSuspendLine } from './suspend-label'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'

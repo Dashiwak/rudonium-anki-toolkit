@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Запрашивает у Anki записи для восстановления после прерванной отправки. Проверяйте
+ * принадлежность найденного результата исходной операции перед привязкой ID.
+ */
 import { AnkiProfileError } from './anki-profile'
 import { isRecoveryTag } from './export-recovery'
 import { auditRead } from './sync-audit'

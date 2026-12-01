@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Определяет изменение состояния приостановки при экспорте из Obsidian. Сохранённая отметка
+ * помогает отличить новую команду пользователя от уже обработанного состояния.
+ */
 import { exportOperationKey } from './export-plan'
 import type { ExportPreviewOperation } from './export-plan'
 import type { SuspendSelection, SuspendMark } from './suspend-marker'

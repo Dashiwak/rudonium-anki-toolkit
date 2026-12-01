@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Читает колоды, состояния учебных карточек и системные теги Anki. При изменении выборки
+ * учитывайте временные фильтрованные колоды и исходное назначение карточек.
+ */
 import { isRecoveryTag } from './export-recovery'
 
 export function isProtectedAnkiTag(tag: string): boolean {

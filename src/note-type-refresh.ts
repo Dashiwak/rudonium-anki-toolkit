@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Перечитывает список моделей и полей из Anki. Сохранённый выбор следует сверять с актуальной
+ * схемой именно активного профиля.
+ */
 import { checkedCount } from './sync-outcome'
 import { Notice, Setting } from 'obsidian'
 import type MyPlugin from '../main'
@@ -171,6 +175,7 @@ export function refreshNoteTypes(plugin: MyPlugin): Promise<RefreshResult> {
         const expected = expectedAnkiProfile(plugin)
         const profile = await readRefreshProfile(deadline)
         if (expected && profile && expected !== profile) throw new AnkiProfileError('mismatch', expected, profile)
+        if (profile) plugin.checkSetupProfile?.(profile)
         const { names, fields } = await readNoteTypeSchema(deadline)
         let changed = false
         const disabled: RefreshResult['disabled'] = []

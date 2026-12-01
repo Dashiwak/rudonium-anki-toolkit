@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Сохраняет операции экспорта и проверяет возможность обратного действия. Предпросмотр отмены и её
+ * выполнение должны сверять текущие значения с результатом исходной операции.
+ */
 import type MyPlugin from '../main'
 import * as AnkiConnect from './anki'
 import type { AnkiConnectRequest } from './anki'

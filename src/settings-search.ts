@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Подготавливает настройки папок, тегов и исключённых файлов. Для нового фильтра проверяйте
+ * совпадения как по короткому имени, так и по полному пути.
+ */
 import { Notice, Setting, setIcon } from 'obsidian'
 import { withFastScanReadLock } from './fast-scan'
 import type MyPlugin from '../main'

@@ -344,9 +344,10 @@ test("the checkout supplies release notes matching its manifest before a clean b
     const root = path.resolve(__dirname, "..");
     const version = require("../manifest.json").version;
     const notes = `docs/releases/${version}.md`;
+    const documentation = "https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=";
     assert.ok(fs.statSync(path.join(root, notes)).isFile());
-    assert.ok(fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8").includes(`(${notes})`));
+    assert.ok(fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8").includes(`(${documentation}${notes})`));
     for (const filename of ["README.md", "README.ru.md"]) {
-        assert.ok(fs.readFileSync(path.join(root, filename), "utf8").includes("(CHANGELOG.md)"));
+        assert.ok(fs.readFileSync(path.join(root, filename), "utf8").includes(`(${documentation}CHANGELOG.md)`));
     }
 });

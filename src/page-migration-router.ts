@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Выбирает подходящий обработчик исходного формата. Явные признаки конкретного плагина важнее
+ * общих маркеров, встречающихся сразу в нескольких форматах.
+ */
 import { mayHavePageTag, hasPageYamlIdText, hasRetiredPageProperty } from './page-frontmatter'
 import { activeCardMarkdown, archivedCardRanges } from './archived-card'
 import { detectAnkiForge, detectAnkiBridge } from './migrate-forge-bridge'

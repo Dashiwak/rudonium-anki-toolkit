@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { currentCardExpression, cardFormatPresets, pageCardExpression } from './card-format-presets'
+/**
+ * Читает и сохраняет правила формата и полей для модели Anki. При миграции старых настроек
+ * учитывается выбор первого поля, который старый плагин подставлял по умолчанию.
+ */
+import { currentCardExpression, cardFormatPresets, isHeadingFormat, sectionCardExpression, pageCardExpression } from './card-format-presets'
 import type { UiText } from './interface-language'
 
 type Strings = Record<string, string>
@@ -48,6 +52,7 @@ export function presetId(expression: string): string {
 
 export function customExpressionProblem(expression: string, t: UiText): string {
     if (!expression.trim()) return t('Enter a regular expression.', 'Введите регулярное выражение.')
+    if (expression === sectionCardExpression) return t('Select Heading and section to use @section.', 'Для @section выберите формат «Заголовок и текст раздела».')
     if (expression === pageCardExpression) return t('Select Whole page to use @page.', 'Для @page выберите формат «Целая страница».')
     return ''
 }
@@ -56,12 +61,12 @@ export function ruleProblem(settings: RuleSettings, fields: Record<string, strin
     if (!Object.prototype.hasOwnProperty.call(fields, rule.model)) return t('Refresh note types and select a current model.', 'Обновите типы записей и выберите существующий тип.')
     const names = fields[rule.model]
     if ([rule.file, rule.context].some(value => value && !names.includes(value))) return t('Choose a field from this note type.', 'Выберите поле из этого типа записи.')
-    if (rule.expression === pageCardExpression && names.length < 2) return t('A page card needs two fields.', 'Для карточки-страницы нужны два поля.')
+    if (isHeadingFormat(rule.expression) && names.length < 2) return t('A page card needs two fields.', 'Для карточки-страницы нужны два поля.')
     if (rule.expression && Object.entries(settings.CUSTOM_REGEXPS ?? {}).some(([model, expression]) =>
         model !== rule.model && currentCardExpression(expression) === currentCardExpression(rule.expression))) {
         return t('This format is already assigned to another note type.', 'Этот формат уже назначен другому типу записи.')
     }
-    if (rule.expression && rule.expression !== pageCardExpression) {
+    if (rule.expression && !isHeadingFormat(rule.expression)) {
         if (rule.expression.length > 65536) return t('The expression exceeds 65,536 characters.', 'Длина выражения превышает 65 536 символов.')
         try {
             new RegExp(rule.expression, 'gm')

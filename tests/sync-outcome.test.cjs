@@ -1,7 +1,7 @@
 /*! SPDX-License-Identifier: GPL-3.0-only */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { SyncOutcome, checkedCount, deferredNotes, skippedExportNotes, unconfirmedNotes } = require('../src/sync-outcome.ts')
+const { SyncOutcome, completedSyncSummary, onlySkippedExportIssues, skipsIssue, setIssuePreference, checkedCount, deferredNotes, skippedExportNotes, unconfirmedNotes } = require('../src/sync-outcome.ts')
 const ru = (_en, ru) => ru
 const en = en => en
 
@@ -74,4 +74,74 @@ test('malformed linked blocks and repeated inline cards on one line have distinc
         noteTypes: new Set(), existingIds: new Set([id]), duplicateIds: new Map() })
     assert.equal(issues.filter(issue => issue.id === id).length, 2)
     assert.equal(skippedExportNotes(new Set(), new Map([['one.md', issues]]), 1, en), 'Skipped 3 notes. Check 1 file.')
+})
+
+test('new skip options inherit the five effective previous switches even when the old master is stale', async () => {
+    const oldKeys = ['ankiOnly', 'obsidianOnly', 'duplicate', 'format', 'marker']
+    for (const value of [false, true]) {
+        const settings = { SKIP_SYNC_ERRORS: !value, SKIP_SYNC_ISSUES: Object.fromEntries(oldKeys.map(key => [key, value])) }
+        for (const key of ['ankiRead', 'fieldConflict']) assert.equal(skipsIssue(settings, key), value)
+        await setIssuePreference(settings, 'duplicate', !value, async () => {})
+        for (const key of ['ankiRead', 'fieldConflict']) assert.equal(skipsIssue(settings, key), value)
+        const mixed = { SKIP_SYNC_ERRORS: value, SKIP_SYNC_ISSUES: { duplicate: !value, marker: value } }
+        assert.equal(skipsIssue(mixed, 'ankiRead'), value)
+    }
+})
+
+test('only structured authorized skips permit completion with pending files', () => {
+    const conflict = { code: 'field-conflict', message: 'Anki ID 123: conflicting front', id: 123, line: 2 }
+    const issues = new Map([['Cards.md', [conflict]]])
+    const settings = { SKIP_SYNC_ERRORS: true }
+    const messages = ['Cards.md: ' + conflict.message]
+    const pending = ['Cards.md']
+    const reviewed = new Set()
+    assert.equal(skippedExportNotes(new Set(), issues, 0, ru), 'Пропущено 1 поле.')
+    assert.ok(onlySkippedExportIssues(settings, messages, issues, pending, reviewed))
+    assert.ok(!onlySkippedExportIssues({ SKIP_SYNC_ERRORS: false }, messages, issues, pending, reviewed))
+    assert.ok(onlySkippedExportIssues({ SKIP_SYNC_ERRORS: false }, messages, issues, pending, new Set(messages)))
+    assert.ok(!onlySkippedExportIssues(settings, [...messages, 'Cards.md: write response timed out'], issues, pending, reviewed))
+    assert.ok(!onlySkippedExportIssues(settings, messages, issues, [...pending, 'Lost.md'], reviewed))
+    issues.get('Cards.md').push({ ...conflict, code: 'unconfirmed-response' })
+    assert.ok(!onlySkippedExportIssues(settings, messages, issues, pending, reviewed))
+})
+
+test('completed skips show distinct fields, their actual causes and the verified outcome', () => {
+    const issue = (id, name, reason) => ({ code: 'field-conflict', id, line: 1,
+        message: 'Anki note ' + id + ', field “' + name + '” ' + reason + '.' })
+    const first = 'needs review: no confirmed previous value is available'
+    const both = 'needs review: Obsidian and Anki both changed'
+    const cards = 'may change its study cards'
+    const issues = new Map([['words.md', [
+        issue(7, 'Front', first), issue(7, 'Front', first), issue(7, '-NW', both),
+        issue(8, 'Front', first), issue(8, 'Cloze', cards),
+    ]]])
+    assert.equal(completedSyncSummary('', ru), 'Синхронизация завершена.\nИзменений не внесено.')
+    assert.equal(completedSyncSummary('Updated 1 note in Anki.', en), 'Synchronization completed.\nUpdated 1 note in Anki.')
+    const summary = skippedExportNotes(new Set([101]), issues, 0, ru, true)
+    assert.match(summary, /^Пропущена 1 запись\. Пропущено 4 поля\./)
+    assert.match(summary, /общего значения.*2 \(Front\)/)
+    assert.match(summary, /и в Obsidian, и в Anki.*1 \(-NW\)/)
+    assert.match(summary, /карточки для повторения.*1 \(Cloze\)/)
+    // A recheck can report a different reason for the same note field.
+    issues.get('words.md').push(issue(7, 'Front', both))
+    assert.match(skippedExportNotes(new Set(), issues, 0, en, true), /^Skipped 4 fields\./)
+    assert.match(skippedExportNotes(new Set(), issues, 0, en, true), /no confirmed shared value — 1 \(Front\)/)
+})
+
+test('duplicate diagnostics repeated by inventory and Anki are accounted for only at their reported source', () => {
+    const raw = 'Duplicate Anki note ID 12 in A.md:2 and B.md:5. Keep the ID in one source.'
+    const blocked = 'Matching first field'
+    const issues = new Map([
+        ['A.md', [{ code: 'duplicate-id', message: raw, id: 12, line: 2 }]],
+        ['B.md', [{ code: 'duplicate-first-field', message: blocked, line: 5 }]],
+    ])
+    const rejection = 'Import action 1 / multi[0] / addNote[1]: cannot create note because it is a duplicate'
+    const prefs = { SKIP_SYNC_ISSUES: { duplicate: true } }
+    const check = (errors, settings = prefs) => onlySkippedExportIssues(settings, errors, issues,
+        ['A.md', 'B.md'], new Set(), message => message === rejection)
+    assert.ok(check([raw, 'A.md: ' + raw, 'B.md: ' + blocked, 'B.md: ' + rejection]))
+    assert.ok(!check([raw], { SKIP_SYNC_ISSUES: { duplicate: false } }))
+    assert.ok(!check(['A.md: ' + rejection]))
+    assert.ok(!check([raw.replace('12', '124')]))
+    assert.ok(!check(['B.md: Import action 1 / multi[0] / addNote[1]: lost write confirmation']))
 })

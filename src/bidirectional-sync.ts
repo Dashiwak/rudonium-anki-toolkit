@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Формирует и применяет план изменений в двух направлениях. Прослеживайте путь от чтения обеих
+ * сторон до подтверждения результата, прежде чем менять продвижение сохранённой точки
+ * синхронизации.
+ */
 import { currentCardExpression, hasLinkedAnswerSlot, isKnowledgeBullet, isRemNoteBullet, isKnowledgeRule, separatorRepair, type SeparatorRepair, knowledgeBulletExpression, remNoteExpression } from './card-format-presets'
 import { sameEditorText, makeSpanOverlap } from './markdown-pipeline'
 import { MarkdownView, Notice } from 'obsidian'
@@ -10,9 +15,10 @@ import type MyPlugin from '../main'
 import { BidirectionalChanges } from './bidirectional-change-history'
 import { recordSyncChanges, syncHistoryEnabled } from './sync-change-history'
 import * as AnkiConnect from './anki'
-import { observeSourceFields, sourceSuffixes, sourceSuffixMap } from './bidirectional-source-fields'
+import { observeSourceFields, retainedSourceFields, sourceSuffixes, sourceSuffixMap, withSourceContext } from './bidirectional-source-fields'
 import type { SourceFieldUpdates, SourceSuffixes } from './bidirectional-source-fields'
-import { isMissingAnkiNoteError, isRecord, parseExistingNoteSnapshot, snapshotFields, snapshotKey } from './anki-delta'
+import { readNoteRowsWithRecovery } from './note-existence'
+import { isRecord, parseExistingNoteSnapshot, snapshotFields, snapshotKey } from './anki-delta'
 import type { NoteSnapshot } from './anki-delta'
 import { AnkiProfileError, checkPinnedAnkiProfile, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'
 import { hasPendingAnkiWrite, pendingAnkiWriteMessage, withAnkiDeadline } from './anki-transport'
@@ -20,7 +26,8 @@ import { showAnkiProfileProblem } from './anki-profile-ui'
 import { readRecoveryMarker } from './export-recovery'
 import { FileManager, frontmatterTags, mergeTags } from './files-manager'
 import { openOneWayHistory, prepareInitialSchema, saveBidirectionalEditors, settingsWithoutAuditMode, withFastScanReadLock } from './scan-state'
-import { oneWayFieldDigest } from './oneway-history'
+import { sameFieldValue } from './anki-field-value'
+import { confirmedFieldDigest, matchesConfirmedField, oneWayFieldDigest } from './oneway-history'
 import type { OneWayHistory, OneWayReceipt, OneWayRecord } from './oneway-history'
 import { createFullMigrationBackup, ensureScheduledBackup } from './vault-backup'
 import { findIdMarkers } from './duplicate-markers'
@@ -28,6 +35,7 @@ import { formatLocalIdDate, idDatePatch, pageIdDatePatch } from './anki-id-marke
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 import { findLinkedBullets } from './linked-bullets'
 import type { LinkedBullet, LinkedBulletModel } from './linked-bullets'
+import { linkedSectionBlock, maskSectionCards, readSectionCards } from './section-cards'
 import { findPresetBlocks, isDeckPageSchema, isLinkedPageSchema, pageBlock, pageSourceContext, presetReaders, readPageCard } from './page-card'
 import { pageContentTags } from './page-frontmatter'
 import { findBidirectionalBlocks, isWritableBlockExtraName } from './bidirectional-blocks'
@@ -45,7 +53,7 @@ import { afterDeleteMode } from './deletion-policy'
 import { explicitDeletes, cleanConfirmedDeletes, deletionSignature, sourceRemoval, localDeleteEffect, pageTrash } from './deletion-source'
 import type { ExplicitDeletes, SourceRemoval } from './deletion-source'
 import { describeSyncPath, resolveSyncScope, scanProfileFreeSettings, syncScopeSignature } from './sync-profiles'
-import { indexVaultIds } from './vault-id-index'
+import { indexVaultIds, type VaultIdLocation } from './vault-id-index'
 import { applyMarkdownPatches, isEditableBlockField, isEditableMarkdownField, MarkdownFieldBoundaryError, planExplicitBlockPatches,
     planLinkedBulletPatches, readCardTagOverride, readEditableAnkiBlockField, readEditableAnkiField,
     readGeneratedAnkiBacklink, reconcileCardTags, writeEditableAnkiBlockField, writeEditableAnkiField } from './bidirectional-markdown'
@@ -56,11 +64,12 @@ import { isBidirectionalFieldName, isGeneratedBidirectionalField, readBidirectio
 import type { BidirectionalFieldDirection } from './bidirectional-fields'
 import { cardFieldHazards, sameCardIds } from './anki-card-impact'
 import { openBidirectionalPreview } from './bidirectional-ui'
-import { checkedCount, deferredNotes, skippedFields, skippedNotes, unconfirmedNotes, SyncOutcome } from './sync-outcome'
+import { showSyncResultNotice } from './sync-result-notice'
+import { checkedCount, completedSyncSummary, deferredNotes, skipsIssue, skippedFields, skippedNotes, unconfirmedNotes, SyncOutcome } from './sync-outcome'
 import { addPreviewPreference } from './bidirectional-preview-preference'
 import { ankiBrowseMessage, uiDiagnostic, uiFor, type UiText } from './interface-language'
 import { requireSettledZipImport } from './zip-import-guard'
-import type { BidirectionalPreviewChange, BidirectionalPreviewRow, BidirectionalChoice, BidirectionalSide } from './bidirectional-ui'
+import type { BidirectionalPreviewChange, BidirectionalPreviewRow, BidirectionalChoice } from './bidirectional-ui'
 
 import { applySuspendCards, readSuspendCards, verifySuspendCards } from './suspend-anki'
 import type { SuspendCard } from './suspend-anki'
@@ -113,6 +122,7 @@ interface SourceFile {
 }
 type SourceStamp = readonly [mtime: number, ctime: number, size: number, revision: number]
 interface LocalCard {
+    deck?: string
     exportedPair?: Pick<SyncValue, 'front' | 'back'>
     sourceSuffixes?: SourceSuffixes
     sourceBodies?: Record<string, string>
@@ -120,7 +130,7 @@ interface LocalCard {
     obsidian: SyncValue
     inheritedTags: string[]
     ruleFields?: ReadonlySet<string>
-    verifiedExtras?: ReadonlyMap<string, string>
+    exportedExtras?: ReadonlyMap<string, { html: string; editable: boolean }>
     frozenFields?: ReadonlySet<string>
     deletionSource?: string
 }
@@ -170,6 +180,7 @@ interface Plan {
     newCardSource?: TFile
     profile: string
     scopeLabel: string
+    scopeSignature: string
     statePath: string
     configuration: string
     revision: number
@@ -217,49 +228,32 @@ function isResponseList(value: unknown): value is unknown[] {
     return Array.isArray(value)
 }
 
-async function readNoteBatch(notes: number[], requested: Set<number>, profile: string, missing?: Set<number>): Promise<unknown> {
-    const read = (ids: number[]) => auditRead('notesInfo', { notes: ids }, undefined, 30_000)
-    try {
-        return await read(notes)
-    } catch (error) {
-        if (!isMissingAnkiNoteError(error)) throw error
-
-        await checkPinnedAnkiProfile(profile)
-        const matches = await auditRead('findNotes', { query: `nid:${notes.join(',')}` }, undefined, 30_000)
-        if (!isResponseList(matches) || !matches.every((id): id is number => typeof id === 'number' && requested.has(id)) ||
-            matches.length >= notes.length || new Set(matches).size !== matches.length) throw error
-        const remaining = new Set<number>(matches)
-        const rows = remaining.size ? await read(notes.filter(id => remaining.has(id))) : []
-        await checkPinnedAnkiProfile(profile)
-        for (const id of notes) if (!remaining.has(id)) {
-            requested.delete(id)
-            missing?.add(id)
-        }
-        return rows
-    }
-}
-
 async function readNotes(ids: readonly number[], profile: string, missing?: Set<number>): Promise<Map<number, NoteSnapshot>> {
     const result = new Map<number, NoteSnapshot>()
     for (let offset = 0; offset < ids.length; offset += readBatchSize) {
         const notes = ids.slice(offset, offset + readBatchSize)
         const requested = new Set(notes)
-        const raw = await readNoteBatch(notes, requested, profile, missing)
-        if (!isResponseList(raw)) throw new Error('AnkiConnect returned an invalid note list.')
-        let empty = 0
+        const raw = await readNoteRowsWithRecovery(notes,
+            batch => auditRead('notesInfo', { notes: batch }, undefined, 30_000),
+            batch => auditRead('findNotes', { query: 'nid:' + batch.join(',') }, undefined, 30_000),
+            () => checkPinnedAnkiProfile(profile))
+        if (!isResponseList(raw) || raw.length !== notes.length) {
+            throw new Error('AnkiConnect returned incomplete notesInfo results. / AnkiConnect вернул неполные данные записей.')
+        }
         for (const row of raw) {
-            if (isRecord(row) && Object.keys(row).length === 0) {
-                empty++
-                continue
-            }
+            if (isRecord(row) && Object.keys(row).length === 0) continue
             if (!isRecord(row) || typeof row.noteId !== 'number' || !requested.delete(row.noteId)) throw new Error('AnkiConnect returned an unexpected or repeated note ID.')
             if (typeof row.profile === 'string' && row.profile !== profile) {
                 throw new AnkiProfileError('mismatch', profile, row.profile)
             }
             const snapshot = parseExistingNoteSnapshot(row)
-            if (snapshot) result.set(row.noteId, snapshot)
+            if (!snapshot || !Object.keys(snapshot.fields).length ||
+                Object.values(snapshot.fields).some(field => !isRecord(field) || typeof field.value !== 'string')) {
+                throw new Error('AnkiConnect returned invalid note data. / AnkiConnect вернул некорректные данные записи.')
+            }
+            result.set(row.noteId, snapshot)
         }
-        if (missing && empty === requested.size) for (const id of requested) missing.add(id)
+        if (missing) for (const id of requested) missing.add(id)
     }
     return result
 }
@@ -312,6 +306,16 @@ function decodeAnkiNote(snapshot: NoteSnapshot, card: SourceCard, extraDirection
     return { value, backlinks }
 }
 
+function observedSourceSuffixes(link: Link): SourceSuffixes | undefined {
+    const observed = Object.create(null) as SourceSuffixes
+    for (const name of new Set([...Object.keys(link.sourceSuffixes ?? {}), ...Object.keys(link.generated ?? {})])) {
+        if (Object.prototype.hasOwnProperty.call(link.pageShared ?? {}, name)) continue
+        const suffix = link.generated?.[name]?.after ?? link.record?.sourceSuffixes?.[name]
+        if (suffix !== undefined) observed[name] = suffix
+    }
+    return Object.keys(observed).length ? observed : undefined
+}
+
 function sameBacklinks(left: SyncBacklinks, right: SyncBacklinks): boolean {
     return left[0] === right[0] && left[1] === right[1]
 }
@@ -358,8 +362,8 @@ async function confirmedPairBases(link: Link, note: NoteSnapshot, history: () =>
         const raw = rawField(note, name)
         if (!hash || raw === undefined) continue
         if (anchor?.model === note.modelName && hash === anchor[field]) continue
-        const common = hash === oneWayFieldDigest(raw) ? link.anki[field] :
-            hash === oneWayFieldDigest(link.exportedPair[field]) ? link.obsidian[field] : null
+        const common = matchesConfirmedField(hash, raw) ? link.anki[field] :
+            matchesConfirmedField(hash, link.exportedPair[field]) ? link.obsidian[field] : null
         if (link.record?.base && anchor?.model !== note.modelName) {
             // Legacy checkpoints cannot prove which of two incompatible histories is newer.
             if (common === null || common.normalize('NFC') !== link.record.base[field].normalize('NFC')) bases[field] = null
@@ -393,9 +397,10 @@ function readLocalCard(content: string, bullet: SourceCard, note: CardPreviewCan
     const inheritedTags = block?.format === 'page' ? pageContentTags(allTags) : allTags
     const tags = normalizeSyncTags(reconcileCardTags(inheritedTags, readCardTagOverride(content, bullet)))
     const mapped = bullet.extra && portableCardExportRule(note)?.mappedFields
-    const verifiedExtras = block ? new Map(Object.entries(block.extra).filter(([name, value]) => matches(name, value, true))
-        .map(([name]) => [name, note.fields[name]] as const)) : undefined
-    return { obsidian: { front, back, tags }, inheritedTags, verifiedExtras, ruleFields: mapped?.length ? new Set(mapped) : undefined }
+    const exportedExtras = block ? new Map(Object.entries(block.extra)
+        .filter(([name]) => typeof note.fields[name] === 'string')
+        .map(([name, value]) => [name, { html: note.fields[name], editable: matches(name, value, true) }] as const)) : undefined
+    return { obsidian: { front, back, tags }, inheritedTags, exportedExtras, ruleFields: mapped?.length ? new Set(mapped) : undefined }
 }
 
 function fieldEqual(left: SyncValue, right: SyncValue, field: SyncField): boolean {
@@ -650,11 +655,12 @@ function resolvedPageContext(link: Link, title: string): Link {
     const original = pageSourceContext(link.source.path, link.obsidian.front)
     const next = pageSourceContext(link.source.path, title)
     // File and Context may be assigned to one service field. Respect either suffix order.
-    const after = update.after.startsWith(original) ? next + update.after.slice(original.length) :
-        update.after.endsWith(original) ? update.after.slice(0, -original.length) + next : undefined
-    if (!after) return link
-    return { ...link, generated: { ...link.generated, [field]: { ...update, after } },
-        sourceSuffixes: { ...link.sourceSuffixes, [field]: after } }
+    const formatted = link.sourceSuffixes?.[field] ?? update.after
+    const localAfter = formatted.startsWith(original) ? next + formatted.slice(original.length) :
+        formatted.endsWith(original) ? formatted.slice(0, -original.length) + next : undefined
+    if (!localAfter) return link
+    return { ...link, generated: { ...link.generated, [field]: { ...update, after: withSourceContext(update.after, next) } },
+        sourceSuffixes: { ...link.sourceSuffixes, [field]: localAfter } }
 }
 
 async function readModelTemplateFields(modelName: string): Promise<ReadonlySet<string> | undefined> {
@@ -737,7 +743,10 @@ async function additionalObservation(plugin: MyPlugin, snapshot: NoteSnapshot, b
             continue
         }
         const field = decodeField(raw, block, undefined, true)
-        if (present && (block ? !localCard.verifiedExtras?.has(name) : value !== '' && !isEditableMarkdownField(value)) || field === undefined) {
+        const exported = localCard.exportedExtras?.get(name)
+        if (present && (block ? !exported?.editable : value !== '' && !isEditableMarkdownField(value)) || field === undefined) {
+            // A matching rendered wiki link or rich field can stay untouched while other fields sync.
+            if (!pending && present && exported && sameFieldValue(raw, exported.html)) continue
             issues.push(block ? t(`Additional field “${name}” must be editable plain text in both apps.`,
                 `Дополнительное поле «${name}» должно содержать редактируемый простой текст в обеих программах.`)
                 : t(`Additional field “${name}” must be a reversible single line of text in both apps.`,
@@ -754,9 +763,9 @@ async function additionalObservation(plugin: MyPlugin, snapshot: NoteSnapshot, b
                 if (owned && !present && !field) releaseOneWayField = true
                 if (hash === emptyNamedFieldHash()) previous = ''
                 else if (owned) {
-                    const localHtml = localCard.verifiedExtras?.get(name)
-                    previous = hash === oneWayFieldDigest(raw!) ? field :
-                        localHtml !== undefined && hash === oneWayFieldDigest(localHtml) ? value : null
+                    const localHtml = exported?.html
+                    previous = matchesConfirmedField(hash, raw!) ? field :
+                        localHtml !== undefined && matchesConfirmedField(hash, localHtml) ? value : null
                 }
                 if (previous !== undefined) fieldBases.set(name, previous)
             }
@@ -798,12 +807,18 @@ function readSourceCards(text: string, syntax: DuplicateMarkerSyntax, expression
     pageModel: string | undefined, readers: ReturnType<typeof presetReaders>,
     markers: readonly { id: number; line: number }[], modelFields: Plan['modelFields'], cursorId?: number): SourceCard[] {
     const page = readPageCard(text, expressions, syntax, pageModel)
+    if (!page) text = maskLegacyFieldSections(text)
+    const sections = text.includes('#anki-section') ? readSectionCards(text, expressions, page, syntax) : []
     if (page) {
         const card = pageBlock(page, modelFields[page.model])
         return card ? [card] : []
     }
-    text = maskLegacyFieldSections(text)
+    text = maskSectionCards(text, sections)
     const blocks = findBidirectionalBlocks(text, syntax, modelFields)
+    for (const section of sections) {
+        const block = linkedSectionBlock(section, modelFields[section.model])
+        if (block) blocks.push(block)
+    }
     const inspected = findLinkedBullets(text, readers.length > 0, syntax, Object.values(expressions).some(Boolean))
     const manual = inspected.some(bullet => bullet.separatorRepair) && Object.values(expressions).some(rule =>
         rule && !isKnowledgeRule(rule) && currentCardExpression(rule) !== remNoteExpression)
@@ -944,6 +959,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
         return cached?.file === file && stamp.every((part, index) => part === cached.stamp[index]) ? cached : undefined
     }
     const sources: SourceFile[] = []
+    const unmatchedMarkers: VaultIdLocation[] = []
     const issues: string[] = []
     const rows: BidirectionalPreviewRow[] = []
     const deletions = new Map<SourceFile, DeleteFile>()
@@ -1013,15 +1029,24 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 return
             }
             const supportedIds = new Set([...cards.map(card => card.id), ...(commands?.directives.map(d => d.id) ?? [])])
-            const unsupported = markers.filter(marker => !supportedIds.has(marker.id)).length
-            if (unsupported) issues.push(t(`${path}: Could not match ${unsupported} Anki ID${unsupported === 1 ? '' : 's'} to editable card fields. Check the card format in the rule wizard.`,
-                `${path}: не удалось сопоставить ${unsupported} ID Anki с редактируемыми полями карточек. Проверьте формат карточек в мастере правил.`))
+            for (const marker of markers) if (!supportedIds.has(marker.id)) unmatchedMarkers.push(marker)
             if (cards.length) { source.cards = cards; sources.push(source) }
         },
     })
+    const scannedIds = new Set([...sources.flatMap(source => source.cards.map(card => card.id)),
+        ...Array.from(deletions.values()).flatMap(group => group.commands!.directives.map(d => d.id))])
+    const noteIds = Array.from(scannedIds)
+    for (const { path, id, line } of unmatchedMarkers) {
+        scannedIds.add(id)
+        const duplicates = index.duplicates.get(id)
+        const message = duplicates
+            ? t(`Duplicate Anki ID ${id}. Keep this ID in one source.`, `Дубликат ID Anki ${id}. Оставьте его в одном источнике.`)
+            : t(`Could not match Anki ID ${id} to editable card fields. Check the card boundaries and rule.`,
+                `Не удалось сопоставить ID Anki ${id} с полями карточки. Проверьте границы карточки и правило.`)
+        rows.push({ path, id, line: line - 1, markerLine: line, changes: [], issues: [message], duplicates,
+            recoverable: true, issueKind: duplicates ? 'duplicate' : 'marker' })
+    }
     for (const { path, message } of index.errors) issues.push(`${path}: ${message}`)
-    const noteIds = Array.from(new Set([...sources.flatMap(source => source.cards.map(card => card.id)),
-        ...Array.from(deletions.values()).flatMap(group => group.commands!.directives.map(d => d.id))]))
     if (noteIds.length) await requireExpectedAnkiProfile(plugin, profile)
     const deletionMode = afterDeleteMode(plugin.settings)
     const trashPages = plugin.settings.TRASH_DELETED_PAGES === true
@@ -1140,27 +1165,38 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 }
                 const conflict = index.duplicates.get(id)
                 const markerLine = (conflict?.find(location => location.path === path) ?? index.first.get(id))?.line
-                const row: BidirectionalPreviewRow = { id, path, markerLine, changes: [], endLine: block?.endLine,
+                const candidate = parsedById.get(id)
+                const deck = candidate?.note.deckName ?? localCards.get(id)?.deck ?? target?.deck
+                const row: BidirectionalPreviewRow = { id, path, deck, markerLine, changes: [], endLine: block?.endLine,
                     line: block?.line ?? (markerLine === undefined ? undefined : markerLine - 1) }
                 if (conflict) {
-                    rows.push({ ...row, issues: [`Duplicate Anki ID ${id}. Keep this ID in one source.`], duplicates: conflict })
+                    rows.push({ ...row, issues: [`Duplicate Anki ID ${id}. Keep this ID in one source.`], duplicates: conflict, issueKind: 'duplicate', recoverable: true })
                     continue
                 }
                 const snapshot = snapshots.get(id)
-                const candidate = parsedById.get(id)
                 if (target && snapshot && snapshot.modelName !== target.model) throw changedCard()
                 const record = state.get(id)
+                const sourceModel = candidate?.note.modelName ?? snapshot?.modelName
+                const fileField = sourceModel && data.file_link_fields?.[sourceModel]
+                const contextField = sourceModel && data.context_fields?.[sourceModel]
                 const suffixes = candidate ? sourceSuffixes(candidate.note.fields, id, path, vault.getName(),
-                    data.add_file_link ? data.file_link_fields?.[candidate.note.modelName] : undefined,
-                    data.add_context ? data.context_fields?.[candidate.note.modelName] : undefined) : localCards.get(id)?.sourceSuffixes
+                    data.add_file_link ? fileField : undefined, data.add_context ? contextField : undefined) : localCards.get(id)?.sourceSuffixes
                 const sourceBodies = candidate && suffixes ? Object.fromEntries(Object.entries(suffixes).map(([name, suffix]) =>
                     [name, candidate.note.fields[name].slice(0, -suffix.length)])) : localCards.get(id)?.sourceBodies
-                let generated = snapshot && suffixes ? observeSourceFields(snapshot.fields, suffixes,
-                    record?.pending?.sourceSuffixes ?? record?.sourceSuffixes, id, vault.getName(), sourceBodies,
-                    previousPath => !!record?.deletionSource && record.deletionSource ===
+                const retained = snapshot && retainedSourceFields(name => rawField(snapshot, name),
+                    name => sourceBodies?.[name] ?? candidate?.note.fields[name], suffixes, id, path, vault.getName(),
+                    fileField, contextField, data.add_file_link, data.add_context)
+                const targets = retained ? { ...suffixes, ...retained.targets } : suffixes
+                const saved = record?.pending?.sourceSuffixes ?? record?.sourceSuffixes
+                let generated = snapshot && targets ? observeSourceFields(snapshot.fields, targets,
+                    retained && !record?.pending ? { ...retained.observed, ...saved } : saved, id, vault.getName(), sourceBodies,
+                    previousPath => previousPath === path || !!record?.deletionSource && record.deletionSource ===
                         deletionSignature(content, previousPath, sourceRemoval(content, bullet)),
-                    record?.pending?.targetSourceSuffixes) : undefined
-                if (snapshot && suffixes && !generated) {
+                    record?.pending?.targetSourceSuffixes, name => sourceBodies?.[name] === '' &&
+                        (!record?.pending || record.pending.sourceSuffixes && !Object.prototype.hasOwnProperty.call(record.pending.sourceSuffixes, name)) &&
+                        !(block?.fieldPair ?? ['Front', 'Back']).includes(name) &&
+                        !Object.prototype.hasOwnProperty.call(bullet.extra ?? {}, name)) : undefined
+                if (snapshot && targets && !generated) {
                     rows.push({ ...row, issues: [t('The generated source field in Anki changed. Review its link or heading context.',
                         'Служебное поле в Anki изменилось. Проверьте ссылку на файл или контекст заголовка.')] })
                     continue
@@ -1227,6 +1263,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     local = readLocalCard(content, bullet, suffixes ? { ...candidate.note, fields } : candidate.note, fileTags, yamlTags)
                     if (local) {
                         const pair = block?.fieldPair ?? ['Front', 'Back']
+                        local.deck = candidate.note.deckName
                         local.exportedPair = { front: candidate.note.fields[pair[0]], back: candidate.note.fields[pair[1]] }
                         local.frozenFields = parsed?.namedSyncFrozenFields?.(candidate.note.modelName)
                         local.pageShared = pageShared
@@ -1290,6 +1327,11 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     continue
                 }
                 if (!snapshot || !remote?.value || !local || markerLine === undefined) {
+                    const readPair = block?.fieldPair ?? ['Front', 'Back']
+                    const schema = snapshot && data.fields_dict[snapshot.modelName]
+                    const expectedModel = candidate?.note.modelName ?? block?.model
+                    const absentField = snapshot && schema && mappedFrontAndBack && (!expectedModel || expectedModel === snapshot.modelName)
+                        ? readPair.find(name => schema.includes(name) && rawField(snapshot, name) === undefined) : undefined
                     let problem = !snapshot ? t('This ID was not found or could not be read in the active Anki profile.',
                         'Не удалось найти или прочитать этот ID в активном профиле Anki.') :
                         !mappedFrontAndBack || block?.layout && !remote || candidate && candidate.note.modelName !== snapshot.modelName ?
@@ -1300,6 +1342,8 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                                 'Правило Markdown не распознало эту карточку. Проверьте границы и ID.') :
                         t('The question or answer contains formatting that cannot be transferred safely. Plain text and simple bold spans are supported.',
                             'В вопросе или ответе есть разметка, которую нельзя перенести без потерь. Поддерживаются обычный текст и простое полужирное выделение.')
+                    if (absentField !== undefined) problem = t(`Anki did not return field “${absentField}” of note ${id}.`,
+                        `Anki не вернула поле «${absentField}» записи ${id}.`)
                     if (!snapshot && missing.has(id)) {
                         if (!record?.base) problem = t(
                             'Anki reports this note missing. No previous confirmed sync of this ID in the active profile is recorded. Its Markdown source is kept.',
@@ -1314,6 +1358,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     const issues = [problem]
                     if (record?.pending) issues.push('A previous sync of this card is pending verification.')
                     rows.push({ ...row, issues: [...issues, ...pauseIssues],
+                        issueKind: absentField !== undefined ? 'ankiRead' : missing.has(id) ? 'obsidianOnly' : !blockIsParsed || markerLine === undefined ? 'marker' : 'format',
                         recoverable: !pauseChange && !pauseIssues.length && !record?.pending && markerLine !== undefined && (snapshot !== undefined || missing.has(id)) })
                     continue
                 }
@@ -1332,7 +1377,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     (extra?.directions?.size || record?.namedFieldModel === snapshot.modelName) ? snapshot.modelName : undefined
                 const baseline = record?.base && activeBaseline(record.base, obsidian)
                 const metadataChanged = generated && (Object.values(generated).some(field => field.before !== field.after) ||
-                    Object.entries(suffixes ?? {}).some(([name, suffix]) => record?.sourceSuffixes?.[name] !== suffix))
+                    Object.entries(generated).some(([name, update]) => !Object.prototype.hasOwnProperty.call(pageShared ?? {}, name) && record?.sourceSuffixes?.[name] !== update.after))
                 let datePatch: MarkdownPatch | undefined
                 if (idDate) {
                     const start = block ? block.idStart : content.lastIndexOf('\n', bullet.end - 1) + 1
@@ -1350,7 +1395,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     continue
                 }
                 const link: Link = { source, bullet, ...local, needsClockContext, datePatch, spacing, generated, obsidian, anki, deletionSource: signature,
-                    pageContextField: block?.format === 'page' && data.add_context ? data.context_fields?.[snapshot.modelName] : undefined,
+                    pageContextField: (block?.format === 'page' || block?.format === 'section') && data.add_context ? data.context_fields?.[snapshot.modelName] : undefined,
                     record, namedFieldModel, fieldBases: extra?.fieldBases, releaseOneWayField: extra?.releaseOneWayField, model: snapshot.modelName, ankiBacklinks: remote.backlinks, extraDirections: extra?.directions,
                     outboundBlocked: extra?.outboundBlocked, cardIds: block || needsRule || generated || extra?.directions?.size ? snapshot.cards : undefined }
                 link.pairBases = await confirmedPairBases(link, snapshot, priorOneWay)
@@ -1464,8 +1509,9 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     if (!index.complete) issues.push('The vault check was incomplete. Resolve the file errors before applying a plan.')
     const scopeLabel = target ? t(`Card at cursor · ID ${target.id}`, `Карточка под курсором · ID ${target.id}`) :
         current ? current.path : folderScope.profileId ? folderScope.label : t('Entire vault', 'Всё хранилище')
-    return { profile, scopeLabel, statePath, newCardSource, configuration: config, revision: startRevision,
-        links, pauses, deletions, readers, directivePatterns, expressions: data.custom_regexps, modelFields: data.fields_dict, pageModel: data.page_model, rows, issues, scanned: noteIds.length, complete: index.complete, cursor: target }
+    return { profile, scopeLabel, scopeSignature: folderScope.signature, statePath, newCardSource, configuration: config, revision: startRevision,
+        links, pauses, deletions, readers, directivePatterns, expressions: data.custom_regexps, modelFields: data.fields_dict, pageModel: data.page_model,
+        rows, issues, scanned: scannedIds.size, complete: index.complete, cursor: target }
 }
 
 interface Operation { link: Link; target: SyncValue; remoteTarget: SyncValue; skipped?: SyncChangeField[]; patches: MarkdownPatch[]; requests: AnkiConnect.AnkiConnectRequest[] }
@@ -1779,20 +1825,39 @@ function recordLocalChanges(history: BidirectionalChanges, { link, patches, targ
         const before = link.obsidian.extra?.[name], after = target.extra?.[name]
         if (before?.normalize('NFC') !== after?.normalize('NFC')) fields.push({ name, before, after })
     }
-    if (fields.length) history.add({ ...common, action: 'edit', fields })
-    if (!fieldEqual(link.obsidian, target, 'tags')) history.add({ ...common, action: 'tags',
-        fields: [{ name: 'Tags', before: link.obsidian.tags.join(' '), after: target.tags.join(' ') }] })
+    // One Markdown write may change fields, tags and an ID date together. Keep
+    // one reversible operation for this note, so undo never splits a block write.
+    let action: 'edit' | 'tags' | 'id-date' | 'normalize' = 'edit'
+    if (!fieldEqual(link.obsidian, target, 'tags')) {
+        if (!fields.length) action = 'tags'
+        fields.push({ name: 'Tags', before: link.obsidian.tags.join(' '), after: target.tags.join(' ') })
+    }
     const date = link.datePatch
-    if (date) history.add({ ...common, direction: 'local', action: 'id-date',
-        fields: [{ name: 'ID', before: link.source.content.slice(date.start, date.end), after: date.text }] })
+    if (date) {
+        if (!fields.length) action = 'id-date'
+        fields.push({ name: 'ID', before: link.source.content.slice(date.start, date.end), after: date.text })
+    }
     if (link.spacing) {
+        if (!fields.length) action = 'normalize'
         const start = link.bullet.start, end = start + link.spacing.before.length
         const linePatches = patches.filter(patch => patch.start >= start && patch.end <= end)
             .map(patch => ({ start: patch.start - start, end: patch.end - start, text: patch.text }))
         const after = applyMarkdownPatches(link.spacing.before, linePatches).split(/[\r\n]/u, 1)[0]
-        history.add({ ...common, direction: 'local', action: 'normalize',
-            fields: [{ name: 'Markdown', before: link.spacing.before, after }] })
+        fields.push({ name: 'Markdown', before: link.spacing.before, after })
     }
+    const text = link.source.content
+    const marker = explicitBlock(link.bullet)?.idStart ?? link.bullet.start
+    const start = Math.min(link.bullet.start, marker, ...patches.map(p => p.start))
+    const last = Math.max(link.bullet.end, marker, ...patches.map(p => p.end))
+    // Include a trailing external ID line in full, including any metadata. Each
+    // receipt contains only this card, keeping adjacent cards independently undoable.
+    const lineEnd = text.indexOf('\n', last)
+    const end = lineEnd < 0 ? text.length : lineEnd
+    const before = text.slice(start, end)
+    const undo = before.length <= 8192 ? { kind: 'markdown' as const, before, after: applyMarkdownPatches(before,
+        patches.map(p => ({ start: p.start - start, end: p.end - start, text: p.text }))) } : undefined
+    history.add({ ...common, action, direction: action === 'normalize' || action === 'id-date' ? 'local' : 'to-obsidian',
+        fields, undo })
 }
 
 interface PauseApplyContext {
@@ -1925,8 +1990,34 @@ function rowDetail(row: BidirectionalPreviewRow, t: UiText): string | undefined 
     }
 }
 
+function skippedSyncResult(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<string, BidirectionalChoice>,
+    skippedNotesById: ReadonlySet<number>, preview: boolean, t: UiText) {
+    if (!skippedNotesById.size && ![...choices.values()].includes('skip')) return { detail: '', audit: undefined }
+    const decks = new Set<string | undefined>()
+    let fieldCount = 0, otherCount = 0
+    for (const row of plan.rows) {
+        if (skippedNotesById.has(row.id)) { decks.add(row.deck ?? plan.cursor?.deck); continue }
+        for (const change of row.changes) if (choices.get(change.key) === 'skip') {
+            decks.add(row.deck ?? plan.cursor?.deck)
+            if (/^\d+:(?:front$|back$|extra:)/u.test(change.key)) fieldCount++
+            else otherCount++
+        }
+    }
+    const detail = [
+        skippedNotesById.size && skippedNotes(skippedNotesById.size, t),
+        fieldCount && skippedFields(fieldCount, t),
+        otherCount && t(`Other changes skipped: ${otherCount}.`, `Других изменений пропущено: ${otherCount}.`),
+        (fieldCount || otherCount) && (preview
+            ? t('You selected Skip in the preview.', 'В предпросмотре выбрано «Пропустить».')
+            : t('Obsidian and Anki have different values. Choose which value to keep in the sync preview.',
+                'В Obsidian и Anki разные значения. В предпросмотре синхронизации можно выбрать, какое из них сохранить.')),
+    ].filter(Boolean).join('\n')
+    const context = { decks: [...decks], profile: plan.profile, scopeSignature: plan.scopeSignature }
+    return { detail, audit: decks.size ? () => plugin.openCompletedSyncAudit(context) : undefined }
+}
+
 async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<string, BidirectionalChoice>,
-    onPartial?: () => void, mode: 'preview' | 'manual' | 'background' = 'preview'): Promise<string> {
+    skippedNotice: string, permitCompletion: boolean, onPartial?: () => void, mode: 'preview' | 'manual' | 'background' = 'preview'): Promise<string> {
     const t = uiFor(plugin.settings)
     const changes = syncHistoryEnabled(plugin) ? new BidirectionalChanges(plugin, plan.profile) : undefined
     return withFastScanReadLock(plugin, async (currentRevision, pathRevision) => {
@@ -1945,11 +2036,14 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         const outcomeCounts = new SyncOutcome()
         const errors: string[] = []
         const skippedChoices = [...choices].filter(([, choice]) => choice === 'skip')
-        const skippedNotice = skippedChoices.length ? skippedFields(skippedChoices.length, t) : ''
+        const summaryWithSkips = (changes: string, confirmed: boolean) => [
+            confirmed && permitCompletion && skippedNotice ? completedSyncSummary(changes, t) : changes, skippedNotice,
+        ].filter(Boolean).join('\n')
         if (changes && skippedChoices.length) for (const row of plan.rows) {
             const skipped = row.changes.filter(change => choices.get(change.key) === 'skip')
             if (skipped.length) changes.add({ path: row.path, noteId: row.id, direction: 'none', action: 'skip',
-                detail: t('Skipped in the preview: ', 'Пропущено в предпросмотре: ') + skipped.map(change => change.field).join(', ') })
+                detail: (mode === 'preview' ? t('Skipped in the preview: ', 'Пропущено в предпросмотре: ') :
+                    t('Skipped conflicting fields: ', 'Пропущены поля с конфликтом: ')) + skipped.map(change => change.field).join(', ') })
         }
         if (changes && mode === 'preview') for (const row of plan.rows) {
             const conflict = row.changes.some(change => change.decision === 'conflict' && !choices.has(change.key))
@@ -1959,7 +2053,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                     : t('Conflict left unresolved.', 'Конфликт остался нерешённым.')) })
         }
         if (skippedChoices.length && !plan.deletions.size && !plan.links.some(link => link.record?.pending) &&
-            plan.rows.every(row => row.changes.every(change => choices.get(change.key) === 'skip'))) return skippedNotice
+            plan.rows.every(row => row.changes.every(change => choices.get(change.key) === 'skip'))) return summaryWithSkips('', true)
         const planned = operationsFor(plan, choices)
         let browseNotice = ''
         const defer = (item: Operation) => {
@@ -1979,8 +2073,8 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         const chosenPauses = plan.pauses.filter(p => !p.requiresAnkiChoice || choices.get(p.id + ':suspension') === 'anki')
         if (!operations.length && !chosenPauses.length && !plan.deletions.size) {
             if (errors.length) onPartial?.()
-            if (browseNotice) return browseNotice
-            if (skippedNotice && !errors.length) return skippedNotice
+            if (browseNotice) return summaryWithSkips(browseNotice, false)
+            if (skippedNotice && !errors.length) return summaryWithSkips('', true)
             return errors[0] ?? (mode === 'background'
                 ? t('No changes applied.', 'Изменения не применялись.')
                 : t('There are no changes with a confirmed choice.', 'Нет изменений с подтверждённым вариантом.'))
@@ -2002,7 +2096,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
             if (item.patches.length || item.requests.length) pending.push([id, {
                 ...link.record, pending: { obsidian: link.obsidian, anki: link.anki, target, skipped: item.skipped, ankiBacklinks: link.ankiBacklinks,
                     sourceSuffixes: link.generated && sourceSuffixMap(link.generated, 'before'),
-                    targetSourceSuffixes: link.pageContextField && !fieldEqual(link.obsidian, target, 'front') ? link.sourceSuffixes : undefined,
+                    targetSourceSuffixes: link.pageContextField && !fieldEqual(link.obsidian, target, 'front') ? observedSourceSuffixes(link) : undefined,
                     extraDirections: link.extraDirections && Object.fromEntries(link.extraDirections) },
             }])
         }
@@ -2053,7 +2147,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
             const [frontName, backName] = explicitBlock(item.link.bullet)?.fieldPair ?? ['Front', 'Back']
             const hash = (field: 'front' | 'back', name: string) => {
                 const value = receipt?.fields?.[name]
-                return value === undefined ? link.record?.pairReceipt?.[field] : oneWayFieldDigest(value)
+                return value === undefined ? link.record?.pairReceipt?.[field] : confirmedFieldDigest(value)
             }
             const front = hash('front', frontName), back = hash('back', backName)
             const pairReceipt = front !== undefined && back !== undefined
@@ -2069,7 +2163,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                 clockContext = { file, other: otherNoteDigest(item.link, note), mtime: source.file.stat.mtime, mod: validNoteTime(note.mod) ? note.mod : undefined }
             }
             confirmed.push([item.link.bullet.id, { ...item.link.record, pending: undefined, base, unbasedFields: unbasedFields?.length ? unbasedFields : undefined, pairReceipt, clockContext, namedFieldModel: item.link.namedFieldModel,
-                sourceSuffixes: item.link.sourceSuffixes, deletionSource: item.skipped ? undefined : sourceHash }])
+                sourceSuffixes: observedSourceSuffixes(link), deletionSource: item.skipped ? undefined : sourceHash }])
         }
         if (!chosenPauses.length && !plan.deletions.size && canBatchFields(operations)) {
             try {
@@ -2368,7 +2462,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                 if (error instanceof AnkiProfileError) profileProblem = error
             }
         }
-        const summary = [outcomeCounts.message(t), skippedNotice, browseNotice].filter(Boolean).join('\n')
+        const summary = [summaryWithSkips(outcomeCounts.message(t), !errors.length && !browseNotice && !profileProblem), browseNotice].filter(Boolean).join('\n')
         if (profileProblem) {
             showAnkiProfileProblem(plugin, profileProblem, dispatchedWrite ? 'in-progress' : 'before-write', summary)
         }
@@ -2430,14 +2524,26 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
         const automatic = !previewRequested && plugin.settings.BIDIRECTIONAL_PREVIEW !== true
         let applicable = plan
         const held = new Set<number>()
-        const skipped = new Set(plan.rows.filter(row => row.recoverable).map(row => row.id))
-        const automaticChoices = new Map<string, BidirectionalSide>()
+        const pendingLinks = new Set(plan.links.filter(link => link.record?.pending).map(link => link.bullet.id))
+        const unresolvedField = (change: BidirectionalPreviewChange) => change.decision === 'conflict' && !change.recommendedSide &&
+            /^\d+:(?:front$|back$|tags$|extra:)/.test(change.key)
+        const decisionKind = (row: BidirectionalPreviewRow) => row.recoverable ? row.issueKind ?? 'format' :
+            !pendingLinks.has(row.id) && !row.issues?.length && row.changes.some(unresolvedField)
+                ? 'fieldConflict' : undefined
+        const skipRow = (row: BidirectionalPreviewRow) => {
+            const kind = decisionKind(row)
+            return kind !== undefined && skipsIssue(plugin.settings, kind)
+        }
+        const skipped = new Set(plan.rows.filter(row => row.recoverable && skipRow(row)).map(row => row.id))
+        const review = plan.rows.find(row => decisionKind(row) && !skipRow(row))
+        const automaticChoices = new Map<string, BidirectionalChoice>()
         if (automatic) {
             for (const row of plan.rows) {
                 if (row.issues?.length || row.duplicates?.length) { held.add(row.id); continue }
                 for (const change of row.changes) {
                     if (change.decision !== 'conflict') continue
                     if (change.recommendedSide) automaticChoices.set(change.key, change.recommendedSide)
+                    else if (unresolvedField(change) && skipRow(row)) automaticChoices.set(change.key, 'skip')
                     else held.add(row.id)
                 }
             }
@@ -2449,7 +2555,7 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
         const canApply = applicable.complete && !pending && (applicable.deletions.size > 0 ||
             applicable.pauses.some(p => !p.requiresAnkiChoice) || applicable.links.some(link => {
                 const target = targetFor(link, selectedForLink(link, automaticChoices))
-                return !target.conflicts.length && needsUpdate(link, target.value)
+                return target.conflicts.every(field => automaticChoices.get(link.bullet.id + ':' + field) === 'skip') && needsUpdate(link, target.value)
             }))
         if (automatic) {
             if (syncHistoryEnabled(plugin)) {
@@ -2476,25 +2582,29 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
                 new Notice(t('Could not check all vault IDs. ', 'Не удалось проверить все ID хранилища. ') + detail)
                 return 'failed'
             }
-            if (skipped.size && plugin.settings.SKIP_SYNC_ERRORS !== true) {
-                const problem = plan.rows.find(row => row.recoverable)
-                const detail = problem && rowDetail(problem, t)
+            if (review) {
+                const detail = rowDetail(review, t)
                 if (!scope.scheduled) new Notice([checkedCount(plan.scanned, 'note', t), t('Sync paused before applying changes. Review the card error in the preview.',
                     'Синхронизация приостановлена до внесения изменений. Откройте предпросмотр, чтобы проверить ошибку карточки.'),
                     detail && uiDiagnostic(detail, t)].filter(Boolean).join('\n'), 10000)
                 return 'stopped'
             }
             let partial = false
-            const result = canApply ? await applyPlan(plugin, applicable, automaticChoices, () => { partial = true }, scope.scheduled ? 'background' : 'manual') : ''
+            const skips = skippedSyncResult(plugin, plan, automaticChoices, skipped, false, t)
+            const completion = !plan.issues.length && held.size === skipped.size
+            const result = canApply ? await applyPlan(plugin, applicable, automaticChoices, skips.detail, completion,
+                () => { partial = true }, scope.scheduled ? 'background' : 'manual') :
+                [completion && skips.detail && completedSyncSummary('', t), skips.detail].filter(Boolean).join('\n')
             if (!scope.scheduled) {
                 const checked = checkedCount(plan.scanned, 'note', t)
-                const firstHeld = plan.rows.find(row => held.has(row.id) && rowDetail(row, t))
+                const firstHeld = plan.rows.find(row => held.has(row.id) && !skipped.has(row.id) && rowDetail(row, t))
                 const problem = plan.issues[0] ?? (firstHeld && rowDetail(firstHeld, t))
                 const detail = problem ? uiDiagnostic(problem, t) : ''
                 const deferred = held.size > skipped.size ? deferredNotes(held.size - skipped.size, t) : ''
-                const lines = [checked, result, skipped.size && skippedNotes(skipped.size, t), deferred, detail].filter(Boolean)
+                const lines = (skips.detail ? [result, checked, deferred, detail] : [checked, result, deferred, detail]).filter(Boolean)
                 if (lines.length === 1) lines.push(t('No changes.', 'Изменений нет.'))
-                new Notice(lines.join('\n'), partial || detail ? 10000 : 4000)
+                if (skips.audit) showSyncResultNotice(lines.join('\n'), t, skips.audit)
+                else new Notice(lines.join('\n'), partial || detail ? 10000 : 4000)
             } else if (result && partial) {
                 new Notice(result, 10000)
             }
@@ -2507,12 +2617,18 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
                 plugin.app.vault.getAbstractFileByPath(source.path) !== source) throw stalePlan()
             await previewCurrentCard(plugin, view.editor, source, view.data, undefined, plan.profile)
         } : undefined
-        openBidirectionalPreview(plugin.app, { mountPreference: container => addPreviewPreference(container, plugin, 'preview'),
-            previewNewCard, profile: plan.profile, scopeLabel: plan.scopeLabel, scanned: plan.scanned, rows: plan.rows,
-            issues: pending ? [pending, ...plan.issues] : plan.issues, canApply, foldRecoverable: plugin.settings.SKIP_SYNC_ERRORS === true },
+        let resultAudit: (() => void) | undefined
+        openBidirectionalPreview(plugin.app, { auditSkippedResult: () => resultAudit, syntax: plugin.settings.Syntax,
+            mountPreference: container => addPreviewPreference(container, plugin, 'preview'),
+            previewNewCard, profile: plan.profile, scopeLabel: plan.scopeLabel, scanned: plan.scanned, rows: plan.rows.map(row => ({ ...row, foldIssue: skipped.has(row.id) })),
+            issues: pending ? [pending, ...plan.issues] : plan.issues, canApply, foldRecoverable: skipped.size > 0 },
             plan.complete && !pending ? async (choices, onPartial) => {
                 try {
-                    return await applyPlan(plugin, plan, choices, onPartial)
+                    const skips = skippedSyncResult(plugin, plan, choices, skipped, true, t)
+                    resultAudit = skips.audit
+                    const completion = !plan.issues.length && !plan.rows.some(row => !skipped.has(row.id) &&
+                        (row.issues?.length || row.changes.some(change => change.decision === 'conflict' && !choices.has(change.key))))
+                    return await applyPlan(plugin, plan, choices, skips.detail, completion, onPartial)
                 } catch (error) {
                     if (error instanceof AnkiProfileError) showAnkiProfileProblem(plugin, error, 'before-write')
                     throw error

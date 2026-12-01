@@ -2,7 +2,15 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Сравнивает подготовленные поля и теги с данными существующей записи Anki. При изменении
+ * приоритета правок учитывайте последнюю подтверждённую синхронизацию и выбор пользователя в
+ * предпросмотре.
+ */
 import * as AnkiConnect from './anki'
+import { sourceFieldParts, type LinkedSourceFields } from './card-source-link-fields'
+import { sameSourceSuffix } from './bidirectional-source-fields'
+import { readNoteRowsWithRecovery } from './note-existence'
 import { ankiBrowseMessage } from './interface-language'
 import { sameFieldValue } from './anki-field-value'
 import { cardFieldHazards, compareStudyCardIds, readCardIds, readCardStudyDetails, sameCardIds } from './anki-card-impact'
@@ -11,7 +19,7 @@ import { AnkiProfileError, checkPinnedAnkiProfile } from './anki-profile'
 import { withAnkiDeadline } from './anki-transport'
 import { ankiStudyDeckKey, findAnkiDeckCardIds, findFilteredAnkiCards, isProtectedAnkiTag, readAnkiDeckIds, readFilteredAnkiDecks } from './anki-study-state'
 import type { DeckRouteOrigin } from './deck-routes'
-import { oneWayFieldDigest, oneWayTagKey } from './oneway-history'
+import { matchesConfirmedField, oneWayTagKey } from './oneway-history'
 import type { OneWayHistory, OneWayNamedLayout, OneWayReceipt, OneWayRecord } from './oneway-history'
 import { exportOperationKey } from './export-plan'
 import type { ExportPreviewOperation } from './export-plan'
@@ -28,6 +36,7 @@ export interface ExistingNoteSource {
     modelName: string
     deckRule?: DeckRouteOrigin
     authoredFields?: readonly string[]
+    sourceFields?: LinkedSourceFields
     namedLayout?: OneWayNamedLayout
     repairedPair?: readonly string[]
     sharedPageFields?: readonly string[]
@@ -129,25 +138,9 @@ export function snapshotKey(note: NoteSnapshot): string {
         [...note.cards].sort((left, right) => left - right)])
 }
 
-export function isMissingAnkiNoteError(error: unknown): boolean {
-    const message = error instanceof Error ? error.message : error
-    return typeof message === 'string' &&
-        /\b(?:notes?(?: ids?)?(?: \d+)? (?:(?:was|were) )?(?:not found|does not exist)|unknown note id|no such note)\b/i.test(message)
-}
-
-// Some connectors reject an entire notesInfo batch if even one note disappeared during the export.
-async function readAvailableNoteRows(notes: number[]): Promise<unknown> {
-    try {
-        return await readAnki('notesInfo', { notes })
-    } catch (error) {
-        if (!isMissingAnkiNoteError(error)) throw error
-        const found: unknown = await readAnki('findNotes', { query: `nid:${notes.join(',')}` })
-        const requested = new Set(notes)
-        if (!Array.isArray(found) || found.length >= notes.length) throw error
-        const surviving = found.filter(isId)
-        if (surviving.length !== found.length || surviving.some(id => !requested.delete(id))) throw error
-        return surviving.length ? readAnki('notesInfo', { notes: surviving }) : []
-    }
+function readAvailableNoteRows(notes: number[]): Promise<unknown> {
+    return readNoteRowsWithRecovery(notes, ids => readAnki('notesInfo', { notes: ids }),
+        ids => readAnki('findNotes', { query: 'nid:' + ids.join(',') }))
 }
 
 export async function readReviewedNoteSnapshots(ids: readonly number[]): Promise<Map<number, NoteSnapshot>> {
@@ -238,16 +231,42 @@ async function planProtectedFields(source: ExistingNoteSource, actual: NoteSnaps
         // If a generator has meanwhile supplied a value, keep using its normal export path.
         if (!entries.some(([current]) => current === name)) entries.push([name, ''])
     }
-    for (const [name, wanted] of entries) {
+    for (const [name, value] of entries) {
         const remote = readField(actual.fields, name)
         if (remote === undefined) continue
+        if (sameFieldValue(remote, value)) {
+            matched[name] = remote
+            continue
+        }
+        let wanted = value
+        const base = prior && Object.prototype.hasOwnProperty.call(prior.fields, name) ? prior.fields[name] : undefined
+        const metadata = source.sourceFields
+        if (metadata && (name === metadata.file || name === metadata.context)) {
+            const local = sourceFieldParts(metadata, name, value)!
+            const stored = sourceFieldParts(metadata, name, remote, true)!
+            const sameBody = sameFieldValue(local.body, stored.body)
+            const sameSuffix = sameSourceSuffix(stored.suffix, local.suffix, source.id, metadata.vault, path => path === source.path)
+            if (sameBody && sameSuffix) {
+                matched[name] = remote
+                continue
+            }
+            // Refresh generated metadata only after the previous bytes have been confirmed.
+            // A disabled generator leaves the suffix attached to an authored field in Anki.
+            if (!local.suffix || !matchesConfirmedField(base, remote)) {
+                if (!local.authored) continue
+                if (sameBody) {
+                    if (!local.suffix && stored.suffix) matched[name] = remote
+                    continue
+                }
+            }
+            if (stored.suffix && (!local.suffix || sameSuffix)) wanted = local.body + stored.suffix
+        }
         if (sameFieldValue(remote, wanted)) {
             matched[name] = wanted
             continue
         }
-        const base = prior && Object.prototype.hasOwnProperty.call(prior.fields, name) ? prior.fields[name] : undefined
         const fixed = source.sharedPageFields?.includes(name) === true
-        const unchangedSource = base !== undefined && base === oneWayFieldDigest(wanted)
+        const unchangedSource = matchesConfirmedField(base, wanted)
         const repairedText = source.repairedPair?.includes(name) && isNonemptyPlainText(wanted) &&
             isNonemptyPlainText(remote) && !cardFieldHazards(name, remote, wanted).length
         if (unchangedSource && !fixed && !repairedText && !removed.includes(name)) {
@@ -259,7 +278,7 @@ async function planProtectedFields(source: ExistingNoteSource, actual: NoteSnaps
         // A concurrent deletion or a change affecting study cards still needs a choice.
         const editedText = base !== undefined && !unchangedSource && hazards.length === 0 &&
             isNonemptyPlainText(remote) && isNonemptyPlainText(wanted)
-        if (fixed || editedText || repairedText || base !== undefined && base === oneWayFieldDigest(remote)) {
+        if (fixed || editedText || repairedText || matchesConfirmedField(base, remote)) {
             const cardImpact = hazards.length ? await readImpact(hazards) : undefined
             if (cardImpact && !policy.reviewOperation) {
                 needsStudyReview(name)
@@ -319,6 +338,12 @@ function planProtectedTags(source: ExistingNoteSource, actual: NoteSnapshot, pri
     }
 }
 
+function hasManagedField(source: ExistingNoteSource, note: NoteSnapshot, name: string): boolean {
+    if (Object.prototype.hasOwnProperty.call(note.fields, name)) return readField(note.fields, name) !== undefined
+    const metadata = source.sourceFields
+    return !!metadata && (name === metadata.file || name === metadata.context) && !metadata.authored.has(name)
+}
+
 async function readNoteSnapshots(sources: ReadonlyMap<number, ExistingNoteSource>,
     report: (path: string, message: string) => void,
     prefetched: ReadonlyMap<number, NoteSnapshot>): Promise<Map<number, NoteSnapshot>> {
@@ -327,7 +352,7 @@ async function readNoteSnapshots(sources: ReadonlyMap<number, ExistingNoteSource
     for (const source of sources.values()) {
         const note = prefetched.get(source.id)
         if (note?.modelName === source.modelName &&
-            managedFieldEntries(source).every(([name]) => readField(note.fields, name) !== undefined)) {
+            managedFieldEntries(source).every(([name]) => hasManagedField(source, note, name))) {
             result.set(source.id, note)
         } else ids.push(source.id)
     }
@@ -355,8 +380,12 @@ async function readNoteSnapshots(sources: ReadonlyMap<number, ExistingNoteSource
                 report(source.path, `notesInfo returned repeated note ID ${id}`)
                 continue
             }
+            if (typeof row.modelName !== 'string' || !row.modelName.trim()) {
+                report(source.path, `notesInfo did not confirm the note type for note ${id}`)
+                continue
+            }
             if (row.modelName !== source.modelName) {
-                report(source.path, `note ${id} has model ${String(row.modelName)}, expected ${source.modelName}`)
+                report(source.path, `note ${id} has model ${row.modelName}, expected ${source.modelName}`)
                 continue
             }
             const note = parseExistingNoteSnapshot(row)
@@ -364,7 +393,7 @@ async function readNoteSnapshots(sources: ReadonlyMap<number, ExistingNoteSource
                 report(source.path, `notesInfo returned invalid fields, tags or cards for note ${id}`)
                 continue
             }
-            const invalid = managedFieldEntries(source).find(([field]) => readField(note.fields, field) === undefined)
+            const invalid = managedFieldEntries(source).find(([name]) => !hasManagedField(source, note, name))
             if (invalid) {
                 report(source.path, `notesInfo did not return field ${invalid[0]} of note ${id}`)
                 continue

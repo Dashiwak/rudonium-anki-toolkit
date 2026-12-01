@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Выполняет пользовательские регулярные выражения с ограничением времени работы. Поведение при
+ * отмене и слишком дорогом выражении важно для отзывчивости Obsidian.
+ */
 export interface CustomRegexpPattern {
     source: string
     flags: string

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Сравнивает значения в Obsidian и Anki с общей точкой последней успешной синхронизации. Здесь
+ * определяются независимые правки, конфликт одного поля и уже применённое изменение.
+ */
 import { Md5 } from 'ts-md5'
 import { isProtectedAnkiTag } from './anki-study-state'
 import { isBidirectionalFieldName } from './bidirectional-fields'

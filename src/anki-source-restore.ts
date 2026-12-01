@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Готовит черновик и проверяет условия его вставки в момент записи. Между предпросмотром и кнопкой
+ * добавления могут измениться заметка, открытый профиль или сама запись Anki.
+ */
 import { MarkdownView } from 'obsidian'
 import type { CachedMetadata, TFile } from 'obsidian'
 import type MyPlugin from '../main'
@@ -9,6 +13,9 @@ import { parseAnkiIdMarker } from './anki-id-marker'
 import { visitRootMarkdownLines } from './id-marker-literals'
 import { requireExpectedAnkiProfile } from './anki-profile'
 import { formatAnkiSourceRestore, sameRestoredAnkiField } from './anki-source-restore-format'
+import { explicitNoteEndLine, cardFormatPresets, currentCardExpression, isKnowledgeRule } from './card-format-presets'
+import { readDelimitedRule } from './delimited-rule'
+import { blockFieldHashtag } from './block-field-tags'
 import { isProtectedAnkiTag } from './anki-study-state'
 import { hasPendingAnkiWrite, pendingAnkiWriteMessage } from './anki-transport'
 import { hasPendingBidirectionalWrite } from './bidirectional-sync'
@@ -305,6 +312,38 @@ function formatRestoreBlock(plugin: MyPlugin, remote: SourceRecord, id: number, 
     }
 }
 
+/** Regular expressions are readers, not reversible templates. We can construct the
+ * shipped presets and wizard layouts. The production parser verifies the resulting
+ * model, ID, fields, tags and surrounding cards before this draft is offered. */
+function formatWithSavedRule(plugin: MyPlugin, remote: SourceRecord, id: number, block: ReturnType<typeof formatAnkiSourceRestore>) {
+    const expression = currentCardExpression(plugin.settings.CUSTOM_REGEXPS?.[remote.modelName] ?? '')
+    if (!expression || block.manualFields.length) return
+    const values = remote.fieldNames.map(field => block.markdownFields[field])
+    if (block.tags.length) {
+        const tags = block.tags.map(blockFieldHashtag)
+        if (tags.some(tag => !tag)) return
+        values[0] = [values[0], ...tags].join(' ')
+    }
+    const [front, back] = values
+    const preset = cardFormatPresets.find(item => item.expression === expression)
+    const layout = readDelimitedRule(expression)
+    let body: string
+    if (layout) {
+        const count = layout.count
+        if (values.length < count || values.slice(count).some(Boolean)) return
+        body = layout.multiline
+            ? [':::anki', values.slice(0, count - 1).join(' ' + layout.separator + ' '), values[count - 1], ':::'].join('\n')
+            : values.slice(0, count).join(' ' + layout.separator + ' ')
+    } else if ((preset && ['remnote', 'neuracache', 'qa', 'spaced', 'table'].includes(preset.id)) || isKnowledgeRule(expression)) {
+        if (values.length < 2 || values.slice(2).some(Boolean)) return
+        if (preset) body = preset.example.split(preset.front).map(part => part.replace(preset.back, () => back)).join(front)
+        else body = '- ' + front + ' :: ' + back
+    } else return
+    const marker = 'ID: ' + id
+    const delimiter = preset?.id === 'table' ? '\n\n' : '\n'
+    return { ...block, markdown: body + delimiter + (plugin.settings.Defaults['ID Comments'] ? '<!--' + marker + '-->' : marker) }
+}
+
 interface ParsedRestoreBlock {
     block: string
     next: string
@@ -349,11 +388,17 @@ function insertionParts(source: string, offset: number) {
     const lastBreak = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r'))
     const ending = lastBreak < 0 ? after.match(/\r\n|\r|\n/u)?.[0] ?? '\n'
         : before[lastBreak] === '\n' && before[lastBreak - 1] === '\r' ? '\r\n' : before[lastBreak]
-    const tail = before.slice(-4).replace(newline, '\n')
-    const trailing = tail.endsWith('\n\n') ? 2 : tail.endsWith('\n') ? 1 : 0
-    const prefix = before + (before ? ending.repeat(Math.max(0, 2 - trailing)) : '')
+    const prefix = before + ending.repeat(separatorLines(source, offset))
     const suffix = ending + (after && !/^[\r\n]/u.test(after) ? ending : '') + after
     return { prefix, suffix, ending }
+}
+
+/** Insert one blank line between old and new text. Looking only behind the
+ * cursor keeps feedback responsive while navigating a long dictionary file. */
+function separatorLines(source: string, offset: number): number {
+    if (offset <= (source.startsWith('\uFEFF') ? 1 : 0)) return 0
+    const tail = source.slice(Math.max(0, offset - 4), offset).replace(newline, '\n')
+    return tail.endsWith('\n\n') ? 0 : tail.endsWith('\n') ? 1 : 2
 }
 
 export function restoreInsertionContext(plan: AnkiSourceRestorePlan, line: number) {
@@ -361,33 +406,43 @@ export function restoreInsertionContext(plan: AnkiSourceRestorePlan, line: numbe
     if (!stored || !Number.isInteger(line) || line < 1 || line > stored.positions.length) return
     const { source, positions } = stored
     const offset = positions[line - 1]
-    const { prefix } = insertionParts(source, offset)
+    const virtualEnd = line > 1 && offset === source.length && !/[\r\n]/u.test(source[offset - 1])
     const row = (start: number, end: number) => source.slice(start, end).replace(/(?:\r\n|\r|\n)$/u, '')
     return {
         before: positions.slice(Math.max(0, line - 3), line - 1).map((start, i, rows) => row(start, rows[i + 1] ?? offset)),
         after: positions.slice(line - 1, line + 1).filter(start => start < source.length)
             .map((start, i) => row(start, positions[line + i] ?? source.length)),
-        blockLine: (prefix.match(newline)?.length ?? 0) + 1,
+        blockLine: line - Number(virtualEnd) + separatorLines(source, offset),
     }
 }
 
-function validDraft(plugin: MyPlugin, block: string, modelName: string, id: number): boolean {
+/** The file viewer uses textarea offsets (always LF). A final virtual empty row
+ * represents the append position in files with an unterminated final line. The
+ * unchanged original text and byte offsets stay private for the atomic commit. */
+export function restoreFileText(plan: AnkiSourceRestorePlan): string | undefined {
+    const stored = storedRestores.get(plan)
+    if (!stored) return
+    const text = stored.source.replace(/^\uFEFF/u, '').replace(newline, '\n')
+    return text && !text.endsWith('\n') ? text + '\n' : text
+}
+
+function validDraft(plugin: MyPlugin, block: string, modelName: string, id: number, explicit = true): boolean {
     const rows = block.split(newline)
     const syntax = plugin.settings.Syntax
     const begin = syntax['Begin Note'] ?? 'START'
     const end = syntax['End Note'] ?? 'END'
-    const idRow = rows[rows.length - 2] ?? ''
+    const idRow = rows[rows.length - (explicit ? 2 : 1)] ?? ''
     const marker = parseAnkiIdMarker(idRow)
-    if (rows.length < 5 || rows[0] !== begin || rows[1] !== modelName || rows[rows.length - 1] !== end ||
-        marker?.id !== id || marker.text !== idRow.trim()) return false
+    if (marker?.id !== id || marker.text !== idRow.trim()) return false
+    if (explicit && (rows.length < 5 || rows[0] !== begin || rows[1] !== modelName || !explicitNoteEndLine(rows[rows.length - 1], end, begin))) return false
     const commands = [begin, end, syntax['Frozen Fields Line'], syntax['Target Deck Line'], syntax['File Tags Line'], syntax['Delete Note Line']]
         .filter(Boolean)
-    const body = rows.slice(2, -2)
+    const body = explicit ? rows.slice(2, -2) : rows.slice(0, -1)
     const markers = findIdMarkers(block, syntax)
     if (markers.length !== 1 || markers[0].id !== id || !exposedInsertion(block, block.length, block + '\n\n')) return false
     return body.some(row => row.trim()) && !body.some(row => {
         const text = row.trim()
-        return /^(?:<!--[ \t]*)?ID[ \t]*:/iu.test(text) || commands.some(command =>
+        return /^(?:<!--[ \t]*)?ID[ \t]*:/iu.test(text) || explicitNoteEndLine(row, end, begin) || commands.some(command =>
             text === command || text.startsWith(command + ' ') || text.startsWith(command + ':'))
     })
 }
@@ -419,7 +474,8 @@ async function verifyInsertion(plugin: MyPlugin, file: TFile, source: string, of
         regexpOptions: { shouldStop: () => signal?.aborted === true },
     })
     const draft = reviewed ?? formatted.markdown
-    if (!validDraft(plugin, draft, remote.modelName, id) || data.EMPTY_REGEXP.test(draft) || data.FROZEN_REGEXP.test(draft)) return
+    const explicit = formatted.markdown.split(newline, 1)[0] === (config.Syntax['Begin Note'] ?? 'START')
+    if (!validDraft(plugin, draft, remote.modelName, id, explicit) || data.EMPTY_REGEXP.test(draft) || data.FROZEN_REGEXP.test(draft)) return
     // The upstream explicit-note parser requires LF or CRLF within the block.
     // Bare CR vault files retain their existing bytes on either side.
     const block = draft.replace(newline, ending === '\r' ? '\n' : ending)
@@ -430,7 +486,7 @@ async function verifyInsertion(plugin: MyPlugin, file: TFile, source: string, of
         const parsed = await parse(next, metadata)
         const candidates = parsed.previewCandidates ?? []
         const restored = candidates.find(card => card.start === prefix.length && card.end === prefix.length + block.length &&
-            card.explicitNoteBlock && card.identifier === id && card.note.modelName === remote.modelName)
+            Boolean(card.explicitNoteBlock) === explicit && card.identifier === id && card.note.modelName === remote.modelName)
         if (!restored) return
         if (reviewed === undefined && !matchingSourceFields(authoredFields(restored.note.fields, plugin, remote.modelName, id, file.path),
             formatted.fields, remote.fieldNames)) return
@@ -519,7 +575,20 @@ export async function prepareAnkiSourceRestore(plugin: MyPlugin, id: number, pro
         const maxLine = positions.length
         let candidate = formatted
         const verify = () => verifyInsertion(plugin, file, source, source.length, remote, id, candidate, signal)
-        let verified = manualReason ? undefined : await verify()
+        const ruleDraft = formatWithSavedRule(plugin, remote, id, formatted)
+        let verified: ParsedRestoreBlock | undefined
+        if (ruleDraft) {
+            candidate = ruleDraft
+            verified = await verify()
+            // A format that cannot round-trip every field and tag falls back to
+            // the named-field block, which can represent longer or richer notes.
+            const restoredTags = new Set(verified?.restored.note.tags.map(tag => tag.toLowerCase()))
+            if (!verified || candidate.tags.some(tag => !restoredTags.has(tag.toLowerCase()))) {
+                candidate = formatted
+                verified = undefined
+            }
+        }
+        if (!verified && !manualReason) verified = await verify()
         if (!verified && !manualReason) {
             const literal = formatRestoreBlock(plugin, remote, id, fields, tags, t, false)
             if (literal.markdown !== formatted.markdown) {
@@ -578,9 +647,10 @@ export async function commitAnkiSourceRestore(plugin: MyPlugin, plan: AnkiSource
         if (!context) throw positionError()
         const offset = saved.positions[anchor - 1]
         const draft = (edit?.block ?? plan.block ?? '').replace(/[\r\n]+$/u, '')
-        if (!validDraft(plugin, draft, plan.modelName, id)) throw new AnkiSourceRestoreError('draft', t(
-            'Keep one card block with its original note type, ID and opening and closing markers.',
-            'Сохраните один блок карточки с исходным типом записи, ID и начальным и конечным маркерами.'))
+        const explicit = saved.formatted.markdown.split(newline, 1)[0] === (plugin.settings.Syntax['Begin Note'] ?? 'START')
+        if (!validDraft(plugin, draft, plan.modelName, id, explicit)) throw new AnkiSourceRestoreError('draft', t(
+            'Keep a single card with its original note type, ID and format.',
+            'Сохраните одну карточку с исходным типом записи, ID и форматом.'))
         const revision = currentRevision()
         if (await vault.read(saved.file) !== saved.source) throw stale(t)
         const read = await readSourceRecord(plugin, id, profile, t, signal)

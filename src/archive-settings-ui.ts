@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Элементы выбора папок и состава переносимого архива. Предварительный список файлов строится по
+ * правилам archive-settings, используемым при записи архива.
+ */
 import { Modal, Notice, Setting } from 'obsidian'
 import type { ToggleComponent } from 'obsidian'
 import type MyPlugin from '../main'

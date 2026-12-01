@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Собирает план переноса и проверяет существующие связи с Anki. Перед применением план сверяется с
+ * актуальным исходником, чтобы сохранить другие карточки и ручные изменения в файле.
+ */
 import { MarkdownView } from 'obsidian'
 import type { TFile } from 'obsidian'
 import type MyPlugin from '../main'
@@ -18,10 +22,12 @@ import { auditRepairFieldKey, auditRepairNoteSnapshot } from './audit-repair-mat
 import { createFullMigrationBackup, fullMigrationBackupDirectory } from './vault-backup'
 import { isRecoveryTag } from './export-recovery'
 import { isDeckPageSchema, sourcePageFields } from './page-card'
-import { pageCardExpression } from './card-format-presets'
+import { explicitNoteEndLine, pageCardExpression } from './card-format-presets'
 import { pageIdLocation } from './page-id-location'
 import { detectMigrationContext } from './page-migration-context'
-import { inspectMigrationFile, foreignMigrationIds, foreignMigrationKeys, renderMigrationPage } from './page-migration-router'
+import { inspectMigrationRecords } from './migration-records'
+import type { SourceRange } from './migration-records'
+import { foreignMigrationIds, foreignMigrationKeys, renderMigrationPage } from './page-migration-router'
 import type { MigrationCandidate, MigrationContext, MigrationSource } from './page-migration-context'
 import { editorPreviewMetadata } from './card-preview-metadata'
 import { parsePortableMarkdown, portableFileExportRules } from './portable-parser'
@@ -32,6 +38,8 @@ export { fullMigrationBackupDirectory as migrationBackupDirectory }
 export interface PageMigrationOptions { model: string; source?: string; folder?: string; checkMissingIds?: boolean }
 export interface PageMigrationRow {
     path: string
+    key?: string
+    range?: SourceRange
     source: string
     status: 'ready' | 'review' | 'already' | 'link' | 'unchecked'
     link?: Readonly<{ id: number; model: string; deck: string; front: string; back: string }>
@@ -55,6 +63,7 @@ interface Draft {
     file: TFile
     before: string
     after: string
+    replacement?: string
     front: string
     back: string
     deck: string
@@ -372,7 +381,7 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
         const folder = safeFolder(options.folder, t)
         const model = options.model
         checkModel(plugin, model, t)
-        if (options.source && options.source !== 'auto' && (options.source === 'rudonium' || options.source === 'obsidian-to-anki' || options.source === 'spaced-repetition' ||
+        if (options.source && options.source !== 'auto' && (options.source === 'rudonium' || options.source === 'obsidian-to-anki' ||
             !Object.prototype.hasOwnProperty.call(pluginIds, options.source)))
             throw new Error(t('Unknown source plugin.', 'Неизвестный исходный плагин.'))
         const discovery = await detectMigrationContext(plugin)
@@ -424,30 +433,46 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
             }
             progress?.(++scanned, files.length)
             if ((folder && folder !== '/' && !path.startsWith(folder + '/')) || isSyncAuditReportPath(path)) continue
-            const candidate = inspectMigrationFile(path, text, context, claimedIds)
-            if (!candidate) continue
-            const row: PageMigrationRow = { path, source: candidate.source, status: candidate.status === 'already' ? 'already' : 'review', id: candidate.id }
-            rows.push(row)
-            if (candidate.status === 'already') continue
-            if (candidate.id !== undefined) mark(candidate.id, path)
-            if (candidate.status === 'review') { row.reason = candidate.reason; continue }
-            if (unsaved.has(path)) { row.reason = t('Save the open edits and preview again.', 'Сохраните открытые правки и повторите предпросмотр.'); continue }
-            if (hasNativeRules) {
+            const records = inspectMigrationRecords(path, text, context, claimedIds)
+            if (!records.length) continue
+            let native: {start: number; end: number}[] = [], problem = ''
+            if (hasNativeRules && records.some(r => r.candidate.status === 'candidate')) {
                 try {
                     const parsed = await parsePortableMarkdown(plugin.app, data, file, text, nativeIds, {
                         preview: true, syntax: plugin.settings.Syntax, metadata: editorPreviewMetadata(text, plugin.app.metadataCache?.getCache(path)) })
-                    if (parsed.previewCandidates?.length) {
-                        row.status = 'already'
-                        row.source = 'rudonium'
-                        row.reason = t('An active export rule already reads cards in this file.', 'Карточки в этом файле уже распознаются действующим правилом экспорта.')
-                        continue
-                    }
-                } catch (error) {
-                    row.reason = t('Could not verify the current export rules. ', 'Не удалось проверить действующие правила экспорта. ') + String(error)
+                    native = parsed.previewCandidates ?? []
+                } catch (error) { problem = t('Could not verify the current export rules. ', 'Не удалось проверить действующие правила экспорта. ') + String(error) }
+            }
+            const cardIds = new Set<number>(), keys = new Set<string>()
+            const nativeMarkers = records.some(entry => entry.range && entry.candidate.id) ? findIdMarkers(text, plugin.settings.Syntax) : []
+
+            for (const {candidate, range} of records) {
+                const row: PageMigrationRow = { path, range, key: range ? JSON.stringify([path,range.start]) : path, source: candidate.source,
+                    status: candidate.status === 'already' ? 'already' : 'review', id: candidate.id }
+                rows.push(row)
+                if (candidate.id !== undefined) {
+                    mark(candidate.id, path)
+                    if (cardIds.has(candidate.id)) collisions.add(candidate.id)
+                    if (range && nativeMarkers.some(marker => marker.id === candidate.id && (marker.line < range.line ||
+                        marker.line >= range.line + text.slice(range.start,range.end).split(/\r?\n/u).length))) collisions.add(candidate.id)
+                    cardIds.add(candidate.id)
+                }
+                if (candidate.status === 'already') continue
+                if (candidate.externalKey) {
+                    if (keys.has(candidate.externalKey)) sharedKeys.add(candidate.externalKey)
+                    keys.add(candidate.externalKey)
+                }
+                if (candidate.status === 'review') { row.reason = candidate.reason; continue }
+                if (unsaved.has(path)) { row.reason = t('Save the open edits and preview again.', 'Сохраните открытые правки и повторите предпросмотр.'); continue }
+                if (problem) { row.reason = problem; continue }
+                if (native.some(card => !range || card.start < range.end && card.end > range.start)) {
+                    row.status = 'already'
+                    row.source = 'rudonium'
+                    row.reason = t('An active export rule already reads this card.', 'Эта карточка уже распознаётся действующим правилом экспорта.')
                     continue
                 }
+                candidates.push({ candidate, before: text, file, row })
             }
-            candidates.push({ candidate, before: text, file, row })
         }
         for (const row of rows) {
             if (row.status === 'already' && row.id !== undefined && collisions.has(row.id)) {
@@ -501,13 +526,35 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
                     throw new Error(t('The source deck or original single-card layout could not be verified.', 'Не удалось подтвердить колоду или исходный шаблон с одной карточкой.'))
                 if (linked.tags.some(tag => !tag || /[\s\p{Cc}\ud800-\udfff]/u.test(tag) || isRecoveryTag(tag))) throw new Error(t(
                     'Review the invalid or pending recovery tags in Anki first.', 'Сначала проверьте в Anki некорректные теги или теги незавершённого восстановления.'))
-                candidate = { ...candidate, linkedRoute: { model: actualModel, deck }, preservedTags: [...linked.tags] }
+                candidate = { ...candidate, linkedRoute: { model: actualModel, deck }, preservedTags: [...new Set([...(candidate.preservedTags ?? []), ...linked.tags])] }
             }
-            const after = renderMigrationPage(text, candidate, model, plugin.settings.Defaults?.['ID Comments'] !== false,
+            // Multiple source cards use independent native blocks. Give their markers
+            // the vault's configured spelling and verify the output with the export parser.
+            const range = row.range
+            const pair = candidate.fieldNames ?? sourcePageFields(candidate.source, fields) ?? fields
+            const sourceText = range ? text.slice(range.start, range.end) : text
+            const eol = text.includes('\r\n') ? '\r\n' : '\n'
+            let after: string, replacement: string | undefined
+            if (range) {
+                const begin = plugin.settings.Syntax?.['Begin Note'] ?? 'START', end = plugin.settings.Syntax?.['End Note'] ?? 'END'
+                const backLines = candidate.back!.split(/\r?\n/u)
+                if (backLines.some(line => explicitNoteEndLine(line, end, begin) || line.trim() === begin || fields.some(f => line.startsWith(f + ':')) || /^Tags: |^(?:<!--)?ID:/u.test(line))) {
+                    throw new Error(t('An answer line conflicts with the block syntax.', 'Строка ответа совпадает со служебной разметкой блока.'))
+                }
+                const block = [begin, actualModel, pair[0] + ': ' + candidate.front, pair[1] + ': ' + backLines.join(eol)]
+                if (candidate.preservedTags?.length) block.push('Tags: ' + candidate.preservedTags.join(' '))
+                if (candidate.id) block.push(plugin.settings.Defaults?.['ID Comments'] === false ? 'ID: ' + candidate.id : '<!--ID: ' + candidate.id + '-->')
+                block.push(end)
+                if (candidate.retained) block.push(candidate.retained)
+                if (candidate.heading) block.unshift(candidate.heading)
+                replacement = block.join(eol)
+                after = text.slice(0,range.start) + replacement + text.slice(range.end)
+            } else after = renderMigrationPage(sourceText, candidate, model, plugin.settings.Defaults?.['ID Comments'] !== false,
                 pageIdLocation(plugin.settings.PAGE_ID_LOCATION), plugin.settings.Syntax)
-            const parsed = await parsePortableMarkdown(plugin.app, probe ? (await comparisonData)! : data, file, after, candidate.id ? [candidate.id] : [], {
+            const ids = range ? claimedNoteIds(after, plugin.settings.Syntax) : candidate.id ? [candidate.id] : []
+            const parsed = await parsePortableMarkdown(plugin.app, probe ? (await comparisonData)! : data, file, after, ids, {
                 preview: true, syntax: plugin.settings.Syntax, metadata: editorPreviewMetadata(after, plugin.app.metadataCache?.getCache(path)) })
-            const cards = parsed.previewCandidates ?? []
+            const cards = (parsed.previewCandidates ?? []).filter(card => !range || card.start === range.start + (candidate.heading ? candidate.heading.length + eol.length : 0) && card.explicitNoteBlock)
             if (cards.length !== 1 || cards[0].identifier !== candidate.id || cards[0].note.modelName !== actualModel ||
                 portableFileExportRules(parsed).some(rule => rule.problem || rule.mappedFields.length)) {
                 throw new Error(t('The converted page does not produce exactly the expected card under the active export rules.',
@@ -519,11 +566,11 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
                 if (linked.tags.some(tag => !tags.has(tag.toLowerCase()))) throw new Error(t(
                     'The active export rules would drop original Anki tags.', 'Текущие правила экспорта удалили бы исходные теги Anki.'))
             }
-            if (linked && candidate.deck && note.deckName !== candidate.deck) throw new Error(t('Match the Rudonium target deck to the source deck: ', 'Настройте в Rudonium исходную колоду: ') + candidate.deck)
-            const names = candidate.id ? candidate.fieldNames ?? fields : fields
+            if (linked && note.deckName !== inventory!.decks.get(linked.cards[0])) throw new Error(t('Match the Rudonium target deck to the source deck: ', 'Настройте в Rudonium исходную колоду: ') + inventory!.decks.get(linked.cards[0]))
+            const names = range ? pair : candidate.id ? candidate.fieldNames ?? fields : fields
             const front = note.fields[names[0]], back = note.fields[names[1]]
             if (!front || !back) throw new Error(t('Front and back must both contain text.', 'Вопрос и ответ должны содержать текст.'))
-            return { file, row, candidate, before: text, after, front, back, fields, model: actualModel, deck: note.deckName,
+            return { file, row, candidate, before: text, after: replacement ?? after, replacement, front, back, fields, model: actualModel, deck: note.deckName,
                 originalSignature: linked?.signature, vaultName: vault.getName() }
         }
         // Build each unlinked preview once. Only plausible field matches need a deck lookup.
@@ -536,7 +583,7 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
                 try {
                     if (problem && !hasKnownLayout(item.candidate)) throw new Error(problem)
                     const draft = await buildDraft(item, item.candidate, undefined, !!problem)
-                    prepared.set(item.row.path, draft)
+                    prepared.set(item.row.key!, draft)
                     wanted.add(contentKey(expectedModelFor(item.candidate), '', draft.front, draft.back))
                 } catch (error) { item.row.reason = String(error instanceof Error ? error.message : error) }
             }
@@ -566,7 +613,7 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
             try {
                 const linked = candidate.id ? inventory.linked.get(candidate.id) : undefined
                 if (candidate.id && !linked) throw new Error(t('Note ID is missing in this Anki profile.', 'ID записи отсутствует в этом профиле Anki.'))
-                let draft = linked ? await buildDraft(item, candidate, linked) : prepared.get(row.path)
+                let draft = linked ? await buildDraft(item, candidate, linked) : prepared.get(row.key!)
                 if (!draft) continue
                 if (!candidate.id) {
                     const expectedModel = expectedModelFor(candidate)
@@ -603,8 +650,8 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
                     }
                 } else verifyDraft(draft, inventory, t)
                 row.status = draft.recovery ? 'link' : 'ready'
-                row.before = draft.before
-                row.after = draft.after
+                row.before = row.range ? draft.before.slice(row.range.start, row.range.end) : draft.before
+                row.after = draft.replacement ?? draft.after
                 drafts.push(draft)
             } catch (error) { row.status = 'review'; row.reason = String(error instanceof Error ? error.message : error) }
         }
@@ -627,7 +674,7 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
         if (start !== revision() || settings !== signature(plugin)) throw new Error(t('The vault or settings changed. Open a fresh preview.', 'Хранилище или настройки изменились. Выполните новый предпросмотр.'))
         const plan = { model, profile, scanned, rows, warnings }
         for (const row of rows) Object.freeze(row)
-        plans.set(plan, { plugin, settings, discovery: JSON.stringify(discovery), revision: start, profile, model, drafts: new Map(ready.map(d => [d.row.path, d])) })
+        plans.set(plan, { plugin, settings, discovery: JSON.stringify(discovery), revision: start, profile, model, drafts: new Map(ready.map(d => [d.row.key!, d])) })
         return plan
     }, true)
 }
@@ -642,10 +689,16 @@ export function applyPageMigration(plugin: MyPlugin, plan: PageMigrationPlan, se
         const matched = [...selected].map(path => stored.drafts.get(path))
         if (!matched.length || matched.some(draft => !draft)) throw stale()
         const drafts = matched as Draft[]
-        if (drafts.some(draft => draft.recovery && confirmedLinks.get(draft.file.path) !== draft.candidate.id)) throw new Error(t(
+        if (drafts.some(draft => draft.recovery && confirmedLinks.get(draft.row.key!) !== draft.candidate.id)) throw new Error(t(
             'Confirm each proposed note ID with “Link to this note”.', 'Подтвердите каждый предложенный ID кнопкой «Связать с этой записью».'))
         if (!allowUnlinked && drafts.some(draft => !draft.candidate.id)) throw new Error(t(
             'Confirm the unlinked notes selected for migration.', 'Подтвердите перенос выбранных записей без ID.'))
+        const groups = new Map<string, Draft[]>()
+        for (const draft of drafts) {
+            const group = groups.get(draft.row.path)
+            if (group) group.push(draft)
+            else groups.set(draft.row.path, [draft])
+        }
         const sources = new Set(drafts.map(draft => draft.candidate.source))
         const checkPlugins = () => {
             if (hasPendingAnkiWrite(plugin.app) || hasPendingBidirectionalWrite(plugin.app)) throw new Error(t(
@@ -669,11 +722,13 @@ export function applyPageMigration(plugin: MyPlugin, plan: PageMigrationPlan, se
                 const ids = claimedNoteIds(text, plugin.settings.Syntax)
                 if (ids.some(id => selectedIds.has(id) && selectedIds.get(id) !== path)) throw stale()
             }
-            for (const draft of drafts) {
+            for (const [path, [first]] of groups) {
                 cancelled(signal)
-                if (unsaved.has(draft.row.path) || vault.getAbstractFileByPath(draft.row.path) !== draft.file ||
-                    await vault.read(draft.file) !== draft.before) throw stale()
+                if (unsaved.has(path) || vault.getAbstractFileByPath(path) !== first.file ||
+                    await vault.read(first.file) !== first.before) throw stale()
             }
+            cancelled(signal)
+            checkPlugins()
             if (stored.settings !== signature(plugin) || stored.revision !== revision()) throw stale()
         }
         await recheck()
@@ -740,7 +795,8 @@ export function applyPageMigration(plugin: MyPlugin, plan: PageMigrationPlan, se
             try {
                 cancelled(signal)
                 checkPlugins()
-                if (plugin.settings.CUSTOM_REGEXPS[stored.model] !== pageCardExpression && plugin.settings.PAGE_MODEL !== stored.model) {
+                let activeSettings = stored.settings
+                if (drafts.some(d => !d.row.range) && plugin.settings.CUSTOM_REGEXPS[stored.model] !== pageCardExpression && plugin.settings.PAGE_MODEL !== stored.model) {
                     const old = plugin.settings.PAGE_MODEL
                     plugin.settings.PAGE_MODEL = stored.model
                     undoSettings = () => {
@@ -748,31 +804,67 @@ export function applyPageMigration(plugin: MyPlugin, plan: PageMigrationPlan, se
                         if (old === undefined) delete plugin.settings.PAGE_MODEL
                         else plugin.settings.PAGE_MODEL = old
                     }
+                    activeSettings = signature(plugin)
                     await plugin.saveAllData()
                 }
-                const activeSettings = signature(plugin)
-                for (const draft of drafts) {
+                for (const [path, group] of groups) {
                     cancelled(signal)
                     checkPlugins()
-                    const path = draft.row.path
+                    const first = group[0], file = first.file, before = first.before
                     if (interrupted || activeSettings !== signature(plugin) || dirtyFiles(plugin).has(path) ||
-                        vault.getAbstractFileByPath(path) !== draft.file) throw stale()
+                        vault.getAbstractFileByPath(path) !== file) throw stale()
+                    // A single compare-and-swap publishes all selected records from
+                    // one file. Reverse offsets preserve prose, YAML and unselected cards.
+                    let after = first.after
+                    if (first.row.range) {
+                        after = before
+                        for (const d of group.sort((a,b) => b.row.range!.start - a.row.range!.start)) {
+                            const r = d.row.range!
+                            after = after.slice(0,r.start) + d.replacement! + after.slice(r.end)
+                        }
+                        // Check the combined document too: a user's export rule can
+                        // match text across adjacent replacements. Old cards must
+                        // remain identical and each selected block must appear once.
+                        const data = await settingToData(plugin.app, scanProfileFreeSettings(settingsWithoutAuditMode(plugin.settings)), plugin.fields_dict, [])
+                        const inspect = async (markdown: string) => {
+                            const parsed = await parsePortableMarkdown(plugin.app, data, file, markdown, claimedNoteIds(markdown, plugin.settings.Syntax), {
+                                preview:true, syntax:plugin.settings.Syntax, metadata:editorPreviewMetadata(markdown, plugin.app.metadataCache?.getCache(path)) })
+                            return parsed.previewCandidates ?? []
+                        }
+                        const prior = await inspect(before), next = await inspect(after)
+                        let shift = 0
+                        const replaced = new Set<typeof next[number]>()
+                        for (const d of [...group].reverse()) {
+                            const r = d.row.range!, heading = d.candidate.heading
+                            const expectedStart = r.start + shift + (heading ? heading.length + (before.includes('\r\n') ? 2 : 1) : 0)
+                            const target = next.find(c => c.start === expectedStart && c.explicitNoteBlock && c.identifier === d.candidate.id)
+                            const names = d.candidate.fieldNames ?? sourcePageFields(d.candidate.source,d.fields) ?? d.fields
+                            if (!target || target.note.modelName !== d.model || target.note.deckName !== d.deck ||
+                                target.note.fields[names[0]] !== d.front || target.note.fields[names[1]] !== d.back) throw stale()
+                            replaced.add(target)
+                            shift += d.replacement!.length - (r.end-r.start)
+                        }
+                        const identity = (card: typeof next[number]) => JSON.stringify([card.identifier, card.note.modelName, card.note.deckName, card.note.fields, card.note.tags])
+                        if (JSON.stringify(prior.map(identity)) !== JSON.stringify(next.filter(c => !replaced.has(c)).map(identity))) throw stale()
+                    }
                     expected.add(path)
                     try {
-                        await vault.process(draft.file, current => {
-                            if (interrupted || current !== draft.before || dirtyFiles(plugin).has(path) || draft.file.path !== path || claimedInEditor(draft)) throw stale()
-                            return draft.after
+                        await vault.process(file, current => {
+                            cancelled(signal)
+                            checkPlugins()
+                            if (interrupted || current !== before || activeSettings !== signature(plugin) ||
+                                vault.getAbstractFileByPath(path) !== file || dirtyFiles(plugin).has(path) || group.some(claimedInEditor)) throw stale()
+                            return after
                         })
                     } catch (error) {
-                        // A filesystem provider can report failure after the write actually completed.
                         uncertainWrite = true
-                        const actual = await vault.read(draft.file)
-                        if (actual === draft.after) result.converted.push(path)
-                        uncertainWrite = actual !== draft.before && actual !== draft.after
+                        const actual = await vault.read(file)
+                        if (actual === after) result.converted.push(path)
+                        uncertainWrite = actual !== before && actual !== after
                         throw error
                     }
                     result.converted.push(path)
-                    progress?.(result.converted.length, drafts.length)
+                    progress?.(result.converted.length, groups.size)
                 }
             } catch (error) {
                 // After the first conversion the @page setting must stay available for the converted files.

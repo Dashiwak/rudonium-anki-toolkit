@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Собирает набор изменений, накладываемых на исходники предшественника. При добавлении нового
+ * модуля проверьте его включение в индекс overlay-files.json.
+ */
 "use strict";
 
 const fs = require("node:fs");
@@ -36,6 +40,8 @@ function offlineDefaults(body) {
 }
 
 function patchMain(source, ts) {
+    source = replaceOnce(source, /(class MyPlugin extends Plugin\s*\{)/,
+        '$1\n    checkSetupProfile?: (verified: string) => void\n    openProfileSetup?: () => void');
     function editBody(name, edit) {
         const file = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true);
         const plugin = file.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === "MyPlugin");
@@ -173,10 +179,10 @@ function patchMain(source, ts) {
     source = replaceOnce(source,
         /("ID Comments"\s*:\s*true,)(\r?\n)([ \t]*)/,
         '$1$2$3"Add Date to Anki IDs": false,$2$3');
-    source = replaceOnce(source, /export default class MyPlugin extends Plugin\s*\{/, "$&\n    readonly matchIgnoredPaths = multimatch");
+    source = replaceOnce(source, /export default class MyPlugin extends Plugin\s*\{/, "$&\n    openCompletedSyncAudit(context: CompletedSyncAuditContext): Promise<void> { return openCompletedSyncAudit(this, context) }\n    readonly matchIgnoredPaths = multimatch");
     return "import multimatch from 'multimatch'\nimport { importUpstreamSettings } from './src/sync-profiles'\n" +
         "import { uiFor } from './src/interface-language'\n" +
-        "import { openAuditForExportIssue, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'\n" +
+        "import { openAuditForExportIssue, openCompletedSyncAudit, type CompletedSyncAuditContext, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'\n" +
         "import { registerPageMigrationCommand } from './src/page-migration-ui'\n" +
         "import { registerSupportCommand } from './src/interface-settings-ui'\n" +
         "import { registerFrozenFieldsCommand } from './src/frozen-fields-ui'\n" +
@@ -241,6 +247,7 @@ function patchIdDateInterfaces(source) {
         '    IMAGE_OPTIMIZATION?: import("../image-optimizer").ImageOptimizationSettings$2' +
         '    VAULT_BACKUP?: import("../vault-backup").BackupSettings$2' +
         '    ARCHIVE_TRANSFER?: import("../archive-settings").ArchiveTransferSettings$2' +
+        '    ACTIVE_SETUP_PROFILE?: string$2    ANKI_PROFILE_SETUPS?: Record<string, import("../first-connection").ProfileSetup>$2' +
         '    EXPECTED_ANKI_PROFILE?: string$2    REQUIRE_ANKI_PROFILE?: boolean$2' +
         '    COLLAPSE_ANKI_IDS?: boolean$2    CLEAN_DELETED_BLOCKS?: boolean$2    MARK_DELETED_BLOCKS?: boolean$2    AFTER_DELETE_MODE?: import("../deletion-policy").AfterDeleteMode$2    TRASH_DELETED_PAGES?: boolean$2' +
         '    INTERFACE_LANGUAGE?: import("../interface-language").InterfaceLanguage$2');

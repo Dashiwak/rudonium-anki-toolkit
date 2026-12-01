@@ -2,7 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
-import { Modal, Setting, setIcon } from 'obsidian'
+/**
+ * Проверяет соединение и открывает быстрый старт. Различайте недоступность Anki, выбор профиля и
+ * отсутствие настроенных форматов при переходе между экранами.
+ */
+import { Modal, Notice, Setting, setIcon } from 'obsidian'
 import type MyPlugin from '../main'
 import { AnkiProfileError, checkPinnedAnkiProfile, profileProblemText, readActiveAnkiProfile } from './anki-profile'
 import { readAnkiDeckKind } from './anki-study-state'
@@ -14,9 +18,13 @@ import { auditRead } from './sync-audit'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { needsFormatSetup } from './first-run-formats'
+import { documentationBaseUrl } from './plugin-identity'
 import { renderQuickStartNoteTypeRules } from './note-type-rule-ui'
 import { applyRuleSettings } from './note-type-rules'
 import type { RuleSettings } from './note-type-rules'
+
+// Exposed by the Obsidian host; the pinned legacy SDK has no declaration for it.
+declare const activeWindow: Window
 
 export interface FirstConnectionSchema {
     names: string[]
@@ -28,7 +36,19 @@ interface Connection extends FirstConnectionSchema {
     decks: string[]
 }
 
+export interface ProfileSetup {
+    deck: string
+    rules: RuleSettings
+    pageModel?: string
+    directions?: MyPlugin['settings']['BIDIRECTIONAL_FIELDS']
+    folderDecks?: Record<string, string>
+    forceFolderDefaults?: Record<string, boolean>
+}
+
 interface SetupDraft {
+    // A draft can outlive a profile switch. Its original inputs are checked under
+    // the scan lock before we store either the outgoing or the incoming settings.
+    originalOwner?: string
     deck: string
     originalDeck: string
     originalRules: RuleSettings
@@ -73,6 +93,7 @@ function addAnkiConnectGuide(guide: HTMLElement, t: UiText): void {
 
 const running = new WeakMap<MyPlugin, FirstConnectionModal>()
 const registeredCleanup = new WeakSet<MyPlugin>()
+const settingsRefresh = new WeakMap<MyPlugin, () => void>()
 
 async function decksFromAnki(signal?: AbortSignal): Promise<string[]> {
     const response = await auditRead('deckNames', {}, signal, 5000)
@@ -129,6 +150,31 @@ function ruleSnapshot(settings: RuleSettings): RuleSettings {
         NOTE_TYPE_RULE_NAMES, NOTE_TYPE_RULE_MODELS, REGEXP_WIZARD_FIELDS } = settings
     return structuredClone({ CUSTOM_REGEXPS, INACTIVE_CUSTOM_REGEXPS, FILE_LINK_FIELDS, CONTEXT_FIELDS,
         NOTE_TYPE_RULE_NAMES, NOTE_TYPE_RULE_MODELS, REGEXP_WIZARD_FIELDS })
+}
+
+/** Live settings are authoritative for their owner, including edits outside Quick Start.
+ * Snapshot them only when leaving the collection. This avoids stale duplicate copies.
+ * Never use a shared default rule map for an unfamiliar collection with the same model names.
+ */
+function setupOwner(settings: MyPlugin['settings']): string | undefined {
+    return settings.ACTIVE_SETUP_PROFILE || (settings.REQUIRE_ANKI_PROFILE ? settings.EXPECTED_ANKI_PROFILE : undefined) || undefined
+}
+
+function choicesFor(settings: MyPlugin['settings'], profile: string): ProfileSetup {
+    const owner = setupOwner(settings)
+    if (!owner || owner === profile) {
+        return { deck: settings.Defaults.Deck, rules: ruleSnapshot(settings), pageModel: settings.PAGE_MODEL,
+            directions: settings.BIDIRECTIONAL_FIELDS, folderDecks: settings.FOLDER_DECKS,
+            forceFolderDefaults: settings.FOLDER_DEFAULT_DECKS }
+    }
+    const stored = settings.ANKI_PROFILE_SETUPS
+    if (stored && Object.hasOwn(stored, profile)) {
+        const saved = structuredClone(stored[profile])
+        // JSON omits undefined optional keys. Rebuild the full layout so a switch
+        // always clears a previous collection's optional names and capture signatures.
+        return { ...saved, rules: ruleSnapshot(saved.rules) }
+    }
+    return { deck: 'Default', rules: ruleSnapshot({ CUSTOM_REGEXPS: {}, FILE_LINK_FIELDS: {}, CONTEXT_FIELDS: {} }) }
 }
 
 type Save = (connection: Connection, draft: SetupDraft, signal: AbortSignal) => Promise<void>
@@ -208,14 +254,19 @@ class FirstConnectionModal extends Modal {
             }
             const previous = this.connection
             const existing = this.draft
-            const rules = ruleSnapshot(settings)
-            const reuse = existing && previous?.profile === connection.profile && sameSchema(previous, connection) &&
-                JSON.stringify(existing.originalRules) === JSON.stringify(rules) && existing.originalDeck === settings.Defaults.Deck
-            const preferred = reuse ? existing.deck : settings.Defaults.Deck
+            const choice = choicesFor(settings, connection.profile)
+            const rules = choice.rules
+            const owner = setupOwner(settings)
+            const sameCollection = existing && previous?.profile === connection.profile && existing.originalOwner === owner
+            const reuseRules = sameCollection && sameSchema(previous, connection) &&
+                JSON.stringify(existing.originalRules) === JSON.stringify(rules)
+            const preferred = sameCollection && existing.originalDeck === choice.deck ? existing.deck : choice.deck
             const deck = connection.decks.includes(preferred) ? preferred :
                 connection.decks.includes('Default') ? 'Default' : connection.decks[0]
-            this.draft = reuse ? { ...existing, deck } : { deck, originalDeck: settings.Defaults.Deck, rules, originalRules: rules }
-            if (!reuse && existing && (existing.rules !== existing.originalRules || existing.deck !== existing.originalDeck)) {
+            this.draft = { deck, originalDeck: choice.deck, originalOwner: owner,
+                rules: reuseRules ? existing.rules : rules, originalRules: reuseRules ? existing.originalRules : rules }
+            if (existing && ((!reuseRules && existing.rules !== existing.originalRules) ||
+                (existing.deck !== existing.originalDeck && deck !== existing.deck))) {
                 this.message = this.t('The profile or its settings changed. Review the current deck and rules.',
                     'Профиль или настройки изменились. Проверьте текущую колоду и правила.')
             }
@@ -272,8 +323,6 @@ class FirstConnectionModal extends Modal {
             const actions = form.createDiv({ cls: 'modal-button-container' })
             actions.createEl('button', { text: t('Save Setup', 'Сохранить настройки'), cls: 'mod-cta' }).onclick =
                 () => void this.act(async signal => {
-                    await verifyFirstConnection(connection, draft.deck, signal)
-                    if (signal.aborted) return
                     await this.save(connection, draft, signal)
                     if (!this.closed) this.close()
                 })
@@ -291,7 +340,7 @@ class FirstConnectionModal extends Modal {
         this.showStartupPreference(contentEl)
         const links = contentEl.createDiv({ cls: 'rudonium-quick-start-links' })
         links.createEl('a', { text: t('Quick Start guide', 'Руководство по быстрому старту'),
-            attr: { href: 'https://github.com/Dashiwak/rudonium-anki-toolkit/blob/HEAD/docs/' + t('en', 'ru') + '/quick-start.md' } })
+            attr: { href: documentationBaseUrl + t('en', 'ru') + '/quick-start.md' } })
     }
 }
 
@@ -312,16 +361,53 @@ function open(plugin: MyPlugin, t: UiText, save: Save, firstRun: boolean, savePr
 type SetupLock = (task: () => Promise<void>) => Promise<void>
 
 export function registerSetupCommand(plugin: MyPlugin, withLock: SetupLock, stopped: () => boolean): void {
+    plugin.openProfileSetup = () => openSetup(plugin, withLock)
+    plugin.checkSetupProfile = active => {
+        const settings = plugin.settings
+        const owner = setupOwner(settings)
+        if (owner && owner !== active) {
+            plugin.openProfileSetup?.()
+            throw new AnkiProfileError('setup', owner, active)
+        }
+        if (!settings.ACTIVE_SETUP_PROFILE && !needsFormatSetup(settings, plugin.fields_dict)) {
+            // Migrate existing installations on their first verified connection. Saving
+            // via the normal queue also works inside an ongoing save or scan.
+            settings.ACTIVE_SETUP_PROFILE = active
+            void plugin.saveAllData().catch(error => {
+                if (settings.ACTIVE_SETUP_PROFILE === active) delete settings.ACTIVE_SETUP_PROFILE
+                new Notice(uiDiagnostic(error, uiFor(settings)))
+            })
+        }
+    }
+    // AnkiConnect does not send profile-change events. Recheck when the user
+    // returns from Anki, and independently at operation entry before any writes.
+    let focusRead = 0
+    const onFocus = async () => {
+        const request = ++focusRead
+        if (stopped() || running.has(plugin)) return
+        let active: string
+        try { active = await readActiveAnkiProfile() } catch { return }
+        if (request !== focusRead || stopped() || running.has(plugin)) return
+        if (plugin.settings.REQUIRE_ANKI_PROFILE && plugin.settings.EXPECTED_ANKI_PROFILE !== active) return
+        try { plugin.checkSetupProfile?.(active) }
+        catch (error) { if (!(error instanceof AnkiProfileError) || error.reason !== 'setup') throw error }
+    }
+    if (typeof activeWindow !== 'undefined') plugin.registerDomEvent(activeWindow, 'focus', () => { void onFocus() })
     plugin.addCommand({ id: 'ankiconnect-first-run', name: uiFor(plugin.settings)('Quick Start', 'Быстрый старт'),
         callback: () => openSetup(plugin, withLock) })
     plugin.app.workspace.onLayoutReady(() => {
         if (!stopped() && !registeredCleanup.has(plugin) && needsFormatSetup(plugin.settings, plugin.fields_dict)) {
             openSetup(plugin, withLock)
+        } else if (!stopped() && !needsFormatSetup(plugin.settings, plugin.fields_dict) && plugin.settings.QUICK_START_STATUS !== 'dismissed') {
+            void onFocus()
         }
     })
 }
 
 export function installFirstRunSetting(container: HTMLElement, plugin: MyPlugin, withLock: SetupLock, redraw: () => void): void {
+    // Switches detected on return from Anki may open the wizard over an existing
+    // settings tab. Its old deck and note-type controls must be rebuilt on save.
+    settingsRefresh.set(plugin, () => { if (container.isConnected) redraw() })
     const t = uiFor(plugin.settings)
     new Setting(container).setName(t('Quick Start', 'Быстрый старт'))
         .setDesc(t('Choose a deck and configure note types for this vault.',
@@ -333,15 +419,19 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
     const t = uiFor(plugin.settings)
     const first = needsFormatSetup(plugin.settings, plugin.fields_dict) || plugin.settings.QUICK_START_STATUS === 'dismissed'
     open(plugin, t, (connection, draft, signal) => withLock(async () => {
-        await checkPinnedAnkiProfile(connection.profile, signal)
+        if (signal.aborted) return
+        await verifyFirstConnection(connection, draft.deck, signal)
         if (signal.aborted) return
         const { settings } = plugin
         if (settings.REQUIRE_ANKI_PROFILE && settings.EXPECTED_ANKI_PROFILE && settings.EXPECTED_ANKI_PROFILE !== connection.profile) {
             throw new AnkiProfileError('mismatch', settings.EXPECTED_ANKI_PROFILE, connection.profile)
         }
         const edited = draft.rules !== draft.originalRules
-        if ((edited && JSON.stringify(ruleSnapshot(settings)) !== JSON.stringify(draft.originalRules)) ||
-            settings.Defaults.Deck !== draft.originalDeck) {
+        const owner = setupOwner(settings)
+        const choice = choicesFor(settings, connection.profile)
+        const switching = !!owner && owner !== connection.profile
+        if (draft.originalOwner !== owner || choice.deck !== draft.originalDeck ||
+            ((edited || switching) && JSON.stringify(choice.rules) !== JSON.stringify(draft.originalRules))) {
             throw new Error(t('The setup changed while Quick Start was open. Close and reopen it to load the latest settings.',
                 'Настройки изменились, пока был открыт быстрый старт. Закройте окно и откройте его снова.'))
         }
@@ -350,10 +440,25 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
         const previousDeck = settings.Defaults.Deck
         const previousStatus = settings.QUICK_START_STATUS
         const schemaChanged = !sameSchema({ names: Object.keys(previousFields), fields: previousFields }, connection)
-        const updates: RuleSettings = edited ? { ...draft.rules } : {}
-        if (schemaChanged) {
+        const updates: RuleSettings = switching || edited ? { ...draft.rules } : {}
+        if (switching || schemaChanged) {
             Object.assign(updates, updatedChoices({ ...settings, ...updates }, connection.names, connection.fields))
         }
+        // add_media/file_hashes are shortcuts for the currently active collection.
+        // A different profile may have neither the media nor the records found before.
+        const profilePatch: Partial<MyPlugin['settings']> = { ACTIVE_SETUP_PROFILE: connection.profile }
+        if (switching) {
+            const setups = { ...settings.ANKI_PROFILE_SETUPS, [owner]: structuredClone(choicesFor(settings, owner)) }
+            delete setups[connection.profile]
+            Object.assign(profilePatch, { ANKI_PROFILE_SETUPS: setups, PAGE_MODEL: choice.pageModel,
+                BIDIRECTIONAL_FIELDS: choice.directions, FOLDER_DECKS: choice.folderDecks ?? {},
+                FOLDER_DEFAULT_DECKS: choice.forceFolderDefaults })
+        }
+        const previousSettings = { ...settings }
+        const previousMedia = plugin.added_media
+        const previousHashes = plugin.file_hashes
+        Object.assign(settings, profilePatch)
+        if (switching) { plugin.added_media = []; plugin.file_hashes = {} }
         const restore = applyRuleSettings(settings, updates)
         plugin.fields_dict = connection.fields
         plugin.note_types = connection.names
@@ -363,12 +468,19 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
             if (previousStatus === undefined) delete settings.QUICK_START_STATUS
             else settings.QUICK_START_STATUS = previousStatus
             restore()
+            for (const key of Object.keys(profilePatch) as Array<keyof typeof profilePatch>) {
+                if (Object.hasOwn(previousSettings, key)) Object.assign(settings, { [key]: previousSettings[key] })
+                else delete settings[key]
+            }
+            plugin.added_media = previousMedia
+            plugin.file_hashes = previousHashes
             plugin.fields_dict = previousFields
             plugin.note_types = previousTypes
             settings.Defaults.Deck = previousDeck
             throw error
         }
-        redraw?.()
+        const refresh = redraw ?? settingsRefresh.get(plugin)
+        refresh?.()
     }), first, dismiss => withLock(async () => {
         const settings = plugin.settings
         const before = settings.QUICK_START_STATUS

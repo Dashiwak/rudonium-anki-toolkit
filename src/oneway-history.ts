@@ -2,7 +2,12 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Хранит подтверждённые данные для сравнения при следующем одностороннем экспорте. Текущее
+ * состояние в Anki сравнивается с этой точкой, чтобы определить сторону изменения.
+ */
 import { Md5 } from 'ts-md5'
+import { canonicalFieldHtml } from './anki-field-value'
 import { isProtectedAnkiTag } from './anki-study-state'
 
 interface HistoryStorage {
@@ -62,6 +67,17 @@ function digest(value: string): string {
 
 export function oneWayFieldDigest(value: string): string {
     return digest(value.normalize('NFC'))
+}
+
+// One-way receipts contain HTML. Other callers hash exact Markdown or journal data.
+export function confirmedFieldDigest(value: string): string {
+    return oneWayFieldDigest(canonicalFieldHtml(value))
+}
+
+export function matchesConfirmedField(hash: string | undefined, value: string): boolean {
+    if (hash === undefined) return false
+    const canonical = canonicalFieldHtml(value)
+    return hash === oneWayFieldDigest(canonical) || canonical !== value && hash === oneWayFieldDigest(value)
 }
 
 export function oneWayTagKey(value: string): string {
@@ -169,7 +185,7 @@ export class OneWayHistory {
                         else named.delete(name)
                     }
                 }
-                const hash = oneWayFieldDigest(value)
+                const hash = confirmedFieldDigest(value)
                 if (previous?.fields[name] === hash) continue
                 const fields = updatedFields ??= Object.assign(Object.create(null) as Record<string, string>, previous?.fields)
                 fields[name] = hash

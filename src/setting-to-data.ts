@@ -1,3 +1,7 @@
+/**
+ * Подготавливает значения настроек для одного прохода исходного экспортёра. Здесь текстовые
+ * параметры превращаются в выражения парсера и привязываются к именам полей.
+ */
 import { explicitNotePattern } from './card-format-presets'
 import { pageIdLocation } from './page-id-location'
 import { activeExportRules } from './sync-profiles'

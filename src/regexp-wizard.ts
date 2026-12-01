@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Мастер строит выражение для формата по пользовательскому примеру. Число и порядок групп
+ * определяют, в какие поля модели Anki попадут значения.
+ */
 import { Modal, Setting } from 'obsidian'
 import type { App } from 'obsidian'
 import type { UiText } from './interface-language'

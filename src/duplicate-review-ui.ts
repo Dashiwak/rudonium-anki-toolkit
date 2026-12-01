@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает места, между которыми возник конфликт ID, и варианты решения. Путь и номер строки
+ * помогают открыть нужное вхождение среди нескольких заметок.
+ */
 import { checkedCount } from './sync-outcome'
 import { Modal } from 'obsidian'
 import type { App, Editor } from 'obsidian'

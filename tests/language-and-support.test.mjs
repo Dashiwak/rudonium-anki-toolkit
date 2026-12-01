@@ -129,6 +129,14 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
     const noop = () => {}, dialogs = []
     const { Setting } = await import(hostModule)
     class Row extends Setting {
+        constructor(parent) {
+            super(parent)
+            if (parent.tag === 'root') {
+                this.settingEl = new Element('div')
+                this.settingEl.classList = parent.classList
+                this.children = [this.settingEl]
+            }
+        }
         addButton(cb) {
             const row = this
             cb({
@@ -212,12 +220,15 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
             actions.forEach(row => row.click())
             assert.deepEqual(dialogs, ['FirstConnectionModal', 'PageMigrationWizard'])
         }
+        const sectionNames = tab.getSettingDefinitions().map(definition => definition.name)
+        assert.equal(sectionNames[sectionNames.indexOf(syntax) + 1], next === 'ru'
+            ? 'Card suspension, deletion and shared fields' : 'Приостановка, удаление и общие поля')
         const syntaxGroup = rendered.find(el => el.children?.[0]?.text === syntax)
         assert.deepEqual(syntaxGroup.children[1].children.map(row => row.label), [end])
         const groups = rendered.slice(1)
         assert.ok(groups.every(el => el.tag === 'details'))
         const keys = groups.map(el => el.getAttribute('data-rudonium-settings-group'))
-        assert.deepEqual(keys.slice(0, 4), ['connection', 'syntax', 'defaults', 'actions'])
+        assert.deepEqual(keys.slice(0, 4), ['connection', 'defaults', 'syntax', 'actions'])
         const defaults = groups[keys.indexOf('defaults')]
         assert.ok(!defaults.open)
         const nested = defaults.children[1].createEl('details')
@@ -281,7 +292,8 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
     const definitions = fresh.getSettingDefinitions()
     assert.equal(definitions[1].name, 'Подключение к Anki')
     assert.ok(definitions[1].aliases.includes('AnkiConnect'))
-    assert.ok(definitions[2].aliases.includes('Двусторонняя синхронизация'))
+    assert.equal(definitions[2].name, 'Параметры по умолчанию')
+    assert.ok(definitions[3].aliases.includes('Двусторонняя синхронизация'))
     assert.equal(fresh.containerEl.children.length, 0, 'search indexing must not render controls')
     for (const definition of definitions) {
         const settingEl = fresh.containerEl.createDiv()
@@ -296,6 +308,15 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
     buttons[1].onclick()
     assert.ok(all.every(el => !el.open))
 
+    // The pinned declaration still requires the display() entry point.
+    fresh.update = undefined
+    fresh.display()
+    const groups = fresh.containerEl.querySelectorAll('details[data-rudonium-settings-group]')
+    assert.equal(groups.filter(el => el.getAttribute('data-rudonium-settings-group') === 'connection').length, 1)
+    const info = groups.find(el => el.getAttribute('data-rudonium-settings-group') === 'plugin-info')
+    await info.children[1].children[0].change('en')
+    const updated = fresh.containerEl.querySelectorAll('details[data-rudonium-settings-group]')
+    assert.equal(updated.find(el => el.getAttribute('data-rudonium-settings-group') === 'connection').children[0].text, 'Anki Connection')
 })
 
 test('autoscan slider shows minutes and manual mode in both languages', () => {
@@ -314,7 +335,7 @@ test('saved automatic scans restart on load, use one interval, stop at zero and 
         setInterval(fn, delay) { timers.set(++this.next, { fn, delay }); return this.next },
         clearInterval(id) { timers.delete(id) },
     }
-    let cleanup, sliderChanged, scans = 0
+    let cleanup, sliderChanged, sliderValue, scans = 0
     class Row {
         setName() { return this }
         setDesc() { return this }
@@ -322,18 +343,20 @@ test('saved automatic scans restart on load, use one interval, stop at zero and 
         addToggle() { return this }
         addText() { return this }
         addSlider(install) {
-            install({ setLimits() { return this }, setValue() { return this }, setDynamicTooltip() { return this },
+            install({ setLimits() { return this }, setValue(value) { sliderValue = value; return this }, setDynamicTooltip() { return this },
                 onChange(fn) { sliderChanged = fn; return this } })
             return this
         }
     }
     const raw = readFileSync(new URL('../src/settings.ts', import.meta.url), 'utf8')
+    const { 'scan-state': { savePluginDataInOrder } } = await load(['scan-state'], {})
     const { settings: { SettingsTab } } = await load(['settings'], { PluginSettingTab: class {}, Setting: Row,
         uiFor: () => en => en, legacySettingLabel: key => key, legacySettingDescription: () => '',
+        savePluginDataInOrder, Notice: class {}, uiDiagnostic: String,
         installDefaultDeckSetting() {}, createSettingsGroup: container => container.createDiv(), clock,
     }, { settings: "import { clock } from 'test-clock'\nconst window = clock\n" + raw })
     const plugin = { settings: { Defaults: { 'Scheduling Interval': 5 } }, register(fn) { cleanup = fn },
-        async saveAllData() {}, async scanVault() { scans++ } }
+        async saveData() {}, async scanVault() { scans++ } }
     const tab = new SettingsTab({}, plugin)
     t.after(() => cleanup())
     tab.containerEl = { createDiv() { return {} } }
@@ -346,11 +369,23 @@ test('saved automatic scans restart on load, use one interval, stop at zero and 
     await sliderChanged(10)
     assert.equal(timers.size, 1)
     assert.equal([...timers.values()][0].delay, 600000)
+    const writes = []
+    plugin.saveData = async data => {
+        const value = data.settings.Defaults['Scheduling Interval']
+        writes.push(value)
+        if (value === 25) throw Error('Disk full')
+    }
+    await Promise.all([sliderChanged(20), sliderChanged(25)])
+    assert.deepEqual(writes, [20, 25])
+    assert.equal(sliderValue, 20)
+    assert.equal(plugin.settings.Defaults['Scheduling Interval'], 20)
+    assert.equal([...timers.values()][0].delay, 1200000)
     await sliderChanged(0)
     assert.equal(timers.size, 0)
     let saved
-    plugin.saveAllData = () => new Promise(resolve => { saved = resolve })
+    plugin.saveData = () => new Promise(resolve => { saved = resolve })
     const pending = sliderChanged(15)
+    await new Promise(resolve => setImmediate(resolve))
     cleanup()
     saved()
     await pending

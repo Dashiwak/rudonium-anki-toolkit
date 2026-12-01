@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Настраивает Rollup для конкретного выпуска и формирует его лицензионный заголовок. Аналогичная
+ * строка используется при проверке готового main.js.
+ */
 "use strict";
 
 const fs = require("node:fs");

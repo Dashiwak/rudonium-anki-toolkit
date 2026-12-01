@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Учитывает код, примеры и служебные границы Markdown при поиске ID. Разделение исполняемой
+ * разметки карточек и буквального текста особенно важно для заметок с документацией.
+ */
 function escaped(text: string, position: number): boolean {
     let slashes = 0
     for (let previous = position - 1; previous >= 0 && text[previous] === '\\'; previous--) slashes++
@@ -10,6 +14,12 @@ function escaped(text: string, position: number): boolean {
 
 export function maskIdMarkerHtmlLiterals(text: string, hideComments = false): string {
     return scanHtmlLiterals(text, hideComments)
+}
+
+export function rawHtmlElementSpans(text: string): Array<[number, number]> {
+    const ranges: Array<[number, number]> = []
+    if (text.includes('<')) scanHtmlLiterals(text, false, { rawElement: (from, to) => ranges.push([from, to]) })
+    return ranges
 }
 
 export const pageAnswerEnd = '<!--rudonium-answer-end-->'
@@ -88,7 +98,7 @@ export function signedPageIdLines(text: string): Array<{ start: number; end: num
 }
 
 function scanHtmlLiterals(text: string, hideComments: boolean,
-    observer?: { comment: (start: number, lineStart: number, end: number) => void; line?: (start: number, value: string) => void },
+    observer?: { comment?: (start: number, lineStart: number, end: number) => void; line?: (start: number, value: string) => void; rawElement?: (start: number, end: number) => void },
     onPageId?: (start: number, end: number) => void, onPageTag?: (position: number) => void): string {
     if (!onPageTag && !onPageId && !/[<`$]|\\\[/u.test(text) && !(hideComments && text.includes('%%'))) return text
     const ranges: Array<[number, number]> = []
@@ -248,7 +258,7 @@ function scanHtmlLiterals(text: string, hideComments: boolean,
                         onPageId(lineStart, lineEnd)
                     }
                 }
-                if (observer && !htmlParents?.length) observer.comment(position, lineStart, end)
+                if (!htmlParents?.length) observer?.comment?.(position, lineStart, end)
                 if (hideComments) {
                     serviceId.lastIndex = position
                     if (!serviceId.test(text)) ranges.push([position, end])
@@ -290,6 +300,7 @@ function scanHtmlLiterals(text: string, hideComments: boolean,
             closing.lastIndex = cursor
             const match = closing.exec(text)
             cursor = match ? closing.lastIndex : text.length
+            observer?.rawElement?.(from, cursor)
         }
         ranges.push([from, cursor])
         advance(cursor)

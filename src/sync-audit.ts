@@ -1,3 +1,9 @@
+/**
+ * Сопоставляет записи Anki с известными исходниками и классифицирует расхождения. Ограничение
+ * колодой или папкой и фактическое отсутствие записи в коллекции требуют разных проверок.
+ */
+import type { ExportCardIssue } from './card-export-diagnostics'
+import { confirmNoteSearch } from './note-existence'
 /*!
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
@@ -10,8 +16,10 @@ import type { DeckRouteOrigin } from './deck-routes'
 import { rememberAttachmentDeckMembers } from './audit-attachment-check'
 import { auditLinkedRow, rememberAuditLinkedRows } from './audit-card-status'
 import type { AuditCardRow } from './audit-card-status'
+import { sourceFieldParts, type LinkedSourceFields } from './card-source-link-fields'
 
 export interface SyncAuditExpected {
+    sourceFields?: LinkedSourceFields
     modelName: string
     fields: Record<string, string>
     tags: string[]
@@ -30,6 +38,7 @@ export interface SyncAuditSource {
     line?: number
     endLine?: number
     markerLine?: number
+    formatIssue?: ExportCardIssue
     auditCaption?: string
     expected?: SyncAuditExpected
     assignedDeck?: string
@@ -238,6 +247,7 @@ function location(source: SyncAuditSource): SyncAuditSource {
     const assignedDeck = source.assignedDeck ?? source.expected?.deck
     return {
         id, path, line,
+        ...(source.formatIssue && { formatIssue: source.formatIssue }),
         ...(endLine !== undefined && { endLine }),
         ...(markerLine !== undefined && { markerLine }),
         ...(assignedDeck !== undefined && { assignedDeck }),
@@ -402,9 +412,17 @@ function compareNote(source: SyncAuditSource, actual: Snapshot, deckOnly?: strin
         difference.model = { expected: expected.modelName, actual: actual.modelName }
     }
     for (const [name, value] of Object.entries(expected?.fields ?? {})) {
+        const policy = expected?.sourceFields
+        const local = policy && sourceFieldParts(policy, name, value)
+        if (local && !local.authored) continue
         const stored = actual.fields.get(name)
-        if (stored === undefined) difference.fields.push({ name, kind: 'missing', expected: value })
-        else if (!sameFieldValue(stored, value)) difference.fields.push({ name, kind: 'different', expected: value, actual: stored })
+        if (stored !== undefined && sameFieldValue(stored, value)) continue
+        const body = local?.body ?? value
+        if (stored === undefined) difference.fields.push({ name, kind: 'missing', expected: body })
+        else {
+            const remote = local ? sourceFieldParts(policy!, name, stored, true)!.body : stored
+            if (!sameFieldValue(remote, body)) difference.fields.push({ name, kind: 'different', expected: body, actual: remote })
+        }
     }
     return {
         difference, expectedDeck: expected?.deck ?? deckOnly!, cards: actual.cards ?? [],
@@ -454,6 +472,7 @@ async function readDetails(
                     const row = rows.get(id)
                     const snapshot = row && readSnapshot(row)
                     if (snapshot) snapshots.set(id, snapshot)
+                    else if (row) errors.push(`notesInfo: invalid fields or metadata for note ${id}`)
                     else unavailable.push(id)
                 }
                 if (unavailable.length) {
@@ -924,7 +943,6 @@ export async function checkAnkiNoteExistence(ids: readonly number[], errors: str
     for (let offset = 0; offset < ids.length; offset += batchSize) {
         checkAbort(signal)
         const batch = ids.slice(offset, offset + batchSize)
-        const requested = new Set(batch)
         try {
             if (useMulti && !grouped.length && ids.length - offset > batchSize) {
                 const actions: AuditBundleAction[] = []
@@ -939,9 +957,9 @@ export async function checkAnkiNoteExistence(ids: readonly number[], errors: str
             const row = grouped.shift()
             if (row?.error !== null) onLookup?.()
             const response = row?.error === null ? row.result : await auditRead('findNotes', { query: `nid:${batch.join(',')}` }, signal)
-            const returned = checkedIds(response, 'findNotes')
-            if (returned.some(id => !requested.has(id))) throw new Error('unexpected note IDs in response')
-            const found = new Set(returned)
+            const found = await confirmNoteSearch(batch, response,
+                notes => auditRead('notesInfo', { notes }, signal),
+                id => auditRead('findNotes', { query: 'nid:' + id }, signal))
             for (const id of batch) result.set(id, found.has(id))
         } catch (error) {
             checkAbort(signal)
@@ -1051,13 +1069,26 @@ export async function runSyncAudit(
         for (const group of result.deckAssignments) group.deck = names.get(syncAuditDeckKey(group.deck)) ?? group.deck
         result.deckAssignments.sort((left, right) => left.deck.localeCompare(right.deck))
     }
-    const missing = scopedIds.filter(id => !ankiIds.has(id))
+    // A marker outside a recognised block still proves that an ID exists locally.
+    // Check its note globally before labelling it “Only in Obsidian”; it might
+    // belong to an existing note in this deck or in a different deck.
+    const missing = [...new Set([...scopedIds, ...unparsed.filter(inScope).map(row => row.id)])].filter(id => !ankiIds.has(id))
     const existence = await checkAnkiNoteExistence(missing, result.ankiErrors, signal)
     result.ankiInventoryComplete = inventory.complete && existence.size === missing.length
 
     const inScopeOrAnki = (item: SyncAuditSource) => inScope(item) || ankiIds.has(item.id)
     result.pendingDeletions = pending.filter(inScopeOrAnki).map(location)
-    result.unparsedIds = unparsed.filter(inScopeOrAnki).map(location)
+    const unparsedMissing = new Map<number, SyncAuditSource[]>()
+    result.unparsedIds = []
+    for (const source of unparsed.filter(inScopeOrAnki)) {
+        if (existence.get(source.id) !== false || !inventory.complete) {
+            result.unparsedIds.push(location(source))
+            continue
+        }
+        const group = unparsedMissing.get(source.id) ?? []
+        group.push(location(source))
+        unparsedMissing.set(source.id, group)
+    }
     result.counts.pendingDeletions = result.pendingDeletions.length
     result.counts.unparsedIds = result.unparsedIds.length
     onProgress?.({ phase: 'ids', completed: 1, total: 1 })
@@ -1083,6 +1114,12 @@ export async function runSyncAudit(
         } else {
             for (const source of occurrences) indexedRows.push(auditLinkedRow(source, 'unverified'))
         }
+    }
+    const parsedMissing = new Map(result.obsidianOnly.map(group => [group.id, group]))
+    for (const [id, occurrences] of unparsedMissing) {
+        const parsed = parsedMissing.get(id)
+        if (parsed) parsed.occurrences.push(...occurrences)
+        else result.obsidianOnly.push({ id, occurrences })
     }
     const unresolvedIds = new Set<number>()
     for (const item of pending) unresolvedIds.add(item.id)

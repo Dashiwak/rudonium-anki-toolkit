@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Проверяет, какой тип записи владеет фрагментом Markdown в мастере форматов. Пересекающиеся
+ * многострочные выражения могут претендовать на одну и ту же карточку.
+ */
 import { readDelimitedRule } from './delimited-rule'
 import { presetStartGuard } from './card-export-diagnostics'
 import { findMarkdownSyntaxSpans } from './markdown-pipeline'

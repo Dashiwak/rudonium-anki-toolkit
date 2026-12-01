@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Планирует и выполняет массовую замену вида ID в исходных файлах. Между двумя фазами файл может
+ * измениться, поэтому содержимое сверяется перед записью.
+ */
 import { paths as path, temporaryDirectory, hashes as crypto, fileOperations as fs, fileFlags as constants, bytes as binary, fileErrorCode } from './desktop-io'
 import { MarkdownView, TFile } from 'obsidian'
 import type MyPlugin from '../main'

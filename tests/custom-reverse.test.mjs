@@ -687,9 +687,12 @@ test('linked separator spacing is silent, follows inbound/outbound field changes
         h.notes.fields.Back.value = 'Изменено в Anki'
         assert.equal(await (await h.preview()).apply(new Map()), 'Updated 1 note in Obsidian.')
         assert.ok(h.file.text.includes('- Каземат :: Изменено в Anki :: R'), h.file.text)
-        const normalization = (await runtime.readSyncChanges(h.plugin)).find(row => row.action === 'normalize')
-        assert.equal(normalization.direction, 'local')
-        assert.deepEqual(normalization.fields, [{ name: 'Markdown', before: '- Каземат ::Новый ответ :: R', after: '- Каземат :: Изменено в Anki :: R' }])
+        // Fields and whitespace were committed in one Markdown write. Undo should
+        // restore both together, using the verified card slice in this same row.
+        const localWrite = (await runtime.readSyncChanges(h.plugin)).find(row => row.direction === 'to-obsidian' && row.action === 'edit')
+        assert.deepEqual(localWrite.fields.find(field => field.name === 'Markdown'),
+            { name: 'Markdown', before: '- Каземат ::Новый ответ :: R', after: '- Каземат :: Изменено в Anki :: R' })
+        assert.equal(localWrite.undo.kind, 'markdown')
         assert.ok(h.file.text.includes('\r\n<!--ID: ' + id + ' -->\r\n\r\nDraft'))
         h.edit(h.file.text.replace(' :: Изменено', ':: Изменено'))
         const stale = await h.preview()
@@ -763,7 +766,7 @@ test('automatic two-way sync silently repairs spacing, merges distinct fields at
     useHost(fresh.host)
     assert.equal(await runtime.scanVaultFast(fresh.plugin, false, true), 'completed')
     assert.deepEqual(fresh.host.writes, [])
-    assert.match(fresh.host.notices.at(-1), /Deferred 1 note for review/u)
+    assert.match(fresh.host.notices.at(-1), /Skipped 1 field/u)
     assert.match(fresh.file.text, /Казематы:: Ответ/u)
 })
 
@@ -862,4 +865,23 @@ test('Apply keeps skipped text on both sides and applies the other field of the 
         assert.ok(h.file.text.includes('Remote Q :: '))
         assert.equal((await h.preview()).preview.rows.flatMap(row => row.changes).length, 0)
     }
+})
+
+test('two-way sync addresses a section by note ID while keeping surrounding headings and an unlinked sibling', async t => {
+    const runtime = await loadSync(overlay.directory, () => pageFile(true))
+    t.after(runtime.dispose)
+    const h = fixture(runtime, { rule: '@section', names: ['Вопрос','Ответ','Источник'], body: '', values: ['Где?', 'Вена', 'Archive'] })
+    const before = '# Личные записи\r\n\r\n## Где? #anki-section\r\n<!--ID: ' + id +
+        ' -->\r\n\r\nВена\r\n\r\n## Новый вопрос #anki-section\r\nЧерновик\r\n'
+    h.edit(before)
+    const initial = await h.preview()
+    assert.ok(initial.preview.canApply, JSON.stringify(initial.preview))
+    await initial.apply(new Map())
+    h.notes.fields['Ответ'].value = 'Австрия'
+    await (await h.preview()).apply(new Map())
+    assert.equal(h.file.text, before.replace('Вена', 'Австрия'))
+    h.edit(h.file.text.replace('Где?', 'Какая страна?'))
+    await (await h.preview()).apply(new Map())
+    assert.deepEqual(h.host.writes.map(row => row.fields), [{ 'Вопрос': 'Какая страна?' }])
+    assert.equal(h.notes.fields['Источник'].value, 'Archive')
 })

@@ -1,3 +1,7 @@
+/**
+ * Преобразует текст полей Obsidian в представление для Anki. Защита кода, формул и встроенных
+ * ссылок нужна до преобразований, которые меняют разметку.
+ */
 import { markdownHighlightPattern, memoizeMarkdownField } from './markdown-pipeline'
 import type { AnkiConnectNote } from './interfaces/note-interface'
 import { renderAnkiMarkdown } from './anki-markdown-renderer'

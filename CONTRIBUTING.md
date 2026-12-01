@@ -9,8 +9,8 @@ Describe what you expected, what happened and the shortest steps to repeat it. I
 ## Submit a change
 
 1. Describe the change and the user workflow it affects in a GitFlic issue. Refer to that issue in your merge request.
-2. Test the affected workflow with a disposable vault and Anki profile. Use the corresponding tests in `tests/` with Node.js 22.18 or later. In a clean checkout of the assembled source repository, first run `npm ci`. The installable plugin has only the runtime files and notices. For a production build, follow the build guide. [Build and release guide](PUBLISHING.md)
-3. Add or update a regression test when behavior changes. For a user-visible change, update both quick starts or READMEs as appropriate and add an English changelog entry.
+2. Test the affected workflow with a disposable vault and Anki profile. Use the corresponding tests in `tests/` with Node.js 22.18 or later. In a clean checkout of the assembled source repository, first run `npm ci`. The installable plugin has only the runtime files and notices. For a production build, follow the build guide. [Build and release guide](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=PUBLISHING.md)
+3. Add or update a regression test when behavior changes. For a user-visible change, update both quick starts or READMEs as appropriate and add an English changelog entry. Link to Rudonium guides on GitFlic using the current version of the file on the default branch, including when linking from the plugin or the GitHub mirror.
 4. Open a merge request on GitFlic and include the test result, versions and any checks that still require desktop validation.
 
 ## По-русски

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Создаёт переключатель предпросмотра с общим сохранённым значением. Подключайте его при изменении
+ * поведения как из настроек, так и из окна самого предпросмотра.
+ */
 import { Notice, Setting } from 'obsidian'
 import type { ToggleComponent } from 'obsidian'
 import type MyPlugin from '../main'

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Применяет пользовательское сопоставление исходных и целевых полей. Здесь же проверяются
+ * допустимость правила и результат его применения к одной записи.
+ */
 import { parseYaml } from 'obsidian'
 import type { UiText } from './interface-language'
 

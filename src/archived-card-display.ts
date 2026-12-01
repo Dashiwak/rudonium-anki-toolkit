@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Оформляет архивные карточки в редакторе и режиме чтения. Границы архивного фрагмента берутся из
+ * archived-card, поэтому изменение цвета не должно менять распознавание исходника.
+ */
 import { editorLivePreviewField, type MarkdownPostProcessorContext } from 'obsidian'
 import { StateEffect, type Text } from '@codemirror/state'
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from '@codemirror/view'

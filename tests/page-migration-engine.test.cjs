@@ -69,7 +69,7 @@ async function host(files, notes = []) {
         conflictingDeckDirective: () => false, findIdMarkers: () => [], detectMigrationContext: async () => ({ yankiInstalled: true, yankiFolders: [] }),
         foreignMigrationKeys: str => JSON.parse(str).externalKey ? [JSON.parse(str).externalKey] : [],
         foreignMigrationIds: str => JSON.parse(str).id ? [JSON.parse(str).id] : [],
-        inspectMigrationFile: (path, str) => { const n = JSON.parse(str); return n.converted ? { status: "already", source: "rudonium", id: n.id } : n; },
+        inspectMigrationRecords: (path, str) => { const n = JSON.parse(str); return [{candidate: n.converted ? { status: "already", source: "rudonium", id: n.id } : n}]; },
         renderMigrationPage: (before, candidate) => JSON.stringify({ ...candidate, converted: true }),
         parsePortableMarkdown: async (app, data, f, str) => {
             const n = JSON.parse(str);
@@ -136,7 +136,7 @@ test("a file recognized by an active export rule stays native in automatic and e
         assert.equal(f.doc, original);
     }
     assert.deepEqual(h.state.events, []);
-    for (const source of ["rudonium", "obsidian-to-anki", "spaced-repetition"]) {
+    for (const source of ["rudonium", "obsidian-to-anki"]) {
         await assert.rejects(h.previewFiles("", "Basic", source), /Unknown source/);
     }
 });

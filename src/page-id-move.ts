@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Переносит маркер ID внутри существующей страницы. Сохраняйте число и окружающее содержание при
+ * переносе между YAML, заголовком и концом заметки.
+ */
 import { pageFooterMarker, parseAnkiIdMarker } from './anki-id-marker'
 import { insertPageFooterId, readPageCard } from './page-card'
 import { insertPageYamlId, pageControlStart, pageHeading, pageLifecycleSlot, pageYamlId } from './page-frontmatter'

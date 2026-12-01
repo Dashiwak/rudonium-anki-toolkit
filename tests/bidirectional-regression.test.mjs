@@ -136,34 +136,53 @@ test('manual preview keeps explicit Skip distinct from an unresolved conflict an
     assert.equal(accepted.at(-1), 'anki')
 })
 
+class Row {
+    constructor(parent) { this.controls=[]; this.controlEl=new Group(); this.settingEl=new Group(); parent.rows.push(this) }
+    setName(name) { this.name=name;return this }
+    setDesc(hint) { this.hint=hint;return this }
+    setHeading() { return this }
+    addText(fn) { fn({inputEl: new Group()}); return this }
+    addButton(fn) {
+        const button = {buttonEl:{},setDisabled(v){this.disabled=v;return this},setButtonText(v){this.text=v;return this},onClick(callback){this.run=callback;return this}}
+        this.controls.push(button); fn(button); return this
+    }
+    addToggle(fn) {
+        // Obsidian invokes onChange for programmatic value transitions too.
+        const toggle = {
+            value: false, toggleEl: new Group(),
+            setValue(value) {
+                if (value !== this.value) {
+                    this.value = value
+                    this.pending = this.callback?.(value)
+                }
+                return this
+            },
+            onChange(callback) { this.callback = callback; return this },
+            setDisabled(value) { this.disabled = value; return this },
+            change(value) { if (!this.disabled) { this.setValue(value); return this.pending } },
+        }
+        this.controls.push(toggle); fn(toggle); return this
+    }
+}
+class Group {
+    constructor(tag = 'div', text = '') { this.tag=tag; this.text=text; this.rows=[]; this.attributes={}; this.classList = createClassList(); this.value = '' }
+    createEl(tag, options = {}) {
+        const child = Object.assign(new Group(tag, options.text), options)
+        this.rows.push(child)
+        return child
+    }
+    createDiv() { return this.createEl('div') }
+    addClass(cls) { this.classList.add(cls) }
+    empty() { this.rows=[] }
+    setText(text) { this.textContent=text }
+    removeAttribute(key) { delete this.attributes[key] }
+    getAttribute(key) { return this.attributes[key] }
+    setAttribute(key, value) { this.attributes[key]=value }
+}
+
 test('two-way settings place the mode first inside the collapsed group in both languages and roll back a failed toggle', async () => {
     const { load } = await import('./benchmark/migration-modules.cjs').then(module => module.default)
     const notices = []
-    class Row {
-        constructor(parent) { this.controls=[]; parent.rows.push(this) }
-        setName(name) { this.name=name;return this }
-        setDesc(hint) { this.hint=hint;return this }
-        addButton(fn) {
-            const button = {buttonEl:{},setButtonText(v){this.text=v;return this},onClick(callback){this.run=callback;return this}}
-            this.controls.push(button); fn(button); return this
-        }
-        addToggle(fn) {
-            const toggle = {setValue(v){this.value=v;return this},onChange(callback){this.change=callback;return this},
-                setDisabled(v){this.disabled=v;return this}}
-            this.controls.push(toggle); fn(toggle); return this
-        }
-    }
-    class Group {
-        constructor(tag = 'div', text = '') { this.tag=tag; this.text=text; this.rows=[]; this.attributes={} }
-        createEl(tag, options = {}) {
-            const child = new Group(tag, options.text)
-            this.rows.push(child)
-            return child
-        }
-        createDiv() { return this.createEl('div') }
-        getAttribute(key) { return this.attributes[key] }
-        setAttribute(key, value) { this.attributes[key]=value }
-    }
     const api = { Modal: class {}, Notice:class {constructor(message){notices.push(message)}}, Setting:Row,
         withFastScanReadLock: async (_plugin,task) => task()}
     const { 'bidirectional-field-settings': ui, 'bidirectional-preview-preference': preference } = await load(
@@ -186,9 +205,9 @@ test('two-way settings place the mode first inside the collapsed group in both l
             : /full vault sync.*about 10 times as long as a one-way export/u)
         const sync = mode.controls.find(control => control.text === (lang === 'ru' ? 'Синхронизировать' : 'Sync now'))
         const modeToggle = mode.controls.find(control => control.change)
-        const previewButton = options.rows.flatMap(row => row.controls).find(control => control.text === (lang === 'ru' ? 'Открыть предпросмотр' : 'Preview now'))
+        const previewButton = options.rows.flatMap(row => row.controls ?? []).find(control => control.text === (lang === 'ru' ? 'Открыть предпросмотр' : 'Preview now'))
         assert.equal(sync.buttonEl.disabled, true)
-        assert.equal(previewButton.buttonEl.disabled, true)
+        assert.equal(previewButton, undefined)
         assert.equal(modeToggle.value, false)
         const policyName = lang === 'ru' ? 'Применять более позднюю правку' : 'Apply the newer edit'
         const policy = options.rows.find(row => row.name === policyName).controls[0]
@@ -204,7 +223,6 @@ test('two-way settings place the mode first inside the collapsed group in both l
         await modeToggle.change(true)
         assert.equal(scans, 0)
         assert.equal(sync.buttonEl.disabled, false)
-        assert.equal(previewButton.buttonEl.disabled, false)
         await sync.run()
         assert.equal(scans, 1)
         const toggle=options.rows.find(row=>row.name===preview).controls[0]
@@ -234,19 +252,126 @@ test('two-way settings place the mode first inside the collapsed group in both l
     assert.equal(notices.length,6)
 })
 
-test('direction picker includes named blocks and pages with localized main fields, excluding primary and service fields', async () => {
+test('opening sync settings during a scan cannot schedule a save or a busy notice', async () => {
     const { load } = await import('./benchmark/migration-modules.cjs').then(module => module.default)
-    const modules = await load(['bidirectional-field-settings', 'bidirectional-blocks', 'page-card', 'card-format-presets'], { Modal: class {} })
-    const select = modules['bidirectional-field-settings'].selectableDirectionFields
-    const models = {
-        Page: ['Вопрос', 'Ответ', 'Импортированный', 'Ссылка', 'Место', 'FrontLang'],
-        Block: ['Prompt', 'Reply', 'Extra'],
-        Bridge: ['CardKey', 'Question', 'Answer', 'Notes'],
-        'ob-deck-basic': ['ob-deck-id', 'ob-deck-front', 'ob-deck-back', 'ob-deck-tags', 'Notes'],
-        Cloze: ['Text', 'Back Extra', 'Other'],
+    const notices = []
+    let lockAttempts = 0
+    const { 'bidirectional-field-settings': { installBidirectionalSettings } } =
+        await load(['bidirectional-field-settings', 'interface-language', 'sync-outcome'], {
+            Setting: Row, Notice: class { constructor(message) { notices.push(message) } },
+            createSettingsGroup: parent => parent, addPreviewPreference() {},
+            withFastScanReadLock() { lockAttempts++; throw Error('A sync is running') },
+        })
+    const plugin = { settings: { SKIP_SYNC_ERRORS: true }, saveAllData() { assert.fail('unexpected save') } }
+    const group = new Group()
+    installBidirectionalSettings(group, plugin)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(lockAttempts, 0)
+    assert.deepEqual(notices, [])
+    const master = group.rows.find(row => row.name === 'Skip all sync errors').controls[0]
+    await master.change(false)
+    assert.equal(lockAttempts, 1)
+    assert.equal(notices.length, 1)
+    assert.equal(master.value, true)
+    assert.equal(plugin.settings.SKIP_SYNC_ERRORS, true)
+})
+
+test('native master switch and per-type toggles reflect persisted selections and roll back together in both languages', async () => {
+    const { load } = await import('./benchmark/migration-modules.cjs').then(module => module.default)
+    const notices = []
+    const { 'bidirectional-field-settings': { installBidirectionalSettings }, 'sync-outcome': { issueKinds, skipsIssue } } =
+        await load(['bidirectional-field-settings', 'interface-language', 'sync-outcome'], {
+            Setting: Row, Notice: class { constructor(message) { notices.push(message) } },
+            createSettingsGroup: parent => parent, addPreviewPreference() {},
+            withFastScanReadLock: (_plugin, task) => task(),
+        })
+    const kinds = Object.keys(issueKinds)
+    for (const language of ['en', 'ru']) {
+        const settings = { INTERFACE_LANGUAGE: language, SKIP_SYNC_ERRORS: false, SKIP_SYNC_ISSUES: { format: true } }
+        let snapshot = structuredClone(settings), saves = 0, reject = false
+        const mount = data => {
+            const parent = new Group()
+            const plugin = { settings: data, async saveAllData() {
+                if (reject) throw Error('Could not save / Ошибка сохранения')
+                snapshot = structuredClone(data); saves++
+            } }
+            installBidirectionalSettings(parent, plugin)
+            const label = language === 'ru' ? 'Пропускать все ошибки синхронизации' : 'Skip all sync errors'
+            const row = parent.rows.find(item => item.name === label)
+            const [master] = row.controls
+            assert.equal(master.toggleEl.getAttribute('aria-label'), label)
+            const details = parent.rows[parent.rows.indexOf(row) + 1]
+            assert.equal(details.tag, 'details')
+            const [summary, ...children] = details.rows
+            assert.equal(summary.text, language === 'ru' ? 'Выбрать типы ошибок' : 'Choose error types')
+            assert.deepEqual(children.map(item => item.name), kinds.map(kind => issueKinds[kind][language === 'ru' ? 1 : 0]))
+            return { row, master, children: children.map(child => child.controls[0]) }
+        }
+        const { row, master, children } = mount(settings)
+        const bulk = async () => {
+            const saving = master.change(!master.value)
+            assert.equal(master.disabled, true)
+            assert.ok(children.every(child => child.disabled))
+            await saving
+            assert.equal(master.disabled, false)
+            assert.ok(children.every(child => !child.disabled))
+        }
+        const expected = kinds.map(kind => skipsIssue(settings, kind))
+        const enabled = expected.filter(Boolean).length
+        assert.deepEqual(children.map(child => child.value), expected)
+        assert.equal(master.toggleEl.getAttribute('aria-checked'), 'mixed')
+        assert.equal(row.hint, language === 'ru' ? `Выбрано типов: ${enabled} из ${kinds.length}` : `Selected types: ${enabled} of ${kinds.length}`)
+        assert.equal(saves, 0)
+        await bulk()
+        assert.equal(saves, 1)
+        assert.equal(master.toggleEl.getAttribute('aria-checked'), 'true')
+        assert.ok(children.every(child => child.value))
+        const duplicate = kinds.indexOf('duplicate')
+        await children[duplicate].change(false)
+        assert.equal(master.toggleEl.getAttribute('aria-checked'), 'mixed')
+        assert.equal(skipsIssue(settings, 'duplicate'), false)
+        const restored = mount(structuredClone(snapshot))
+        assert.equal(restored.master.toggleEl.getAttribute('aria-checked'), 'mixed')
+        assert.equal(restored.children[duplicate].value, false)
+        const previous = structuredClone(settings), before = notices.length
+        reject = true
+        await bulk()
+        assert.deepEqual(structuredClone(settings), previous)
+        assert.equal(master.toggleEl.getAttribute('aria-checked'), 'mixed')
+        assert.deepEqual(children.map(child => child.value), kinds.map(kind => kind !== 'duplicate'))
+        assert.equal(notices.length, before + 1)
+        reject = false
+        await bulk()
+        await bulk()
+        assert.ok(children.every(child => !child.value))
+        assert.equal(master.toggleEl.getAttribute('aria-checked'), 'false')
+        assert.ok(kinds.every(kind => !skipsIssue(snapshot, kind)))
+        await children[duplicate].change(true)
+        assert.equal(master.toggleEl.getAttribute('aria-checked'), 'mixed')
+        assert.deepEqual(mount(structuredClone(snapshot)).children.map(child => child.value), kinds.map(kind => kind === 'duplicate'))
+        for (const [index, child] of children.entries()) if (index !== duplicate) await child.change(true)
+        assert.equal(master.toggleEl.getAttribute('aria-checked'), 'true')
     }
-    const settings = { CUSTOM_REGEXPS: { Page: '@page' }, FILE_LINK_FIELDS: { Page: 'Ссылка' }, CONTEXT_FIELDS: { Page: 'Место' } }
-    assert.deepEqual(JSON.parse(JSON.stringify(Object.fromEntries(select(models, settings)))), {
-        Page: ['Импортированный'], Block: ['Extra'], Bridge: ['Notes'], 'ob-deck-basic': ['Notes'],
+})
+
+test('opening the backup and image sections renders their saved toggles without acquiring the running scan lock', async () => {
+    const { load } = await import('./benchmark/migration-modules.cjs').then(module => module.default)
+    const calls = []
+    const modules = await load(['backup-settings-ui', 'image-optimization-ui', 'image-optimizer', 'interface-language'], {
+        Setting: Row, Modal: class {},
+        readBackupSettings: value => value, readArchiveSettings: value => value,
+        saveArchiveSettings: async () => calls.push('save archive'),
+        withFastScanReadLock() { calls.push('lock'); throw Error('A sync is running') },
     })
+    const plugin = { settings: {
+        Defaults: { Deck: 'EnDic26' },
+        VAULT_BACKUP: { enabled: true, includeAnki: true, includeDeck: true, intervalDays: 2, directory: '' },
+        ARCHIVE_TRANSFER: { useForBackups: true, includeFolders: [], excludeFolders: [], includeAttachments: true },
+        IMAGE_OPTIMIZATION: { enabled: true, saveCopy: true, checkChanges: true },
+    } }
+    const refresh = modules['backup-settings-ui'].installBackupSettings(new Group(), plugin)
+    modules['image-optimization-ui'].installImageOptimizationSettings(new Group(), plugin)
+    refresh()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [])
 })

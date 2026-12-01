@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Готовит оптимизированное изображение по ограничениям размеров и качества. При подборе формата и
+ * размеров сравнивайте результат с исходным изображением.
+ */
 export interface ImageOptimizationSettings {
     enabled: boolean
     maxWidth: number

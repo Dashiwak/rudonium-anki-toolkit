@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Готовит изменения конкретных диапазонов Markdown для полей и тегов. Проверяйте сохранность
+ * соседних карточек, пользовательских пробелов и ссылок при замене одного значения.
+ */
 import { markdownHighlightPattern } from './markdown-pipeline'
 import { hasLinkedAnswerSlot } from './card-format-presets'
 import { parseAnkiIdMarker } from './anki-id-marker'
@@ -75,7 +79,7 @@ function cardMetadata(content: string, card: TagSource) {
     const anchor = card.tagEnd ?? card.end
     const first = tagLine(content, anchor)
     const next = followingLine(content, first?.end ?? anchor)
-    if (card.format === 'page' || next === undefined || !content.startsWith('<!--anki-fields-->', next)) {
+    if (card.format === 'page' || card.format === 'section' || next === undefined || !content.startsWith('<!--anki-fields-->', next)) {
         return { anchor, tag: first, end: first?.end ?? anchor }
     }
     const legacyEnd = legacyFieldSections(content).ends.get(next)
@@ -275,6 +279,12 @@ export function planExplicitBlockPatches(content: string, block: BidirectionalBl
     const patches: MarkdownPatch[] = []
     const additions = Object.create(null) as Record<string, string>
     for (const [field, value] of Object.entries(fields)) {
+        // An Anki answer must not introduce another heading boundary or card ID.
+        // Otherwise the following sync could assign part of this answer to a new card.
+        if (block.format === 'section' && (/(?:^|\n) {0,3}#{1,6}(?:[ \t]|$)|(?:^|\n)[ \t]*(?:<!--[ \t]*)?ID:/u.test(value) ||
+            /(?:^|\n) {0,3}(?:=+|-+)[ \t]*(?:\n|$)/u.test(value) || /(?:^|\s)#anki-section(?:\s|$)/u.test(value))) {
+            throw new MarkdownFieldBoundaryError('A replacement changes the section boundary. / Новое значение меняет границы раздела.')
+        }
         const span = block.explicitFields.get(field)
         const canInsert = !span && (block.format === 'page' ? block.pageOptionalFieldNames?.includes(field) :
             block.namedFieldInsertAt !== undefined && !block.fieldPair?.includes(field) && isWritableBlockExtraName(field))

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Находит фрагменты общих полей прежнего формата. Маскирование этих участков предотвращает
+ * повторное распознавание служебного текста как отдельной карточки.
+ */
 import { activeCardMarkdown } from './archived-card'
 import { visitRootMarkdownLines } from './id-marker-literals'
 import { maskMarkdownSpans } from './markdown-pipeline'

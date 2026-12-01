@@ -10,8 +10,22 @@ const noop = () => {}
 const zero = () => false
 const map = () => new Map()
 
-async function fixture(allowDelete = false, schema = ['Front', 'Back']) {
-    const deleted = [], backups = []
+function noticeFragment() {
+    const node = { children: [], classList: require('./dom-class-list.cjs')(), text: '',
+        createEl(tag, { text = '' } = {}) {
+            const child = Object.assign(noticeFragment(), { tag, text })
+            this.children.push(child)
+            return child
+        },
+        createDiv(options) { return this.createEl('div', options) },
+    }
+    return node
+}
+
+async function fixture(allowDelete = false, schema = ['Front', 'Back'], scoped = false, planningProblem, dom = false) {
+    class TFolder {}
+    const folders = new Map(['Study','Study/Excluded'].map(path => [path, new TFolder()]))
+    const deleted = [], backups = [], fragments = []
     const journal = new Map(), notices = [], reads = [], calls = [], written = [], regular = [], dialogs = []
     const cards = new Map([[701, { note: 7, ord: 2, suspended: false }], [702, { note: 7, ord: 0, suspended: true }],
         [703, { note: 7, ord: 3, suspended: false }], [801, { note: 8, ord: 0, suspended: false }],
@@ -38,13 +52,13 @@ async function fixture(allowDelete = false, schema = ['Front', 'Back']) {
         throw Error('Unexpected Anki call ' + action)
     }
     const file = (path, text) => ({ path, text, stat: { size: text.length, mtime: 1, ctime: 1 }, extension: 'md' })
-    const marked = file('multi.md', '## Cards\n- Q7 :: A\nPause_3\n<!--ID: 7 -->\n- Q8 :: A\nPause\n<!--ID: 8 -->\n')
-    const plain = file('plain.md', '## Cards\n- Q9 :: A\n<!--ID: 9 -->\n')
+    const marked = file(scoped ? 'Study/Nested/multi.md' : 'multi.md', '## Cards\n- Q7 :: A\nPause_3\n<!--ID: 7 -->\n- Q8 :: A\nPause\n<!--ID: 8 -->\n')
+    const plain = file(scoped ? 'Study/Excluded/plain.md' : 'plain.md', '## Cards\n- Q9 :: A\n<!--ID: 9 -->\n')
     const files = [marked, plain], paths = new Set(files.map(f => f.path))
     const app = { workspace: { on: noop, getActiveViewOfType: () => null, onLayoutReady: fn => fn(), getLeavesOfType: () => [] },
         vault: { getName: () => 'Vault', configDir: '.obsidian', getMarkdownFiles: () => files, on: noop,
             read: async file => { reads.push(file.path); return file.text },
-            getAbstractFileByPath: path => files.find(file => file.path === path) ?? null,
+            getAbstractFileByPath: path => files.find(file => file.path === path) ?? folders.get(path) ?? null,
             process: (f, change) => {
                 assert.ok(allowDelete, 'Suspension must preserve Markdown')
                 f.text = change(f.text); f.stat.size = Buffer.byteLength(f.text); f.stat.mtime++
@@ -56,18 +70,29 @@ async function fixture(allowDelete = false, schema = ['Front', 'Back']) {
     let Manager
     const createManager = (app, data, files, file_hashes, media) => Object.assign(new Manager(), { app, data, files, file_hashes,
         added_media_set: new Set(media), getHashes() { return Object.fromEntries(this.sourceHashes) },
-        async prepareExistingUpdates() { regular.push(this.ownFiles.flatMap(f => f.notes_to_edit.map(e => e.identifier))) },
+        async prepareExistingUpdates(...args) {
+            regular.push(this.ownFiles.flatMap(f => f.notes_to_edit.map(e => e.identifier)))
+            if (planningProblem) return Manager.prototype.prepareExistingUpdates.apply(this, args)
+        },
         parseMarkdown(file, text, ids, _audit, _models, bullets) {
             this.parseCount++
             const page = text.includes('#anki-page') && modules['page-card'].readPageCard(text, this.data.custom_regexps || {}, this.diagnosticSyntax)
             const ranges = page ? [{ identifier: page.id, start: page.idLocation === 'yaml' ? 0 : page.start, end: page.end, note: { modelName: page.model, deckName: 'Deck', fields: { Front: page.front, Back: page.back } } }] :
-                bullets.map(b => ({ identifier: b.id, start: b.start, end: b.end, note: { modelName: 'Basic', deckName: 'Deck', fields: {} } }))
+                bullets.map(b => ({ identifier: b.id, start: b.start, end: b.end, note: { modelName: 'Basic', deckName: file === plain && dom ? 'Language::English' : 'Deck', fields: {} } }))
             return { path: file.path, file: text, original_file: text, notes_to_edit: ranges.map(r => ({ identifier: r.identifier, note: r.note })),
                 all_notes_to_add: [], id_indexes: [], inline_id_indexes: [], regex_id_indexes: [], notes_to_delete: [], markdownWarningLines: [], previewCandidates: ranges, global_tags: '', target_deck: 'Deck',
                 formatter: { detectedMedia: new Set() }, removeUnsafeNewCards: noop }
         } })
     const api = { transport: invoke, Md5: { hashStr: hash }, FileManager: function(...args) { return createManager(...args) },
-        uiFor: () => en => en, Notice: class {constructor(s) { notices.push(String(s)) }}, MarkdownView: class {}, TFolder: class {},
+        uiFor: settings => (en, ru) => settings?.INTERFACE_LANGUAGE === 'ru' ? ru : en,
+        Notice: class {
+            constructor(message) {
+                this.message = message
+                if (typeof message !== 'string') fragments.push(message)
+                notices.push(typeof message === 'string' ? message : message.children[0].text)
+            }
+            hide() { this.message.hidden = true }
+        }, MarkdownView: class {}, TFolder,
         DuplicatePreflight: class {}, registerRecordReview: noop, dismissMissingCardReview: noop, requireSettledZipImport: noop,
         createFullMigrationBackup: async () => { backups.push(marked.text); return 'backup.zip' },
         hasActiveLegacyPlugin: zero, hasPendingBidirectionalWrite: zero, readBackupSettings: () => ({ enabled: false }),
@@ -87,7 +112,10 @@ async function fixture(allowDelete = false, schema = ['Front', 'Back']) {
     const names = ['delimited-rule', 'bidirectional-sync', 'bidirectional-state', 'bidirectional-fields', 'anki-study-state', 'suspend-merge', 'deletion-policy', 'export-batch', 'archived-card', 'scan-state', 'fast-scan', 'suspend-anki', 'anki-profile', 'anki-transport', 'anki', 'suspend-marker', 'suspend-label', 'anki-id-marker',
         'id-marker-literals', 'duplicate-markers', 'oneway-suspend', 'export-plan', 'linked-bullets', 'cursor-card', 'image-field-links', 'vault-id-index', 'deletion-source', 'card-export-diagnostics', 'markdown-pipeline', 'bidirectional-blocks',
         'bidirectional-markdown', 'page-card', 'card-format-presets', 'export-recovery']
-    const modules = await load(names, api, { anki: "import { transport } from './mock-transport'; export const invoke = transport" })
+    if (scoped) names.push('sync-profiles')
+    names.push('cache-optimization')
+    const modules = await load(names, api, { anki: "import { transport } from './mock-transport'; export const invoke = transport" },
+        dom ? { document: {}, createFragment: noticeFragment } : {})
     Manager = managerType({ ...api, ...modules['export-batch'], ...modules['suspend-marker'], AnkiConnect: {invoke},
         fastResult: value => value.error === null ? value.result : undefined,
         checkFastResponses: (_requests, response, errors) => errors.push(...response.flatMap(v => v.error ? [v.error] : [])),
@@ -100,14 +128,21 @@ async function fixture(allowDelete = false, schema = ['Front', 'Back']) {
         recoverySlotLines: () => [], readRecoveryMarker: noop, frontmatterTags: () => [], collectNoteIds: t => modules['duplicate-markers'].findIdMarkers(t).map(m => m.id),
         findMarkdownSyntaxSpans: () => ({ code: [], math: [] }), diagnosticPatterns: {},
         frontmatterBounds: modules['markdown-pipeline'].frontmatterBounds, applyAuthoredTags: noop, mediaNames: v => new Set(v), readReviewedNoteSnapshots: async ids => new Map(ids.map(id => [id, flush(id)])),
+        portableDeckRoute: noop, portableCardExportRuleRoute: noop, mergeTags: () => [], authoredFieldNames: () => [],
+        findIdMarkers: modules['duplicate-markers'].findIdMarkers,
+        prepareExistingNoteChanges: async (notes, report) => {
+            if (typeof planningProblem === 'function') planningProblem(notes, report, plain)
+            else report(plain.path, planningProblem)
+            return new Map()
+        },
         readFilteredAnkiDecks: map, plannedMediaAliases: map, planMedia: async () => [], applyMedia: async () => new Set(),
         sendExportBatches: allowDelete ? modules['export-batch'].sendExportBatches : async actions => { assert.equal(actions.length, 0); return { responses: [] } },
         verifyExistingNoteFieldWrites: noop, conflictingDeckDirective: noop, portableFileExportRules: noop,
     })
-    return { register: modules['fast-scan'].registerFastScan, scan: modules['fast-scan'].scanVaultFast, preview: modules['fast-scan'].previewVaultExport,
+    return { maintenance: modules['fast-scan'], register: modules['fast-scan'].registerFastScan, scan: modules['fast-scan'].scanVaultFast, preview: modules['fast-scan'].previewVaultExport,
         idle: modules['fast-scan'].waitForFastScanIdle, configuration: modules['cursor-card'].cursorConfiguration,
         delimitedRule: modules['delimited-rule'].delimitedRule, dialogs, plugin, calls, marked, plain, written, cards, reads, notices, regular,
-        journal, deleted, backups, MarkdownView: api.MarkdownView, State: modules['bidirectional-state'].BidirectionalState, archive: modules['archived-card'] }
+        journal, fragments, deleted, backups, MarkdownView: api.MarkdownView, State: modules['bidirectional-state'].BidirectionalState, archive: modules['archived-card'] }
 }
 
 test('ordinary export forces custom numbered/all markers again after restart, without exporting unchanged siblings or touching unmarked files', async () => {
@@ -138,6 +173,112 @@ test('ordinary export forces custom numbered/all markers again after restart, wi
     assert.equal(await h.scan(restarted), 'completed')
     assert.deepEqual(h.reads, [])
     assert.ok(!h.calls.includes('areSuspended'))
+})
+
+test('ordinary export stops on a disabled planning issue and continues its healthy neighbours when enabled', async () => {
+    for (const [kind, message] of [
+        ['fieldConflict', 'Anki note 9, field “Front” needs review: no confirmed previous value is available. Choose the value in Preview Export.'],
+        ['ankiRead', 'notesInfo did not return field Front of note 9'],
+        ['format', 'note 9 has model Personal, expected Basic'],
+    ]) {
+        for (const skip of [false, true]) {
+            const h = await fixture(false, ['Front', 'Back'], false, message)
+            const plugin = h.plugin()
+            plugin.settings.SKIP_SYNC_ISSUES = { [kind]: skip }
+            const result = await h.scan(plugin)
+            assert.deepEqual(h.written, skip ? [[701, 801]] : [], kind + ': ' + h.notices.join('\n'))
+            assert.equal(result, skip ? 'completed' : 'failed', h.notices.join('\n'))
+            const reportEntry = [...h.journal].find(([path]) => path.endsWith('last-export-report.json'))
+            assert.ok(reportEntry)
+            const report = JSON.parse(reportEntry[1])
+            assert.equal(report.outcome, result)
+            assert.ok(report.files.some(file => file.path === h.plain.path &&
+                file.cardIssues?.some(issue => issue.id === 9 && issue.line === 3)))
+            const notice = h.notices.at(-1)
+            if (skip) {
+                assert.match(notice, /^Synchronization completed\.\nPaused reviews for 2 notes in Anki\./)
+                assert.match(notice, kind === 'fieldConflict' ? /Skipped 1 field/ : /Skipped 1 note/)
+                assert.doesNotMatch(notice, /No changes/)
+            } else assert.doesNotMatch(notice, /Synchronization completed|No changes/)
+        }
+    }
+})
+
+test('completed export explains 37 skipped notes and 13 fields and audits the affected deck without changing either side', async () => {
+    const h = await fixture(false, ['Front', 'Back'], false, (notes, report, plain) => {
+        for (const { id, path } of notes) {
+            if (path !== plain.path) continue
+            const message = id < 47 ? `notesInfo did not return field Back of note ${id}` :
+                `Anki note ${id}, field “Front” needs review: no confirmed previous value is available. Choose the value in Preview Export.`
+            report(path, message)
+        }
+    }, true)
+    const allIds = Array.from({ length: 50 }, (_, i) => 10 + i)
+    h.plain.text = '## Cards\n' + allIds.map(id => `- Question ${id} :: Answer\n<!--ID: ${id} -->\n`).join('')
+    h.plain.stat.size = h.plain.text.length
+    allIds.forEach(id => h.cards.set(1000 + id, { note: id, ord: 0, suspended: false }))
+    h.cards.forEach(card => { card.suspended = true })
+    const plugin = h.plugin(), audits = []
+    plugin.settings.INTERFACE_LANGUAGE = 'ru'
+    plugin.settings.SKIP_SYNC_ERRORS = true
+    plugin.openCompletedSyncAudit = context => audits.push(context)
+    const status = await h.scan(plugin, false, false, undefined, undefined, {})
+    assert.equal(status, 'completed', h.notices.join('\n'))
+    assert.deepEqual(h.written, [])
+    const message = h.notices.at(-1)
+    assert.match(message, /^Синхронизация завершена\.\nИзменений не внесено\./u)
+    assert.match(message, /Пропущено 37 записей\./u)
+    assert.match(message, /Пропущено 13 полей\./u)
+    assert.match(message, /Front/u)
+    assert.match(message, /общ|свер|подтвержд/u)
+    const fragment = h.fragments.at(-1), [audit] = fragment.children[1].children
+    assert.deepEqual(audits, [])
+    assert.equal(audit.text, 'Провести аудит')
+    audit.onclick({ stopPropagation() {} })
+    assert.equal(fragment.hidden, true)
+    assert.deepEqual(Array.from(audits[0].decks), ['Language::English'])
+    assert.equal(audits[0].profile, 'Demo')
+    assert.equal(audits[0].scopeSignature, 'same')
+})
+
+test('a concurrent export error stays visible alongside permitted skips and the audit action', async () => {
+    const h = await fixture(false, ['Front', 'Back'], false, (_notes, report, plain) => {
+        report(plain.path, 'notesInfo did not return field Back of note 9')
+        report(plain.path, 'AnkiConnect timed out while reading other notes.')
+    }, true)
+    const plugin = h.plugin(), audits = []
+    plugin.settings.SKIP_SYNC_ERRORS = true
+    plugin.openCompletedSyncAudit = context => audits.push(context)
+    const result = await h.scan(plugin, false, false, undefined, undefined, {})
+    assert.equal(result, 'failed')
+    const message = h.notices.at(-1)
+    assert.match(message, /AnkiConnect timed out/u)
+    assert.match(message, /Skipped 1 note/u)
+    assert.doesNotMatch(message, /Synchronization completed|No changes/u)
+    const button = h.fragments.at(-1).children[1].children.find(control => control.text === 'Run Audit')
+    assert.ok(button)
+    button.onclick({ stopPropagation() {} })
+    assert.deepEqual(Array.from(audits[0].decks), ['Language::English'])
+})
+
+test('ordinary export after updating the parser rechecks files from the v13 index exactly once', async () => {
+    const h = await fixture(), first = h.plugin()
+    assert.equal(await h.scan(first), 'completed')
+    const indexPath = [...h.journal.keys()].find(path => path.endsWith('fast-scan-index.json'))
+    const savedIndex = JSON.parse(h.journal.get(indexPath))
+    savedIndex.version = 13
+    h.journal.set(indexPath, JSON.stringify(savedIndex))
+
+    const restarted = h.plugin()
+    restarted.file_hashes = { ...first.file_hashes }
+    h.reads.length = 0
+    assert.equal(await h.scan(restarted), 'completed')
+    assert.ok(h.reads.includes(h.plain.path), 'the old parser cached this file as unchanged')
+    assert.ok(JSON.parse(h.journal.get(indexPath)).version > 13)
+
+    h.reads.length = 0
+    assert.equal(await h.scan(restarted), 'completed')
+    assert.ok(!h.reads.includes(h.plain.path), 'the rechecked file is eligible for the fast path again')
 })
 
 test('export preview includes independent suspension checkboxes and an empty selection has no side effects', async () => {
@@ -482,4 +623,148 @@ test('current-file and vault exports share optional history and add no Anki call
             assert.deepEqual(newest.rows.map(row => row.fields[0].after), ['701','801'])
         }
     }
+})
+
+test('one-way export, full scan and current-file command all honor included folders and nested exclusions', async () => {
+    const h = await fixture(false, ['Front','Back'], true), plugin = h.plugin()
+    plugin.settings.ACTIVE_SYNC_FOLDER_PROFILE = 'courses'
+    plugin.settings.SYNC_FOLDER_PROFILES = [{id:'courses',name:'Courses',folders:['Study'],excludedFolders:['Study/Excluded']}]
+    h.plain.text = h.plain.text.replace('<!--ID:', 'Pause\n<!--ID:')
+    h.plain.stat.size = h.plain.text.length
+    plugin.app.workspace.getActiveFile = () => h.plain
+    for (const full of [false, true]) {
+        h.reads.length = 0
+        assert.equal(await h.scan(plugin, full), 'completed', h.notices.join('\n'))
+        assert.ok(h.reads.includes(h.marked.path))
+        // The global ID index may read excluded notes to detect duplicates.
+        assert.equal(h.cards.get(901).suspended, false)
+        assert.ok(!h.regular.flat(2).includes(9))
+    }
+    h.reads.length = 0
+    assert.equal(await h.scan(plugin, false, true), 'failed')
+    assert.deepEqual(h.reads, [])
+})
+
+test('an empty manual vault check logs the translated scope while a named folder profile retains its name', async () => {
+    const h = await fixture(false, ['Front','Back'], true), plugin = h.plugin()
+    plugin.settings.SYNC_CHANGE_HISTORY = true
+    plugin.settings.INTERFACE_LANGUAGE = 'ru'
+    plugin.app.vault.getMarkdownFiles = () => []
+    for (const scope of ['Всё хранилище', 'Entire vault']) {
+        if (scope === 'Entire vault') {
+            plugin.settings.ACTIVE_SYNC_FOLDER_PROFILE = 'named'
+            plugin.settings.SYNC_FOLDER_PROFILES = [{ id: 'named', name: scope, folders: ['Study'], excludedFolders: [] }]
+        }
+        assert.equal(await h.scan(plugin), 'completed')
+        const latest = [...h.journal].filter(([name]) => name.includes('sync-change-history'))
+            .map(([, raw]) => JSON.parse(raw)).sort((a, b) => b.revision - a.revision)[0]
+        assert.equal(latest.rows.at(-1).action, 'check')
+        assert.equal(latest.rows.at(-1).path, scope)
+    }
+})
+
+test('maintenance cleans confirmed obsolete paths, then resets each cache independently', async () => {
+    const h = await fixture(), plugin = h.plugin()
+    await h.scan(plugin)
+    plugin.file_hashes['missing.md'] = 'oldhash'
+    plugin.added_media = ['sound.mp3']
+    const vault = plugin.app.vault
+    vault.adapter.list = async () => ({files: vault.getMarkdownFiles().map(f => f.path), folders: []})
+    const plan = await h.maintenance.previewCacheOptimization(plugin)
+    assert.deepEqual([...plan.paths], ['missing.md'])
+    assert.equal(plan.summary.hashes, 1)
+    await h.maintenance.applyCacheOptimization(plugin, plan)
+    assert.deepEqual(Object.keys(plugin.file_hashes).sort(), [h.marked.path,h.plain.path].sort())
+    await h.maintenance.clearFastScanCache(plugin,'media')
+    assert.deepEqual([...plugin.added_media], [])
+    assert.equal(Object.keys(plugin.file_hashes).length, 2)
+    plugin.added_media = ['keep.mp3']
+    await h.maintenance.clearFastScanCache(plugin,'files')
+    assert.deepEqual(Object.keys(plugin.file_hashes), [])
+    assert.deepEqual(plugin.added_media, ['keep.mp3'])
+    assert.match(h.notices.at(-1), /File Hash Cache cleared successfully/)
+})
+
+test('manual cache reset reports a failed save, preserves both caches, and accepts a retry', async () => {
+    const h = await fixture(), plugin = h.plugin()
+    await h.scan(plugin)
+    const index = [...h.journal.keys()].find(key => key.endsWith('fast-scan-index.json'))
+    const originalIndex = h.journal.get(index), hashes = { ...plugin.file_hashes }
+    plugin.added_media = ['keep.mp3']
+    const save = plugin.saveAllData
+    let denied = true
+    plugin.saveAllData = async () => { if (denied) { denied = false; throw Error('write denied') } }
+    await assert.rejects(h.maintenance.clearFastScanCache(plugin, 'media'))
+    assert.deepEqual(plugin.added_media, ['keep.mp3'])
+    assert.equal(h.journal.get(index), originalIndex)
+    plugin.saveAllData = save
+    const write = plugin.app.vault.adapter.write
+    let interrupt = true
+    plugin.app.vault.adapter.write = async (path, value) => {
+        if (path === index && interrupt) { interrupt = false; await write(path, '{'); throw Error('write denied') }
+        await write(path, value)
+    }
+    await assert.rejects(h.maintenance.clearFastScanCache(plugin, 'files'))
+    assert.deepEqual({...plugin.file_hashes}, hashes)
+    assert.equal(h.journal.get(index), originalIndex)
+    let persistedHashes
+    denied = true
+    plugin.saveAllData = async () => {
+        persistedHashes = { ...plugin.file_hashes }
+        if (denied) { denied = false; throw Error('response lost after writing data') }
+    }
+    await assert.rejects(h.maintenance.clearFastScanCache(plugin, 'files'))
+    assert.deepEqual(persistedHashes, hashes)
+    assert.equal(h.journal.get(index), originalIndex)
+    await h.maintenance.clearFastScanCache(plugin, 'files')
+    assert.deepEqual(Object.keys(plugin.file_hashes), [])
+    assert.deepEqual(plugin.added_media, ['keep.mp3'])
+    assert.equal(h.notices.filter(message => message.includes('cleared successfully')).length, 1)
+})
+
+test('a queued cache reset and a reviewed optimization cannot clear the newly selected setup profile', async () => {
+    const h = await fixture(), plugin = h.plugin()
+    await h.scan(plugin)
+    const vault = plugin.app.vault
+    vault.adapter.list = async () => ({files: vault.getMarkdownFiles().map(f => f.path), folders: []})
+    plugin.settings.ACTIVE_SETUP_PROFILE = 'A'
+    plugin.file_hashes['gone.md'] = 'old'
+    const plan = await h.maintenance.previewCacheOptimization(plugin)
+    let finish
+    const switching = h.maintenance.withFastScanReadLock(plugin, async () => {
+        await new Promise(resolve => { finish = resolve })
+        plugin.settings.ACTIVE_SETUP_PROFILE = 'B'
+        plugin.added_media = ['B.mp3']
+        plugin.file_hashes = { 'gone.md': 'other' }
+    })
+    const clearing = h.maintenance.clearFastScanCache(plugin, 'media')
+    finish()
+    await switching
+    await assert.rejects(clearing)
+    assert.deepEqual(plugin.added_media, ['B.mp3'])
+    await assert.rejects(h.maintenance.applyCacheOptimization(plugin, plan))
+    assert.equal(plugin.file_hashes['gone.md'], 'other')
+    await h.maintenance.clearFastScanCache(plugin, 'media')
+    assert.deepEqual([...plugin.added_media], [])
+})
+
+test('cache optimization rejects a profile switch during discovery of obsolete paths', async () => {
+    const h = await fixture(), plugin = h.plugin()
+    await h.scan(plugin)
+    plugin.settings.ACTIVE_SETUP_PROFILE = 'A'
+    plugin.file_hashes['missing.md'] = 'A'
+    const vault = plugin.app.vault
+    vault.adapter.list = async () => {
+        plugin.settings.ACTIVE_SETUP_PROFILE = 'B'
+        plugin.file_hashes = { 'missing.md': 'B' }
+        return {files: vault.getMarkdownFiles().map(f => f.path), folders: []}
+    }
+    await assert.rejects(h.maintenance.previewCacheOptimization(plugin), /changed/)
+    assert.deepEqual(plugin.file_hashes, { 'missing.md': 'B' })
+    plugin.file_hashes = {}
+    const empty = await h.maintenance.previewCacheOptimization(plugin)
+    assert.deepEqual([...empty.paths], [])
+    const applying = h.maintenance.applyCacheOptimization(plugin, empty)
+    plugin.settings.ACTIVE_SETUP_PROFILE = 'C'
+    await assert.rejects(applying, /changed/)
 })

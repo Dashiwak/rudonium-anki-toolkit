@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Строит доступное для выбора дерево путей хранилища. Выбор папки передаётся потребителю путём,
+ * даже если другие ветви содержат одноимённые подпапки.
+ */
 import { TFolder } from 'obsidian'
 import type { Vault } from 'obsidian'
 import type { UiText } from './interface-language'

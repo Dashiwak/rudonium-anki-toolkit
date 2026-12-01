@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает учебные карточки, относящиеся к записи из аудита. Ссылка на карточку и ссылка на
+ * исходную запись используют разные идентификаторы Anki.
+ */
 import { MarkdownView, Modal } from 'obsidian'
 import type MyPlugin from '../main'
 import * as AnkiConnect from './anki'

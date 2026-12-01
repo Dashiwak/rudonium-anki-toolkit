@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Находит текстовые блоки и диапазоны их полей. Смещения относятся к исходному тексту файла и
+ * нужны при обратной записи отдельного поля из Anki.
+ */
+import { explicitNoteEndLine } from './card-format-presets'
 import { hasBlockFieldTags, readBlockFieldTags } from './block-field-tags'
 import { activeCardMarkdown } from './archived-card'
 import { explicitFieldLabel as fieldLabel, isBidirectionalFieldName } from './bidirectional-fields'
@@ -62,7 +67,7 @@ export interface BidirectionalBlock {
 const fenceMarker = /^ {0,3}(`{3,}|~{3,})(.*)$/u
 
 export function isExplicitFieldBoundary(line: string, block: Pick<BidirectionalBlock, 'begin' | 'closing' | 'blockSyntax'>): boolean {
-    if (fieldLabel.test(line) || parseAnkiIdMarker(line) || line === block.begin || line === block.closing) return true
+    if (fieldLabel.test(line) || parseAnkiIdMarker(line) || line === block.begin || explicitNoteEndLine(line, block.closing, block.begin)) return true
     if (!block.begin) return false
     const syntax = block.blockSyntax
     if (line === (syntax?.['Delete Note Line'] ?? 'DELETE') || line === (syntax?.['Target Deck Line'] ?? 'TARGET DECK') ||
@@ -145,7 +150,7 @@ export function explicitBlockNamedFields(source: string, model: string, names: r
         end--
         if (readSuspendLine(lines[end].text, syntax)) end--
     }
-    if (end <= 2 || lines[end].text.trim() !== closing) return
+    if (end <= 2 || !explicitNoteEndLine(lines[end].text, closing, begin)) return
     let limit = end
     if (readId(lines[limit - 1].text)) {
         limit--
@@ -153,7 +158,7 @@ export function explicitBlockNamedFields(source: string, model: string, names: r
     }
     if (lines.slice(2, limit).some(row => {
         const trimmed = row.text.trim()
-        return trimmed === begin || trimmed === closing || trimmed === (syntax['Delete Note Line'] ?? 'DELETE') ||
+        return trimmed === begin || explicitNoteEndLine(row.text, closing, begin) || trimmed === (syntax['Delete Note Line'] ?? 'DELETE') ||
             fenceMarker.test(row.text) || trimmed.startsWith('%%') || trimmed.startsWith('<!--') || Boolean(readId(row.text))
     })) return
     const parsed = readFields(text, lines, 2, limit)
@@ -203,13 +208,16 @@ export function findBidirectionalBlocks(content: string, syntax: DuplicateMarker
             continue
         }
         if (math) continue
+        const closesBlock = opening >= 0 && explicitNoteEndLine(text, closing, begin)
         const htmlComment = text.indexOf('<!--')
         const obsidianComment = text.indexOf('%%')
         if (htmlComment !== -1 && !text.includes('-->', htmlComment + 4) ||
             obsidianComment !== -1 && !text.includes('%%', obsidianComment + 2)) {
             comment = htmlComment !== -1 && !text.includes('-->', htmlComment + 4) ? '-->' : '%%'
-            opening = -1
-            continue
+            if (!closesBlock) {
+                opening = -1
+                continue
+            }
         }
         // Keep START/END ownership identical to explicitNotePattern in the export pass.
         const delimiter = text.replace(/^ {0,3}/u, '').replace(/[ \t]+$/u, '')
@@ -217,7 +225,7 @@ export function findBidirectionalBlocks(content: string, syntax: DuplicateMarker
             opening = index
             continue
         }
-        if (opening < 0 || delimiter !== closing) continue
+        if (!closesBlock) continue
         const start = opening
         opening = -1
         if (index - start < 3 || index - start > 200 || lines[index].end - lines[start].start > 65_536) continue

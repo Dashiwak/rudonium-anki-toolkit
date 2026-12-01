@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Применяет выбранные исправления связей с Anki. Повторная проверка плана и сохранённая
+ * незавершённая операция позволяют корректно продолжить после прерывания записи.
+ */
 import { MarkdownView, TFile } from 'obsidian'
 import type MyPlugin from '../main'
 import * as AnkiConnect from './anki'

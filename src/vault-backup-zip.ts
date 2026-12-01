@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Записывает, проверяет и восстанавливает содержимое архивной копии хранилища. Путь назначения и
+ * целостность каждого элемента проверяются до завершения восстановления.
+ */
 import { files as fs, paths as path, bytes as binary } from './desktop-io'
 import type { DesktopPaths, FileStat, FileHandle, Bytes } from './desktop-io'
 import { pipeline } from 'node:stream/promises'

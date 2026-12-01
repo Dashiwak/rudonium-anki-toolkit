@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Готовит замену изображения и сохраняет сведения, по которым можно сверить результат. Проверка
+ * размеров и соответствия исходному файлу выполняется до подтверждения замены.
+ */
 import { files as fs, paths as path, hashes as crypto } from './desktop-io'
 import type { DesktopFiles as FileSystem, DesktopPaths, DesktopHashes } from './desktop-io'
 import type { App, FileSystemAdapter, TFile } from 'obsidian'

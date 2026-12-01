@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Показывает возможные совпадения при утрате ID в Markdown. Отмеченные строки передаются для
+ * повторной проверки перед восстановлением связи.
+ */
 import { Notice } from 'obsidian'
 import type MyPlugin from '../main'
 import { AnkiProfileError, profileProblemText } from './anki-profile'

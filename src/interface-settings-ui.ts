@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Рисует настройки языка, справки и сведений о проекте. Адреса проекта и поддержки берутся из
+ * plugin-identity, где их можно обновить централизованно.
+ */
 import { Notice, Setting, setIcon } from 'obsidian'
 import type MyPlugin from '../main'
 import { interfaceLanguage, uiFor } from './interface-language'

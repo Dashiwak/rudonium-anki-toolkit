@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Строит лицевую и обратную стороны для просмотра карточки по полям и шаблонам Anki. Одна запись
+ * может породить несколько вариантов учебной карточки.
+ */
 import { auditRead } from './sync-audit'
 import { englishUi } from './interface-language'
 import type { UiText } from './interface-language'

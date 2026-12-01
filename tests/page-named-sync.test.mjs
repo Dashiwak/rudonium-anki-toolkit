@@ -48,6 +48,10 @@ function explicitFile() {
                         fields[last] = row.slice(colon + 1).trimStart()
                     } else if (last) fields[last] += '<br>' + row
                 }
+                for (const [name, value] of Object.entries(fields)) {
+                    const wiki = /^\[\[([^\]]+)\]\]$/.exec(value)
+                    if (wiki) fields[name] = '<a href="obsidian://open?vault=Vault&file=' + encodeURIComponent(wiki[1]) + '">' + wiki[1] + '</a>'
+                }
                 const identifier = Number(rawId), note = {modelName, deckName:'Knowledge', tags:[], fields}
                 const start = match.index, end = start + match[0].length
                 this.notes_to_edit.push({identifier, note})
@@ -139,6 +143,26 @@ async function pageHost(t, format = 'page') {
     return { runtime, plugin, host, file, fields, edit, preview, writes, authored, tail, id, data,
         interruptWrite: () => { failLocalWrite = true } }
 }
+
+test('a matching rendered wiki link allows a sibling edit in two-way sync; a changed target still needs attention', async t => {
+    const { preview, fields, file, edit, writes } = await pageHost(t, 'block')
+    fields['Импортированный'].value = ''
+    await (await preview()).apply(new Map())
+    const title = 'bbc2026_03_25+'
+    edit(file.text.replace('Example: Original example', 'Example: [[' + title + ']]')
+        .replace('Detail: First', 'Detail: New'))
+    const savedHtml = '<a href="obsidian://open?vault=Vault&amp;file=bbc2026_03_25%2B">' + title + '</a>'
+    fields.Example.value = savedHtml
+    const dialog = await preview()
+    const issues = dialog.preview.rows.flatMap(row => row.issues ?? [])
+    assert.deepEqual(issues, [])
+    await dialog.apply(new Map())
+    assert.equal(fields.Detail.value, 'New<br>Second')
+    assert.equal(fields.Example.value, savedHtml)
+    assert.ok(writes.every(fields => !Object.hasOwn(fields, 'Example')))
+    fields.Example.value = savedHtml.replace('%2B', '%20')
+    assert.match(JSON.stringify((await preview()).preview.rows), /editable plain text/)
+})
 
 test('two-way page preview and recovery preserve named fields, source metadata and the sole tag', async t => {
     const { preview, fields, file, interruptWrite, edit, writes, authored, tail } = await pageHost(t)

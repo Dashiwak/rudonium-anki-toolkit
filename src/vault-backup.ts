@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Управляет выбором папок, периодичностью и списком резервных копий. Из этого модуля запускается
+ * также полная копия перед переносом данных.
+ */
 import { paths as path, fileOperations as fs, bytes as binary } from './desktop-io'
 import type { DesktopFileOperations, DesktopPaths, DirectoryEntry } from './desktop-io'
 import { Notice } from 'obsidian'

@@ -2,8 +2,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает различия значений одной записи между Obsidian и Anki. Переходы к обеим сторонам
+ * должны использовать ту же запись, что и сравнение.
+ */
 import { Notice } from 'obsidian'
 import type { App } from 'obsidian'
+import type { DuplicateMarkerSyntax } from './duplicate-markers'
+import { findIdMarkers } from './duplicate-markers'
 import { browseAnkiNote } from './anki-browser'
 import { readActiveAnkiProfile } from './anki-profile'
 import { openObsidianFile, ReviewModal } from './obsidian-navigation'
@@ -97,7 +103,8 @@ function location(source: NavigationSource, t: UiText): string {
         : t(`${source.path} · line ${source.line}`, `${source.path} · строка ${source.line}`)
 }
 
-export function openAuditSource(app: App, source: NavigationSource, origin?: NavigationOrigin, t: UiText = englishUi): Promise<void> {
+export function openAuditSource(app: App, source: NavigationSource, origin?: NavigationOrigin, t: UiText = englishUi,
+    syntax?: DuplicateMarkerSyntax): Promise<void> {
     return openObsidianFile(app, source.path, origin, editor => {
         const first = source.line ?? source.markerLine
         if (first === undefined) return
@@ -110,12 +117,9 @@ export function openAuditSource(app: App, source: NavigationSource, origin?: Nav
         if (source.id !== undefined) {
             const markerStart = source.markerLine ?? first
             const markerEnd = source.markerLine ?? last
-            let found = false
-            for (let line = markerStart; line <= markerEnd && inFile(line) && !found; line++) {
-                found = Array.from(editor.getLine(line - 1).matchAll(/\bID:[ \t]*(\d+)(?!\d|[.,]\d|[eE][+-]?\d)/g))
-                    .some(marker => Number(marker[1]) === source.id)
-            }
-            if (!found || markerStart < first || markerEnd > last) {
+            const found = findIdMarkers(editor.getValue(), syntax).some(marker => marker.id === source.id &&
+                marker.line >= markerStart && marker.line <= markerEnd && (marker.line >= first || marker.location === 'yaml'))
+            if (!found) {
                 throw new Error(t(`Anki ID ${source.id} has moved. Recheck for the current source location.`,
                     `ID Anki ${source.id} переместился. Проверьте заметку повторно, чтобы найти его.`))
             }
@@ -218,7 +222,8 @@ class SyncDifferenceModal extends ReviewModal {
     private busy = false
 
     constructor(app: App, differences: readonly SyncAuditDifference[], recheck: () => void, initialId?: number,
-        backToReport?: () => void, auditProfile?: SyncAuditAnkiProfile, private readonly t: UiText = englishUi) {
+        backToReport?: () => void, auditProfile?: SyncAuditAnkiProfile, private readonly t: UiText = englishUi,
+        private readonly syntax?: DuplicateMarkerSyntax) {
         super(app)
         this.differences = differences
         this.recheck = recheck
@@ -300,7 +305,7 @@ class SyncDifferenceModal extends ReviewModal {
                 openSource.disabled = openAnki.disabled = false
             }
         }
-        openSource.onclick = () => run(() => openAuditSource(this.app, note, { modal: this, isClosed: () => this.closed }, t), true)
+        openSource.onclick = () => run(() => openAuditSource(this.app, note, { modal: this, isClosed: () => this.closed }, t, this.syntax), true)
         openAnki.onclick = () => run(() => openAuditAnkiNote(note.id, this.auditProfile, t), false)
 
         if (!note.complete) container.createEl('p', { text: t('Some comparison data is unavailable.', 'Часть данных для сравнения недоступна.') })
@@ -327,9 +332,9 @@ class SyncDifferenceModal extends ReviewModal {
 }
 
 export function openSyncDifferenceReview(app: App, differences: readonly SyncAuditDifference[], recheck: () => void,
-    initialId?: number, backToReport?: () => void, auditProfile?: SyncAuditAnkiProfile, t: UiText = englishUi): void {
+    initialId?: number, backToReport?: () => void, auditProfile?: SyncAuditAnkiProfile, t: UiText = englishUi, syntax?: DuplicateMarkerSyntax): void {
     openReviews.get(app)?.close()
-    const modal = new SyncDifferenceModal(app, differences, recheck, initialId, backToReport, auditProfile, t)
+    const modal = new SyncDifferenceModal(app, differences, recheck, initialId, backToReport, auditProfile, t, syntax)
     openReviews.set(app, modal)
     modal.open()
 }

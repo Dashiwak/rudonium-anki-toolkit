@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Проверяет, завершена ли предыдущая операция импорта ZIP. Вызывайте эту проверку перед
+ * действиями, для которых незавершённая замена файлов сделает результаты недостоверными.
+ */
 import type MyPlugin from '../main'
 import { uiFor } from './interface-language'
 import { rudoniumPluginId } from './plugin-identity'

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Распознаёт уже существующую карточку-страницу и подготавливает восстановленный вариант.
+ * Проверяйте расположение ID и служебных границ старых записей.
+ */
 import { looksLikeAnkiIdMarker, pageFooterId } from './anki-id-marker'
 import { insertPageFooterId, pageBlock, pageHeading, readPageCard } from './page-card'
 import { pageControlStart, insertPageYamlId, pageYamlId, unclaimedPageYamlId } from './page-frontmatter'

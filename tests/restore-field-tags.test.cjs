@@ -118,3 +118,14 @@ test('desktop entity decoding receives only entity tokens and also works inside 
     })
     assert.ok(noDom.markdown.includes('! 🚀'))
 })
+
+test('reviewed expressions preserve email hyphens and neutralize link delimiters in field text', async () => {
+    const { 'anki-field-value': { sameFieldValue }, 'anki-source-restore-format': { formatAnkiSourceRestore } } =
+        await load(['anki-field-value', 'anki-source-restore-format'], { isRecoveryTag: () => false })
+    assert.equal(sameFieldValue('<a href="mailto:a&#45;b@example.test">a&#45;b@example.test</a>',
+        '<a href="mailto:a-b@example.test">a-b@example.test</a>'), true)
+    const format = text => formatAnkiSourceRestore({ id, modelName, fieldNames: ['Front'], fields: { Front: text }, tags: [], syntax }).markdown
+    assert.ok(format('[literal]').includes('Front: [literal]'))
+    assert.ok(format('[a](b)').includes('&#91;a&#93;(b)'))
+    assert.ok(format('[a][ref]').includes('&#91;a&#93;&#91;ref&#93;'))
+})

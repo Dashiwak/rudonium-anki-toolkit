@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Проводит пользователя через выбор формата, просмотр и применение переноса. Исполнитель получает
+ * только выбранные элементы из фактического предпросмотра.
+ */
 import { checkedCount } from './sync-outcome'
 import { Modal, Setting } from 'obsidian'
 import type MyPlugin from '../main'
@@ -10,14 +14,13 @@ import { applyPageMigration, migrationBackupDirectory, previewPageMigration } fr
 import type { PageMigrationPlan, PageMigrationResult, PageMigrationRow } from './page-migration'
 import { detectMigrationFolders } from './page-migration-context'
 import type { MigrationSource } from './page-migration-context'
-import { pageIdLocation } from './page-id-location'
 import { pageCardExpression } from './card-format-presets'
 import { previewFieldText } from './card-preview-ui'
 
 const active = new WeakMap<MyPlugin, PageMigrationWizard>()
 const registered = new WeakSet<MyPlugin>()
-const sources: Record<Exclude<MigrationSource, 'obsidian-to-anki' | 'rudonium' | 'spaced-repetition'>, string> = {
-    yanki: 'Yanki', flashcards: 'Flashcards', 'deck-to-anki': 'Deck To Anki',
+const sources: Record<Exclude<MigrationSource, 'obsidian-to-anki' | 'rudonium'>, string> = {
+    'spaced-repetition': 'Spaced Repetition', yanki: 'Yanki', flashcards: 'Flashcards', 'deck-to-anki': 'Deck To Anki',
     'anki-forge': 'Anki Forge', 'anki-bridge': 'Anki Bridge', 'anki-ast-sync': 'Anki AST Sync', 'anki-exporter': 'Anki Exporter',
 }
 type Filter = 'all' | PageMigrationRow['status']
@@ -124,15 +127,8 @@ class PageMigrationWizard extends Modal {
 
     private renderScope(body: HTMLElement): void {
         const t = this.t
-        body.createEl('p', { text: t('Convert one-card files from another plugin. Rudonium pages and Obsidian To Anki cards already work with regular export; keep your original format settings.',
-            'Преобразуйте файлы другого плагина, в каждом из которых одна карточка. Страницы Rudonium и карточки Obsidian To Anki уже поддерживаются обычным экспортом. Сохраните исходные настройки формата.') })
-        const placement = pageIdLocation(this.plugin.settings.PAGE_ID_LOCATION)
-        if (placement === 'yaml') body.createEl('p', { text: t(
-            'Verified IDs go in the anki-page-ID property.',
-            'Подтверждённый ID записывается в свойство anki-page-ID.') })
-        if (placement === 'after-answer') body.createEl('p', { text: t(
-            'Verified IDs go after the answer.',
-            'Подтверждённый ID записывается после ответа.') })
+        body.createEl('p', { text: t('Choose a source and preview the cards before converting them.',
+            'Выберите источник и проверьте карточки перед переносом.') })
         const source = field(body, t('Source plugin', 'Исходный плагин')).createEl('select')
         source.createEl('option', { text: t('Detect automatically', 'Определить автоматически'), value: 'auto' })
         for (const [id, name] of Object.entries(sources)) source.createEl('option', { value: id, text: name })
@@ -140,10 +136,10 @@ class PageMigrationWizard extends Modal {
         const hint = body.createEl('small')
         const showSourceHint = () => {
             const hints: Partial<Record<MigrationSource | 'auto', string>> = {
-                yanki: t('To include unmarked Yanki files, choose their original folder. If it was the vault root, choose “Entire vault including unmarked Yanki files”.',
-                    'Чтобы включить заметки Yanki без меток, выберите прежнюю папку карточек. Если ей было всё хранилище, выберите «Всё хранилище, включая файлы Yanki без меток».'),
-                'anki-exporter': t('Select Anki Exporter explicitly to check a single Question :: Answer line without its Anki ID marker.',
-                    'Выберите Anki Exporter, чтобы проверить одиночную строку «Вопрос :: Ответ» без метки ID Anki.'),
+                yanki: t('For unmarked Yanki cards, choose their original folder.',
+                    'Для карточек Yanki без меток выберите их исходную папку.'),
+                'anki-exporter': t('Select Anki Exporter explicitly to check Question :: Answer lines without its Anki ID marker.',
+                    'Выберите Anki Exporter, чтобы проверить строки «Вопрос :: Ответ» без метки ID Anki.'),
                 'anki-forge': t('Anki Forge block anchors identify Obsidian blocks. The wizard verifies the corresponding Anki note separately.',
                     'Якорь Anki Forge указывает на блок Obsidian. Мастер отдельно проверяет связь с записью Anki.'),
                 'anki-bridge': t('Choose this source for Anki Bridge by Aaron Ade (%%oab:…:v1%% markers).',
@@ -219,7 +215,7 @@ class PageMigrationWizard extends Modal {
         }
         if (this.watched.length) showFolders(this.watched)
         else void detectMigrationFolders(this.plugin).then(folders => { this.watched = folders; showFolders(folders) }, () => {})
-        const model = field(body, t('Default Anki note type for unlinked pages', 'Тип записи Anki для страниц без связи')).createEl('select')
+        const model = field(body, t('Default Anki note type for new cards', 'Тип записи Anki для новых карточек')).createEl('select')
         for (const name of this.models) {
             const serviceFirst = this.plugin.fields_dict[name][0] === 'ob-deck-id'
             model.createEl('option', { value: name, text: serviceFirst
@@ -228,11 +224,8 @@ class PageMigrationWizard extends Modal {
         model.value = this.model
         if (this.models.length < 2) model.disabled = true
         model.onchange = () => { this.model = model.value }
-        body.createEl('small', { text: this.models.length
-            ? t('Verified linked cards keep their original Anki note type and deck. Migration writes to Obsidian only.',
-                'У проверенных связанных карточек сохраняются исходные тип записи и колода Anki. Перенос изменяет только данные в Obsidian.')
-            : t('Refresh the Anki note types in settings and check the configured page model. Page cards need at least two fields.',
-                'Обновите типы записей Anki в настройках и проверьте тип, назначенный формату страницы. Нужны как минимум два поля.') })
+        if (!this.models.length) body.createEl('p', { text: t('Refresh the Anki note types in settings.',
+            'Обновите типы записей Anki в настройках.') })
         const actions = body.createDiv({ cls: 'modal-button-container' })
         previewButton = button(actions, t('Preview files', 'Проверить файлы'), () => void this.preview(), true)
         previewButton.disabled = !this.model
@@ -258,7 +251,7 @@ class PageMigrationWizard extends Modal {
 
     private async preview(checkMissingIds = false): Promise<void> {
         if (this.phase) return
-        const previouslyReady = new Set(this.plan?.rows.filter(row => row.status === 'ready').map(row => row.path))
+        const previouslyReady = new Set(this.plan?.rows.filter(row => row.status === 'ready').map(row => (row.key ?? row.path)))
         this.plan = undefined
         this.confirmedLinks.clear()
         this.allowUnlinked = false
@@ -275,7 +268,7 @@ class PageMigrationWizard extends Modal {
             if (signal.aborted || this.closed) return
             this.plan = plan
             this.selected = new Set(plan.rows.filter(row => row.status === 'ready' &&
-                (!checkMissingIds || !previouslyReady.has(row.path) || this.selected.has(row.path))).map(row => row.path))
+                (!checkMissingIds || !previouslyReady.has((row.key ?? row.path)) || this.selected.has((row.key ?? row.path)))).map(row => (row.key ?? row.path)))
             this.page = 0
             this.filter = 'all'
             this.message = ''
@@ -301,8 +294,8 @@ class PageMigrationWizard extends Modal {
             (plan.profile ? ' · ' + plan.profile : '') })
         for (const warning of plan.warnings) body.createEl('p', { text: warning })
         if (unchecked) {
-            body.createEl('p', { text: t(`Card files without an ID: ${unchecked}. You can search Anki once to find existing notes.`,
-                `Файлов с карточкой без ID: ${unchecked}. Можно один раз проверить, есть ли для них записи в Anki.`) })
+            body.createEl('p', { text: t(`Cards without an ID: ${unchecked}. You can search Anki once to find existing notes.`,
+                `Карточек без ID: ${unchecked}. Можно один раз проверить, есть ли для них записи в Anki.`) })
             button(body, t('Check cards without an ID', 'Проверить карточки без ID'), () => void this.preview(true), !hasChanges)
         }
         if (!plan.rows.length) body.createEl('p', { text: t('No matching card files. Check the folder or choose the source plugin explicitly.',
@@ -320,12 +313,12 @@ class PageMigrationWizard extends Modal {
         const group = body.createDiv()
         const selection = group.createEl('label')
         const all = selection.createEl('input', { attr: { type: 'checkbox' } })
-        selection.createSpan({ text: ' ' + t('Select all ready files', 'Выбрать все готовые файлы') })
+        selection.createSpan({ text: ' ' + t('Select all ready cards', 'Выбрать все готовые карточки') })
         selection.hidden = !ready.length
         let update = () => {}
         const boxes: Array<[string, HTMLInputElement]> = []
-        let unknown = ready.reduce((n, row) => n + Number(row.id === undefined && this.selected.has(row.path)), 0)
-        const linked = ready.filter(row => row.id !== undefined).map(row => row.path)
+        let unknown = ready.reduce((n, row) => n + Number(row.id === undefined && this.selected.has((row.key ?? row.path))), 0)
+        const linked = ready.filter(row => row.id !== undefined).map(row => (row.key ?? row.path))
         const selectPaths = (paths: string[], unknownCount: number) => {
             this.allowUnlinked = false
             this.selected = new Set(paths)
@@ -333,9 +326,9 @@ class PageMigrationWizard extends Modal {
             for (const [path, box] of boxes) box.checked = this.selected.has(path)
             update()
         }
-        all.onchange = () => selectPaths(all.checked ? ready.map(row => row.path) : [], all.checked ? ready.length - linked.length : 0)
+        all.onchange = () => selectPaths(all.checked ? ready.map(row => (row.key ?? row.path)) : [], all.checked ? ready.length - linked.length : 0)
         if (linked.length && linked.length < ready.length) {
-            button(group, t('Select only files with verified IDs', 'Выбрать только файлы с подтверждёнными ID'), () => selectPaths(linked, 0))
+            button(group, t('Select only cards with verified IDs', 'Выбрать только карточки с подтверждёнными ID'), () => selectPaths(linked, 0))
         }
         const from = this.page * pageSize
         for (const row of rows.slice(from, from + pageSize)) {
@@ -344,19 +337,19 @@ class PageMigrationWizard extends Modal {
             const label = line.createEl('label')
             if (row.status === 'ready') {
                 const check = label.createEl('input', { attr: { type: 'checkbox' } })
-                check.checked = this.selected.has(row.path)
+                check.checked = this.selected.has((row.key ?? row.path))
                 check.onchange = () => {
-                    if (check.checked === this.selected.has(row.path)) return
-                    if (check.checked) this.selected.add(row.path)
-                    else this.selected.delete(row.path)
+                    if (check.checked === this.selected.has((row.key ?? row.path))) return
+                    if (check.checked) this.selected.add((row.key ?? row.path))
+                    else this.selected.delete((row.key ?? row.path))
                     if (row.id === undefined) { unknown += check.checked ? 1 : -1; this.allowUnlinked = false }
                     update()
                 }
-                boxes.push([row.path, check])
+                boxes.push([(row.key ?? row.path), check])
             }
-            label.createSpan({ text: ' ' + row.path }).classList.add('rudonium-wrap-anywhere')
+            label.createSpan({ text: ' ' + row.path + (row.range ? ' · ' + t('line ', 'строка ') + row.range.line : '') }).classList.add('rudonium-wrap-anywhere')
             line.createDiv({ text: [labels[row.status], sourceLabel(row.source), row.id ? 'ID ' + row.id : '', row.reason].filter(Boolean).join(' · ') })
-            if (row.status === 'link' && row.link) this.showLink(line, row.path, row.link, () => update())
+            if (row.status === 'link' && row.link) this.showLink(line, (row.key ?? row.path), row.link, () => update())
             if (row.before !== undefined && row.after !== undefined && (row.status === 'ready' || row.status === 'link')) {
                 const detail = line.createEl('details')
                 detail.createEl('summary', { text: t('Compare Markdown', 'Сравнить Markdown') })
@@ -407,8 +400,8 @@ class PageMigrationWizard extends Modal {
             unlinked.classList.toggle('rudonium-hidden', !unknown)
             if (!unknown) this.allowUnlinked = false
             ack.checked = this.allowUnlinked
-            ackText.setText(' ' + t(`Include ${unknown} files without a verified Anki ID. A later export can create new notes in Anki.`,
-                `Включить файлы без подтверждённого ID Anki (${unknown}). При следующем экспорте в Anki могут появиться новые записи.`))
+            ackText.setText(' ' + t(`Include ${unknown} cards without a verified Anki ID. A later export can create new notes in Anki.`,
+                `Включить карточки без подтверждённого ID Anki (${unknown}). При следующем экспорте в Anki могут появиться новые записи.`))
             count.setText(hasChanges ? t(`Selected: ${n}. The ZIP contains the entire Obsidian vault. The Anki collection stays in Anki.`,
                 `Выбрано: ${n}. Мастер сохранит и проверит ZIP всего хранилища Obsidian. Коллекция Anki хранится отдельно.`) : '')
             commit.disabled = !n || !!unknown && !this.allowUnlinked
@@ -453,7 +446,7 @@ class PageMigrationWizard extends Modal {
         if (this.phase || !plan || !(this.selected.size || this.confirmedLinks.size)) return
         const links = new Map(this.confirmedLinks)
         const selected = new Set([...this.selected, ...links.keys()])
-        if (!this.allowUnlinked && plan.rows.some(row => row.status === 'ready' && row.id === undefined && selected.has(row.path))) return
+        if (!this.allowUnlinked && plan.rows.some(row => row.status === 'ready' && row.id === undefined && selected.has((row.key ?? row.path)))) return
         const label = this.t('Saving the full ZIP and converting files…', 'Сохраняю ZIP всего хранилища и преобразую файлы…')
         const signal = this.start('apply', label)
         try {
@@ -508,8 +501,8 @@ export function openPageMigration(plugin: MyPlugin, preferredModel?: string): vo
 export function installPageMigrationSetting(container: HTMLElement, plugin: MyPlugin): void {
     const t = uiFor(plugin.settings)
     new Setting(container).setName(t('Card file migration', 'Перенос карточек из файлов'))
-        .setDesc(t('Convert files from another flashcard plugin to page cards and keep a ZIP of the original vault.',
-            'Преобразуйте файлы другого плагина в карточки-страницы и сохраните исходное хранилище в ZIP.'))
+        .setDesc(t('Preview cards from another plugin and convert selected records after a backup.',
+            'Проверьте карточки другого плагина и перенесите выбранные записи после создания копии.'))
         .addButton(control => control.setButtonText(t('Set up migration', 'Настроить перенос')).onClick(() => openPageMigration(plugin)))
 }
 

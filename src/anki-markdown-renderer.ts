@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Готовит HTML поля Anki из Markdown. При изменении разметки проверяйте вложенные списки, код и
+ * переносы внутри одного поля.
+ */
 import { Marked, Renderer } from 'marked'
 import type { TokenizerObject, Tokens } from 'marked'
 import hljs from 'highlight.js'

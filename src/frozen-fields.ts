@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Готовит текст общих полей и сверяет, как его прочитает настроенный экспортёр. Проверка
+ * предотвращает появление лишней карточки из служебного блока.
+ */
 import { splitMigrationMarkdown } from './migration-markdown'
 import { pageHeading, readPageCard } from './page-card'
 import { activeCardMarkdown, archivedCardRanges, archivedCardSource } from './archived-card'

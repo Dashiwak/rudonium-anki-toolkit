@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Редактор общих полей, используемых несколькими карточками. Подготовка и проверка текста перед
+ * записью находятся в frozen-fields.
+ */
 import { MarkdownView, Modal, Notice } from 'obsidian'
 import type MyPlugin from '../main'
 import { uiFor } from './interface-language'

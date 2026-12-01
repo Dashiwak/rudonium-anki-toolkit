@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Ищет существующие записи Anki, соответствующие карточкам без ID. Совпадение содержания требуется
+ * проверять вместе с моделью, колодой и наличием другого владельца ID.
+ */
 import { mayHavePageTag, pageControlStart } from './page-frontmatter'
 import { activeCardMarkdown, archivedCardRanges } from './archived-card'
 import type { TFile } from 'obsidian'

@@ -50,6 +50,21 @@ test('one-way: custom captures still export generated file, context and shared v
     }
 })
 
+test('one-way: legacy and current Obsidian hrefs share a baseline and a later link edit updates only that field', async () => {
+    const api = await all
+    const history = await api['oneway-history'].OneWayHistory.open(storage(), 'fields', 'Profile')
+    const link = '<a href="obsidian://open?vault=EnDic26&file=bbc2026_03_25%2B">bbc2026_03_25+</a>'
+    const escaped = link.replace('&file=', '&amp;file=')
+    const capture = receipt => history.apply([receipt])
+    const baseline = await plan(api, history, source({'-L':link}), {'-L':escaped}, [], capture)
+    assert.equal(baseline.size, 0)
+    const changed = link.replace('%2B', '%20')
+    const changes = await plan(api, history, source({'-L':changed}), {'-L':escaped}, [], capture)
+    assert.deepEqual(plain(changes.get('New.md')), [request('updateNoteFields', {note:{id:1001, fields:{'-L':changed}}})])
+    const oldDigest = api['oneway-history'].oneWayFieldDigest(escaped)
+    assert.ok(api['oneway-history'].matchesConfirmedField(oldDigest, escaped))
+})
+
 test('one-way: drop and re-add an inherited Anki tag, including empty source, remote-only and Anki study tags', async () => {
     const api = await all
     const history = await api['oneway-history'].OneWayHistory.open(storage(),'history','Profile')

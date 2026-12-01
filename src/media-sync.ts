@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Сопоставляет вложения хранилища с медиа Anki и готовит операции передачи. Учитывайте профиль,
+ * старые ссылки и повторное использование одного файла разными карточками.
+ */
 import { TFile, TFolder } from 'obsidian'
 import type { App } from 'obsidian'
 import * as AnkiConnect from './anki'
@@ -14,7 +18,7 @@ import { encodeAnkiMediaFilename } from './image-field-links'
 
 export const optimizedImageFolder = 'Anki Optimized Images'
 const managedImageName = /^anki-opt-[a-f0-9]{64}\.(?:jpg|png)$/i
-const namespacedMediaName = /^rupos-media-[a-f0-9]{64}\.[a-z0-9]{1,12}$/u
+const namespacedMediaName = /^(?:rudonium|rupos)-media-[a-f0-9]{64}\.[a-z0-9]{1,12}$/u
 
 export function isOptimizedImageCopyPath(path: string): boolean {
     return path === optimizedImageFolder ||
@@ -415,7 +419,7 @@ async function needsCopy(app: App, record: MediaRecord, settings?: ImageOptimiza
     return undefined
 }
 
-async function storeImageCopy(app: App, path: string, bytes: ArrayBuffer, expected: string): Promise<void> {
+async function storeImageCopy(app: App, path: string, bytes: ArrayBuffer, expected: string): Promise<boolean> {
     if (await digest(bytes) !== expected) throw new Error('The optimized image bytes changed before saving the Obsidian copy.')
     const vault = app.vault
     const ensure = async () => {
@@ -428,8 +432,12 @@ async function storeImageCopy(app: App, path: string, bytes: ArrayBuffer, expect
     }
     await ensure()
     let file = vault.getAbstractFileByPath(path)
+    let created = false
     if (!file) {
-        try { file = await vault.createBinary(path, bytes) } catch (error) {
+        try {
+            file = await vault.createBinary(path, bytes)
+            created = true
+        } catch (error) {
             file = vault.getAbstractFileByPath(path)
             if (!file) throw error
         }
@@ -437,6 +445,7 @@ async function storeImageCopy(app: App, path: string, bytes: ArrayBuffer, expect
     if (!(file instanceof TFile) || await digest(await vault.readBinary(file)) !== expected) {
         throw new Error(`Could not confirm the Obsidian optimized copy at ${path}.`)
     }
+    return created
 }
 
 interface AttachmentGroup {
@@ -455,7 +464,8 @@ async function planNamespaceAlias(app: App, attachment: TFile, sourceFilename: s
     const local = await digest(bytes)
     const extension = /\.[a-z0-9]{1,12}$/iu.exec(sourceFilename)?.[0].toLowerCase()
     if (!extension) throw new Error('An unambiguous attachment filename could not be prepared.')
-    const filename = `rupos-media-${await digest(new TextEncoder().encode(JSON.stringify([path, local])).buffer)}${extension}`
+    const suffix = `${await digest(new TextEncoder().encode(JSON.stringify([path, local])).buffer)}${extension}`
+    const filename = previous?.filename === `rupos-media-${suffix}` ? previous.filename : `rudonium-media-${suffix}`
     const remote = await remoteDigest(filename)
     if (remote !== null && remote !== local) throw new Error('Anki has a different file at the proposed attachment name.')
     const remoteNames = new Map([[filename, remote]])
@@ -689,7 +699,8 @@ export async function applyMedia(app: App, plans: readonly MediaPlan[], index: M
     report: (path: string, error: string) => void, confirmed = new Set<string>(), shouldStop?: () => boolean,
     onReady?: (plan: MediaPlan) => void, backedUpProfile?: string,
     checkAnkiProfile?: (confirmCommitted?: boolean) => Promise<string>,
-    onWriteRequest?: (answered: boolean) => void, onUploaded?: (plan: MediaPlan, filename: string) => void): Promise<Set<string>> {
+    onWriteRequest?: (answered: boolean) => void, onUploaded?: (plan: MediaPlan, filename: string) => void,
+    onMediaChanged?: (destination: 'Anki' | 'Obsidian', path: string) => void): Promise<Set<string>> {
     const sent = new Set<string>()
     for (const plan of plans) {
         const { record, notes, upload, remoteBefore, remoteNames } = plan
@@ -754,6 +765,7 @@ export async function applyMedia(app: App, plans: readonly MediaPlan[], index: M
                 if (file.path !== replacePath || await digest(await app.vault.readBinary(file)) !== record.digest) {
                     throw new Error('The replaced image changed before it could be sent to Anki.')
                 }
+                onMediaChanged?.('Obsidian', replacePath)
                 if (shouldStop?.()) break
                 record.stamp = stamp(file)
             }
@@ -784,6 +796,7 @@ export async function applyMedia(app: App, plans: readonly MediaPlan[], index: M
                 confirmedFilename = filename
                 canonicalConfirmed = true
                 for (const path of notes) sent.add(path)
+                onMediaChanged?.('Anki', filename)
                 onUploaded?.(plan, filename)
             }
             if (copyPath) {
@@ -791,7 +804,7 @@ export async function applyMedia(app: App, plans: readonly MediaPlan[], index: M
                 if (copy === null) throw new Error('Anki did not return the optimized image for saving in Obsidian.')
                 await checkProfile()
                 if (shouldStop?.()) break
-                await storeImageCopy(app, copyPath, copy, record.digest)
+                if (await storeImageCopy(app, copyPath, copy, record.digest)) onMediaChanged?.('Obsidian', copyPath)
             }
             if (!needsUpload && !copyPath && checkAnkiProfile) await checkProfile()
             const fixed = { ...record, filename: confirmedFilename, canonicalConfirmed }

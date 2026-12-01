@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Открывает браузер настольной Anki на конкретной записи. Вызывающая кнопка передаёт ID записи,
+ * который отличается от ID одной из её учебных карточек.
+ */
 import { invoke } from './anki'
 import { withAnkiDeadline } from './anki-transport'
 import type { UiText } from './interface-language'

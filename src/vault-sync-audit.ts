@@ -2,8 +2,12 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Собирает файлы выбранной области и данные для аудита. Во время длительного чтения исходники
+ * могут измениться, поэтому сведения о снимке сопровождают результаты.
+ */
 import { mayHavePageTag } from './page-frontmatter'
-import { tableIdAdvice } from './card-export-diagnostics'
+import { inspectCardSources, tableIdAdvice } from './card-export-diagnostics'
 import { activeCardMarkdown } from './archived-card'
 import { ankiIdNumberTokens } from './anki-id-marker'
 import { MarkdownView } from 'obsidian'
@@ -283,6 +287,7 @@ async function collectFileAudit(
             expected: yamlTags ? {
                 modelName: note.modelName,
                 fields: note.fields,
+                sourceFields: parsed.linkedSourceFields?.get(identifier),
                 tags: reconcileCardTags(mergeTags(note.tags.flatMap(tag => tag.split(/\s+/u)), fileTags, yamlTags), overrides?.get(identifier)),
                 deck: note.deckName,
             } : undefined,
@@ -341,6 +346,17 @@ async function collectFileAudit(
         if (!isCovered(start)) {
             const line = lineAt(start)
             unparsedIds.push({ id, path, line, endLine: line, markerLine: line, assignedDeck, deckRoute })
+        }
+    }
+    if (unparsedIds.length) {
+        const byId = new Map(unparsedIds.map(source => [source.id, source]))
+        const inspection = inspectCardSources({ text: content, syntax, ranges: covered.map(([start, end]) => ({ start, end })),
+            existingIds: new Set(markersById.keys()), noteTypes: new Set(Object.keys(data.fields_dict)), duplicateIds: new Map() })
+        for (const issue of inspection.issues) {
+            if (issue.id === undefined || !issue.source || (issue.code !== 'unknown-note-type' &&
+                issue.code !== 'missing-note-type' && issue.code !== 'unrecognized-block')) continue
+            const source = byId.get(issue.id)
+            if (source?.line && issue.source.line <= source.line && source.line <= issue.source.endLine) source.formatIssue = issue
         }
     }
     return result

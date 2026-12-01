@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Команда редактора для добавления поля в карточку-страницу. Доступные имена и точное место
+ * вставки определяются в page-field-insertion.
+ */
 import { MarkdownView, Modal, Notice } from 'obsidian'
 import type { Editor } from 'obsidian'
 import type MyPlugin from '../main'

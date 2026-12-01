@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Проверяет собранные артефакты и формирует материалы публикации для двух репозиториев.
+ * Контрольные суммы связывают архивы и отдельные файлы с одной проверенной сборкой.
+ */
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -142,7 +146,8 @@ function gitEvidence(repo, entries) {
 function notes(repo, version) {
     const file = safePath(repo, `docs/releases/${version}.md`);
     const text = exists(file) ? fs.readFileSync(file, "utf8").trimEnd() : "# Rudonium Anki Toolkit " + version;
-    const publishable = text.replaceAll("(../../PUBLISHING.md)", "(https://github.com/Dashiwak/rudonium-anki-toolkit/blob/" + version + "/PUBLISHING.md)");
+    const publishingGuide = "https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=PUBLISHING.md";
+    const publishable = text.replace(/\]\((?:\.\.\/\.\.\/|https:\/\/github\.com\/Dashiwak\/rudonium-anki-toolkit\/blob\/[^\s)#?]+\/)PUBLISHING\.md(?=[)#])/gi, "](" + publishingGuide);
     return publishable + "\n\n## Комплект для публикации\n\nНа GitFlic приложите установочный ZIP. Для каталога Obsidian прикрепите к GitHub Release отдельные main.js, manifest.json и styles.css, сверив их с результатом проверки тега. Сохраните Repository.zip как базу исходников.\n";
 }
 function releaseAssets(build, info) {

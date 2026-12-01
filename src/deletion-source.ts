@@ -1,3 +1,8 @@
+/**
+ * Вычисляет диапазон текста и возможную правку заметки после удаления. Окончательную очистку
+ * исходника связывайте с подтверждением операции в Anki.
+ */
+import { linkedSectionBlock, readSectionCards } from './section-cards'
 // SPDX-License-Identifier: GPL-3.0-only
 import type { App, TFile } from 'obsidian'
 import { activeCardMarkdown, archivedCardRanges, wrapArchivedCard } from './archived-card'
@@ -145,7 +150,12 @@ export function explicitDeletes(text: string, syntax: DuplicateMarkerSyntax, exp
     if (pageLink && directives.some(d => d.id === pageLink.id) && page?.id !== pageLink.id) {
         throw new Error('Verify the @page rule before deleting. / Проверьте правило @page перед удалением.')
     }
+    const sections = view.includes('#anki-section') ? readSectionCards(view, expressions, page, syntax) : []
     const found: Card[] = page?.id ? [{ ...page, id: page.id, format: 'page' }] : [
+        ...sections.flatMap(section => {
+            const block = linkedSectionBlock(section)
+            return block ? [block] : []
+        }),
         ...findBidirectionalBlocks(view, syntax), ...findLinkedBullets(view, false, syntax),
         ...findPresetBlocks(view, presetReaders(expressions), findIdMarkers(view, syntax), undefined, syntax),
     ]

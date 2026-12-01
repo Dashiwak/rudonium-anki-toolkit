@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Разбирает хештеги первого поля специально помеченного блока. При восстановлении блока служебная
+ * отметка позволяет отличать теги Anki от обычного текста вопроса.
+ */
 
 // Only blocks with this signature on their ID line own trailing hashtags in
 // their first field. Ordinary notes retain the vault's Add Obsidian Tags setting.

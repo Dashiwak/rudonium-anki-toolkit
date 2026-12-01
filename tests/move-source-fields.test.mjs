@@ -297,6 +297,106 @@ for (const [fileField,contextField] of [['Front','Front'],['Back','Front'],['Fil
     })
 }
 
+test('mapped source suffixes separate both legacy metadata orders while preserving the original field bytes', async () => {
+    const { 'bidirectional-source-fields': fields } = await migrationModules.load(
+        ['bidirectional-source-fields', 'bidirectional-markdown'], {})
+    const file = '3 Sources/BBC/BBC_03_25+.md'
+    const context = file + ' &gt; Cards &gt; IN EARLY **TRADING**'
+    const anchor = (path, vault='EnDic26') => '<br><a href="obsidian://open?vault=' + vault +
+        '&amp;file=' + encodeURIComponent(path) + '" class="obsidian-link">Obsidian</a>'
+    const split = (value, fileField='Text', contextField='Text') => fields.sourceSuffixes(
+        { Text: value }, id, file, 'EnDic26', fileField, contextField)?.Text
+    for (const suffix of [anchor(file), context, anchor(file) + context, context + anchor(file)]) {
+        assert.equal(split('Author text' + suffix), suffix)
+        assert.equal(split(suffix), suffix)
+    }
+    assert.equal(split(anchor('other.md')), undefined)
+    assert.equal(split(anchor(file, 'Another vault')), undefined)
+    assert.equal(split('See ' + anchor(file) + ' here'), undefined)
+    assert.equal(split(context, 'Text', ''), undefined)
+    assert.equal(split(anchor(file), '', 'Text'), undefined)
+    const currentLink = anchor(file).replace('://open?', '://anki-card?').replace('" class=', '&amp;nid=' + id + '" class=')
+    const same = (left, right) => fields.sameSourceSuffix(left, right, id, 'EnDic26', path => path === file)
+    assert.equal(same(anchor(file) + context, context.replaceAll('&gt;', '>') + currentLink), true)
+    assert.equal(same(anchor(file) + context, context.replace('TRADING', 'TRADE') + currentLink), false)
+    assert.equal(same(anchor('other.md') + context, context + currentLink), false)
+    assert.equal(same(anchor(file) + context, context + currentLink.replace('nid=' + id, 'nid=' + (id + 1))), false)
+})
+
+test('first two-way sync keeps matching upstream File/Context HTML and exports only a later authored edit', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime,'keep'), { host, plugin, file } = h
+    plugin.fields_dict.Basic.push('File','Context')
+    const oldLink = '<br><a href="obsidian://open?vault=QA&amp;file=' + encodeURIComponent(file.path) + '" class="obsidian-link">Obsidian</a>'
+    const oldContext = file.path + ' &gt; Cards'
+    for (const note of host.notes.values()) {
+        note.fields.File = { order: 2, value: oldLink }
+        note.fields.Context = { order: 3, value: oldContext }
+    }
+    host.sourceSettings = { add_context:true, add_file_link:true, vault_name:'QA',
+        file_link_fields:{ Basic:'File' }, context_fields:{ Basic:'Context' } }
+    host.decorateFields = note => {
+        note.fields.File = oldLink.replace('&amp;', '&')
+        note.fields.Context = file.path + ' > Cards'
+    }
+    const first = await h.preview()
+    assert.equal(first.preview.canApply,true, JSON.stringify(first.preview))
+    assert.ok(first.preview.rows.every(row => !row.issues?.length && !row.changes.length))
+    await first.apply(new Map())
+    assert.equal(host.calls.filter(c=>c.action==='updateNoteFields').length,0)
+    assert.equal((await h.preview()).preview.canApply,false)
+    for (const [value, answer] of [[oldContext, 'First edit'], ['My private Anki context', 'Next edit']]) {
+        const card = host.notes.get(id)
+        card.fields.Context.value = value
+        h.editFile(file,file.text.replace(/Old :: [^\r\n]+/, 'Old :: ' + answer))
+        await h.apply()
+        const writes = host.calls.filter(c=>c.action==='updateNoteFields')
+        assert.deepEqual(Object.keys(writes.at(-1).params.note.fields),['Back'])
+        assert.equal(card.fields.File.value, oldLink)
+        assert.equal(card.fields.Context.value, value)
+        assert.equal((await h.preview()).preview.canApply,false)
+    }
+})
+
+for (const [fileOn, contextOn] of [[false, false], [true, false], [false, true]]) {
+    test(`retaining existing mixed Front metadata with File=${fileOn}, Context=${contextOn} through edits in either app`, async t => {
+        const runtime = await loadSync(overlay.directory)
+        t.after(runtime.dispose)
+        const h = fixture(runtime,'keep'), { host, file } = h
+        const card = host.notes.get(id)
+        const anchor = '<br><a href="obsidian://open?vault=QA&amp;file=' + encodeURIComponent(file.path) +
+            '" class="obsidian-link">Obsidian</a>'
+        const context = file.path + ' &gt; Cards'
+        const suffix = fileOn ? context + anchor : anchor + context
+        for (const note of host.notes.values()) note.fields.Front.value += suffix
+        host.sourceSettings = { add_context:contextOn, add_file_link:fileOn, vault_name:'QA',
+            file_link_fields:{ Basic:'Front' }, context_fields:{ Basic:'Front' } }
+        host.decorateFields = note => {
+            if (fileOn) note.fields.Front += anchor.replace('&amp;', '&')
+            if (contextOn) note.fields.Front += file.path + ' > ' + file.text.split('\r\n')[0].replace(/^#+ /u, '')
+        }
+        const first = await h.preview()
+        assert.ok(first.preview.rows.every(row => !row.issues?.length && !row.changes.length), JSON.stringify(first.preview))
+        await first.apply(new Map())
+        assert.equal(host.calls.some(c=>c.action==='updateNoteFields'),false)
+        assert.equal((await h.preview()).preview.canApply,false)
+        card.fields.Front.value = 'Anki edit' + suffix
+        await h.apply()
+        assert.equal(file.text,initial.replace('Old :: Answer','Anki edit :: Answer'))
+        h.editFile(file,file.text.replace('Anki edit','Markdown edit'))
+        await h.apply()
+        assert.equal(card.fields.Front.value,'Markdown edit' + suffix)
+        assert.equal((await h.preview()).preview.canApply,false)
+        if (contextOn) {
+            h.editFile(file,'# New heading\r\n' + file.text)
+            await h.apply()
+            assert.equal(card.fields.Front.value,'Markdown edit' + anchor + file.path + ' > New heading')
+            assert.equal((await h.preview()).preview.canApply,false)
+        }
+    })
+}
+
 test('0.8.6 receipt and legacy separate fields, move before first 0.8.7 sync', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
@@ -320,9 +420,9 @@ test('0.8.6 receipt and legacy separate fields, move before first 0.8.7 sync', a
     h.focus(h.b)
     const old = remote.fields.Context.value
     remote.fields.Context.value='User notes.md > Preserve manually entered text'
-    const blocked = await h.preview()
-    assert.equal(blocked.preview.canApply,false)
-    assert.match(blocked.preview.rows[0].issues.join(' '), /generated source field/)
+    const kept = await h.preview()
+    assert.equal(kept.preview.canApply,true)
+    assert.ok(kept.preview.rows.flatMap(row => row.changes).every(change => change.field !== 'Context'))
     assert.match(remote.fields.Context.value, /Preserve manually/)
     remote.fields.Context.value=old
     await h.apply()

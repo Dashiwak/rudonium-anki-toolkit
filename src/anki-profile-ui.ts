@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Отображает состояние подключения и привязку к профилю. Проверка фактически открытой коллекции
+ * перед операцией находится в anki-profile.
+ */
 import { Modal, Notice, Setting } from 'obsidian'
 import type MyPlugin from '../main'
 import { AnkiProfileError, expectedAnkiProfile, isAnkiProfileLockEnabled, profileProblemText, readActiveAnkiProfile,
@@ -16,7 +20,7 @@ const problemDialogs = new WeakMap<MyPlugin, Modal>()
 const settingsDialogs = new WeakMap<MyPlugin, Modal>()
 const refreshSettingsProfile = new WeakMap<MyPlugin, (profile: string) => void>()
 
-type ProfileSettingsChange = Partial<Pick<MyPlugin['settings'], 'REQUIRE_ANKI_PROFILE' | 'EXPECTED_ANKI_PROFILE'>>
+type ProfileSettingsChange = Partial<Pick<MyPlugin['settings'], 'REQUIRE_ANKI_PROFILE' | 'EXPECTED_ANKI_PROFILE' | 'ACTIVE_SETUP_PROFILE'>>
 
 async function writeProfileSettings(plugin: MyPlugin, change: ProfileSettingsChange): Promise<void> {
     await plugin.saveData({
@@ -166,14 +170,18 @@ class AnkiProfileSettingsModal extends Modal {
                         throw new Error(t(`Anki opened “${live}” after your check. Check again and confirm the intended profile.`,
                             `После проверки в Anki открыт профиль «${live}». Повторите проверку и подтвердите нужный профиль.`))
                     }
-                    await writeProfileSettings(this.plugin, { EXPECTED_ANKI_PROFILE: selected })
+                    // Remember whose settings are still live until Quick Start commits the new selection.
+                    const owner = this.plugin.settings.ACTIVE_SETUP_PROFILE || expected
+                    await writeProfileSettings(this.plugin, { EXPECTED_ANKI_PROFILE: selected,
+                        ...(owner ? { ACTIVE_SETUP_PROFILE: owner } : {}) })
                     saved = true
                 }))
                 if (saved) {
                     refreshSettingsProfile.get(this.plugin)?.(selected)
-                    new Notice(t(`Anki profile “${selected}” saved. Run the operation again when ready.`,
-                        `Профиль Anki «${selected}» сохранён. Запустите операцию ещё раз.`))
+                    new Notice(t(`Anki profile “${selected}” saved. Review its deck and note types in Quick Start.`,
+                        `Профиль Anki «${selected}» сохранён. Проверьте колоду и типы записей в быстром старте.`))
                     if (!signal.aborted) this.close()
+                    this.plugin.openProfileSetup?.()
                 }
             } catch (error) {
                 active = undefined
@@ -255,6 +263,7 @@ export function installAnkiProfileSettings(container: HTMLElement, plugin: MyPlu
                 return
             }
             if (!locked) {
+                plugin.checkSetupProfile?.(active)
                 showStatus(status, automaticProfileText(plugin, t, active))
                 return
             }
@@ -281,7 +290,8 @@ export function installAnkiProfileSettings(container: HTMLElement, plugin: MyPlu
 }
 
 export function showAnkiProfileProblem(plugin: MyPlugin, error: AnkiProfileError, stage?: ProblemStage, details?: string): void {
-    if (problemDialogs.has(plugin) || settingsDialogs.has(plugin)) return
+    // The change-of-collection guard already opened Quick Start. Keep a single dialog.
+    if (error.reason === 'setup' || problemDialogs.has(plugin) || settingsDialogs.has(plugin)) return
     const t = uiFor(plugin.settings)
     class ProfileProblemModal extends Modal {
         private readonly abort = new AbortController()

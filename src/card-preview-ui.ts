@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает результат разбора карточки под курсором и доступные действия. Сам разбор и подбор
+ * исходных полей находятся в card-preview.
+ */
 import { Notice, Modal, sanitizeHTMLToDom } from 'obsidian'
 import type { App } from 'obsidian'
 import type { CardPreviewResult } from './card-preview'

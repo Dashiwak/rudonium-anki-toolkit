@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Открывает нужное место в файле Obsidian и учитывает окно, из которого пользователь перешёл.
+ * Номера строк и смещения следует брать из актуальной версии файла.
+ */
 import { ItemView, MarkdownView, Modal, TFile } from 'obsidian'
 import type { App, Editor, WorkspaceLeaf } from 'obsidian'
 import type MyPlugin from '../main'
@@ -184,9 +188,13 @@ async function navigateToFile(app: App, path: string, origin?: NavigationOrigin,
     const previous = editorTabs.get(app)
     const reusable = previous && previous.leaf.view instanceof MarkdownView &&
         previous.leaf.view.file?.path === previous.path && previous.leaf.view.containerEl.isConnected
-    const leaf = reusable && previous ? previous.leaf : workspace.getLeaf('tab')
+    const hasFile = (leaf: WorkspaceLeaf | null | undefined): leaf is WorkspaceLeaf =>
+        !!leaf && leaf.view instanceof MarkdownView && leaf.view.file?.path === path && leaf.view.containerEl.isConnected
+    const active = workspace.activeLeaf
+    const existing = hasFile(active) ? active : workspace.getLeavesOfType('markdown').find(hasFile)
+    const leaf = existing ?? (reusable && previous ? previous.leaf : workspace.getLeaf('tab'))
     const source = { mode: 'source', source: true }
-    await leaf.openFile(file, select ? { active: false, state: source } : { active: false })
+    if (!existing) await leaf.openFile(file, select ? { active: false, state: source } : { active: false })
     await (leaf as WorkspaceLeaf & { loadIfDeferred?: () => Promise<void> }).loadIfDeferred?.()
     if (select && leaf.view instanceof MarkdownView) {
         const state = leaf.getViewState()
@@ -204,7 +212,7 @@ async function navigateToFile(app: App, path: string, origin?: NavigationOrigin,
     select?.(view.editor)
     await showReviewAlongside(app, origin, settings)
     if (origin?.isClosed() && origin.modal instanceof ReviewModal) return
-    editorTabs.set(app, { leaf, path })
+    if (!existing || previous?.leaf === leaf) editorTabs.set(app, { leaf, path })
     if (settings && openSettingsDialog(app) === settings && settings.activeTab === settingsTab) {
         try {
             await settings.close?.()
@@ -212,7 +220,9 @@ async function navigateToFile(app: App, path: string, origin?: NavigationOrigin,
             console.warn('[Export to Anki] Could not close Obsidian settings', error)
         }
     }
+    if (!hasFile(leaf)) return
     await Promise.resolve(workspace.revealLeaf?.(leaf))
+    if (!hasFile(leaf) || leaf.view !== view) return
     view.containerEl?.ownerDocument.defaultView?.focus()
     workspace.setActiveLeaf?.(leaf, { focus: true })
     if (select) view.editor.focus()

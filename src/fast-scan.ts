@@ -1,8 +1,13 @@
+/**
+ * Организует повторное сканирование, блокировки и запуск экспорта. Для новой настройки, влияющей
+ * на распознавание, проверьте, когда кешированный файл снова попадёт на обработку.
+ */
+import { confirmNoteSearch } from './note-existence'
 /*!
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
-import { recordSyncChanges, syncHistoryEnabled, syncHistoryLimit } from './sync-change-history'
+import { recordSyncChanges, syncHistoryEnabled, historyRetention, exportIssueHistory } from './sync-change-history'
 import type { SyncHistoryChange } from './sync-change-history'
 import { generatedRuleGuard } from './delimited-rule'
 import { afterDeleteMode } from './deletion-policy'
@@ -24,9 +29,9 @@ import { requireSettledZipImport } from './zip-import-guard'
 import { FileManager } from './files-manager'
 import { settingToData } from './setting-to-data'
 import { openExportPreview, openExportProgress, openExportRunReport, openExportRecovery, singleAuditDeck, auditDeckForFile,
-    dismissMissingCardReview, isReportedDuplicateAddError, showDuplicateFirstFieldNotice, showMissingAnkiCardNotice } from './export-review-ui'
-import type { ExportRepairTarget, ExportPreviewRow, ExportProgress, ExportRunReport, ExportRecoveryRow } from './export-review-ui'
-import { fieldReviewIssue, isExportCardIssue, localizeExportError } from './card-export-diagnostics'
+    dismissMissingCardReview, isReportedDuplicateAddError, showMissingAnkiCardNotice } from './export-review-ui'
+import type { ExportRepairTarget, ReportedCard, ExportPreviewRow, ExportProgress, ExportRunReport, ExportRecoveryRow } from './export-review-ui'
+import { exportCardIssueText, exportPlanningIssue, fieldReviewIssue, isExportCardIssue, localizeExportError } from './card-export-diagnostics'
 import type { ExportCardIssue } from './card-export-diagnostics'
 import { isRecord } from './anki-delta'
 import type { ExportDeckMove } from './anki-delta'
@@ -53,7 +58,8 @@ import { sendExportBatches } from './export-batch'
 import { hasPendingAnkiWrite, pendingAnkiWriteMessage, withAnkiDeadline } from './anki-transport'
 import type { OneWayHistory } from './oneway-history'
 import { ExportOperationJournal, operationJournalPath } from './export-operation-journal'
-import { checkedCount, isSkippedExportIssue, skippedExportNotes, SyncOutcome } from './sync-outcome'
+import { showSyncResultNotice } from './sync-result-notice'
+import { checkedCount, completedSyncSummary, exportIssueKind, onlySkippedExportIssues, setIssuePreference, skipsIssue, skippedExportNotes, SyncOutcome } from './sync-outcome'
 import { showExportOperationJournal } from './export-operation-journal-ui'
 import { oneWayFieldChoice } from './export-plan'
 import { forgetConfirmedAnkiDeletions, hasPendingBidirectionalWrite, pendingBidirectionalWriteMessage, previewBidirectionalSync, runBidirectionalSync } from './bidirectional-sync'
@@ -107,18 +113,21 @@ interface Candidate {
 }
 
 const commandsRegistered = new WeakSet<MyPlugin>()
-const indexVersion = 13
+const indexVersion = 14
 const idIndexVersion = 5
 const filesPerBatch = 512
 const idsPerQuery = 500
 const checkpointInterval = 8
 const sourceBufferBytes = 64 * 1024 * 1024
 const cachePreviews = new WeakMap<CacheOptimizationPlan, {
-    plugin: MyPlugin; vaultRevision: number; cacheRevision: number; paths: readonly string[]; skipped: number;
+    plugin: MyPlugin; profile?: string; vaultRevision: number; cacheRevision: number; paths: readonly string[]; skipped: number;
 }>()
 
+const ankiOnlyChecks = new WeakMap<MyPlugin, (scheduled: boolean) => Promise<boolean>>()
+
 export function registerFastScan(plugin: MyPlugin, openAudit?: (deck?: string, repair?: ExportRepairTarget) => void,
-    refreshInitialSchema?: () => Promise<unknown>): void {
+    refreshInitialSchema?: () => Promise<unknown>, checkAnkiOnly?: (scheduled: boolean) => Promise<boolean>): void {
+    if (checkAnkiOnly) ankiOnlyChecks.set(plugin, checkAnkiOnly)
     const state = ensureScanState(plugin)
     if (openAudit) state.openAudit = openAudit
     if (refreshInitialSchema) state.refreshInitialSchema = refreshInitialSchema
@@ -248,7 +257,7 @@ export async function openExportJournal(plugin: MyPlugin, deck?: string): Promis
     })
 }
 
-async function showPendingCreations(plugin: MyPlugin): Promise<void> {
+export async function showPendingCreations(plugin: MyPlugin): Promise<void> {
     const { app } = plugin
     const t = uiFor(plugin.settings)
     try {
@@ -536,19 +545,21 @@ function makeCacheOptimization(plugin: MyPlugin, state: ScanState, paths: readon
     return { plan, hashes, entries, mediaIndex: media.index, serializedAfter }
 }
 
-function staleCachePreview(): Error {
-    return new Error('The vault or the cache changed. Recheck before optimizing.')
+function staleCachePreview(plugin: MyPlugin): Error {
+    return new Error(uiFor(plugin.settings)('The vault, cache or setup profile changed. Recheck before optimizing.',
+        'Хранилище, кеш или профиль настройки изменились. Повторите проверку перед оптимизацией.'))
 }
 
 export function previewCacheOptimization(plugin: MyPlugin): Promise<CacheOptimizationPlan> {
+    const profile = plugin.settings.ACTIVE_SETUP_PROFILE
     return withFastScanReadLock(plugin, async currentRevision => {
         const state = states.get(plugin)!
         if (!state.loaded) await loadIndex(plugin, state)
         const vaultRevision = currentRevision()
         const { missing, skipped } = await confirmMissingCachePaths(plugin.app.vault, cachedMarkdownPaths(plugin, state))
-        if (currentRevision() !== vaultRevision) throw staleCachePreview()
+        if (currentRevision() !== vaultRevision || plugin.settings.ACTIVE_SETUP_PROFILE !== profile) throw staleCachePreview(plugin)
         const plan = makeCacheOptimization(plugin, state, missing, skipped).plan
-        cachePreviews.set(plan, { plugin, vaultRevision, cacheRevision: state.cacheRevision, paths: [...missing], skipped })
+        cachePreviews.set(plan, { plugin, profile, vaultRevision, cacheRevision: state.cacheRevision, paths: [...missing], skipped })
         return plan
     })
 }
@@ -557,49 +568,23 @@ export function applyCacheOptimization(plugin: MyPlugin, preview: CacheOptimizat
     return withFastScanReadLock(plugin, async currentRevision => {
         const saved = cachePreviews.get(preview)
         const state = states.get(plugin)!
-        if (!saved || saved.plugin !== plugin || saved.vaultRevision !== currentRevision() ||
-            saved.cacheRevision !== state.cacheRevision) throw staleCachePreview()
+        if (!saved || saved.plugin !== plugin) throw staleCachePreview(plugin)
+        const ensureCurrent = () => {
+            if (saved.profile !== plugin.settings.ACTIVE_SETUP_PROFILE || saved.vaultRevision !== currentRevision() ||
+                saved.cacheRevision !== state.cacheRevision) throw staleCachePreview(plugin)
+        }
+        ensureCurrent()
         const { missing } = await confirmMissingCachePaths(plugin.app.vault, saved.paths)
-        if (missing.length !== saved.paths.length || saved.vaultRevision !== currentRevision()) throw staleCachePreview()
+        ensureCurrent()
+        if (missing.length !== saved.paths.length) throw staleCachePreview(plugin)
         const next = makeCacheOptimization(plugin, state, missing, saved.skipped)
         if (!missing.length) return next.plan
 
-        const { adapter } = plugin.app.vault
-        const path = indexPath(plugin)
         const changesIndex = next.plan.summary.fileEntries + next.plan.summary.idEntries + next.plan.summary.mediaLinks > 0
-        const previousIndex = changesIndex && await adapter.exists(path) ? await adapter.read(path) : undefined
-        const previousHashes = plugin.file_hashes
-        if (saved.vaultRevision !== currentRevision()) throw staleCachePreview()
-        let attemptedIndex = false
-        let attemptedHashes = false
-        try {
-            if (changesIndex) {
-                attemptedIndex = true
-                await adapter.write(path, next.serializedAfter)
-            }
-            if (saved.vaultRevision !== currentRevision()) throw staleCachePreview()
-            if (next.plan.summary.hashes) {
-                attemptedHashes = true
-                plugin.file_hashes = next.hashes
-                await plugin.saveAllData()
-            }
-            if (saved.vaultRevision !== currentRevision()) throw staleCachePreview()
-        } catch (error) {
-            plugin.file_hashes = previousHashes
-            let restored = true
-            if (attemptedHashes) {
-                try { await plugin.saveAllData() } catch { state.saveData = true; restored = false }
-            }
-            if (attemptedIndex) {
-                try {
-                    if (previousIndex !== undefined) await adapter.write(path, previousIndex)
-                    else if (await adapter.exists(path)) await adapter.remove(path)
-                } catch { state.saveIndex = true; restored = false }
-            }
-            state.cacheRevision++
-            if (!restored) throw new Error('Could not save or restore the cache files. Check write access before retrying.')
-            throw error
-        }
+        await persistCacheMaintenance(plugin, state, {
+            index: changesIndex ? next.serializedAfter : undefined,
+            hashes: next.plan.summary.hashes ? next.hashes : undefined,
+        }, ensureCurrent)
         state.entries = next.entries
         state.mediaIndex = next.mediaIndex
         for (const removed of missing) {
@@ -614,11 +599,60 @@ export function applyCacheOptimization(plugin: MyPlugin, preview: CacheOptimizat
     })
 }
 
+// A failed adapter write can already have replaced part of its file. Keep the
+// live index intact until both writes finish, and restore any attempted writes.
+async function persistCacheMaintenance(plugin: MyPlugin, state: ScanState, patch: {
+    index?: string; hashes?: MyPlugin['file_hashes']; media?: MyPlugin['added_media']
+}, ensureCurrent: () => void): Promise<void> {
+    const { adapter } = plugin.app.vault
+    const path = indexPath(plugin)
+    const previousIndex = patch.index !== undefined && await adapter.exists(path) ? await adapter.read(path) : undefined
+    const previousHashes = plugin.file_hashes, previousMedia = plugin.added_media
+    let attemptedIndex = false, attemptedData = false
+    ensureCurrent()
+    try {
+        if (patch.index !== undefined) {
+            attemptedIndex = true
+            await adapter.write(path, patch.index)
+            ensureCurrent()
+        }
+        if (patch.hashes || patch.media) {
+            attemptedData = true
+            if (patch.hashes) plugin.file_hashes = patch.hashes
+            if (patch.media) plugin.added_media = patch.media
+            await plugin.saveAllData()
+            ensureCurrent()
+        }
+    } catch (error) {
+        let restored = true
+        if (attemptedData) {
+            if (patch.hashes && plugin.file_hashes === patch.hashes) plugin.file_hashes = previousHashes
+            if (patch.media && plugin.added_media === patch.media) plugin.added_media = previousMedia
+            try { await plugin.saveAllData() } catch { state.saveData = true; restored = false }
+        }
+        if (attemptedIndex) {
+            try {
+                if (previousIndex !== undefined) await adapter.write(path, previousIndex)
+                else if (await adapter.exists(path)) await adapter.remove(path)
+            } catch { state.saveIndex = true; restored = false }
+        }
+        state.cacheRevision++
+        if (!restored) throw new Error(uiFor(plugin.settings)('Could not save or restore the cache files. Check write access before retrying.',
+            'Не удалось сохранить или восстановить файлы кеша. Проверьте права на запись и повторите попытку.'))
+        throw error
+    }
+}
+
 export function clearFastScanCache(plugin: MyPlugin, kind: 'files' | 'media'): Promise<void> {
     const t = uiFor(plugin.settings)
     registerFastScan(plugin)
     const state = states.get(plugin)!
-    const label = kind === 'files' ? 'File Hash Cache' : 'Media Cache'
+    const profile = plugin.settings.ACTIVE_SETUP_PROFILE
+    const ensureCurrent = () => {
+        if (plugin.settings.ACTIVE_SETUP_PROFILE !== profile)
+            throw new Error(t('The setup profile changed. Reopen settings and retry the cache reset.',
+                'Профиль настройки изменился. Откройте настройки заново и повторите очистку кеша.'))
+    }
     const previous = state.resetting ?? state.running
     if (state.running && !state.resetting) {
         new Notice(t('Export to Anki: the cache will be cleared after the current scan.',
@@ -627,35 +661,34 @@ export function clearFastScanCache(plugin: MyPlugin, kind: 'files' | 'media'): P
 
     const reset = (async () => {
         await previous
-        try {
-            if (!state.loaded) await loadIndex(plugin, state)
-            if (kind === 'files') {
-                plugin.file_hashes = {}
-                state.entries.clear()
-                clearIdOwners(state)
-                state.pathRevisions.clear()
-                state.cacheEpoch = ++state.revision
-                state.modified.clear()
-                state.editorModified.clear()
-                state.context = null
-                state.saveIndex = true
-            } else {
-                plugin.added_media = []
-                for (const { path } of state.mediaIndex.values()) markModified(state, path)
-            }
-            state.saveData = true
-            await flush(plugin, state)
-            new Notice(t(`${label} cleared successfully!`,
-                kind === 'files' ? 'Кеш проверки файлов очищен.' : 'Кеш вложений очищен.'))
-        } catch (error) {
-            console.error('[Export to Anki] Could not clear ' + label, error)
-            new Notice(t(`Export to Anki: could not save the ${label} reset. See the developer console.`,
-                'Не удалось сохранить сброс кеша. Подробности — в консоли разработчика.'))
+        ensureCurrent()
+        if (!state.loaded) await loadIndex(plugin, state)
+        if (kind === 'files') {
+            const index = serializeIndex({ context: null, entries: new Map(), idsByPath: new Map(), mediaIndex: state.mediaIndex })
+            await persistCacheMaintenance(plugin, state, { index, hashes: {} }, ensureCurrent)
+            state.entries.clear()
+            clearIdOwners(state)
+            state.pathRevisions.clear()
+            state.cacheEpoch = ++state.revision
+            state.modified.clear()
+            state.editorModified.clear()
+            state.context = null
+        } else {
+            const index = state.saveIndex ? serializeIndex(state) : undefined
+            await persistCacheMaintenance(plugin, state, { media: [], index }, ensureCurrent)
+            for (const { path } of state.mediaIndex.values()) markModified(state, path)
         }
+        state.saveIndex = false
+        state.saveData = false
+        state.cacheRevision++
+        new Notice(kind === 'files' ? t('File Hash Cache cleared successfully!', 'Кеш проверки файлов очищен.') :
+            t('Media Cache cleared successfully!', 'Кеш вложений очищен.'))
     })()
-    state.resetting = reset
+    // The caller receives the failure. The queue only tracks when work finishes.
+    const finished = reset.catch(() => {})
+    state.resetting = finished
     return reset.finally(() => {
-        if (state.resetting === reset) state.resetting = null
+        if (state.resetting === finished) state.resetting = null
     })
 }
 
@@ -854,14 +887,14 @@ async function findExistingIds(ids: ReadonlySet<number>, onQuery?: () => void): 
     const found: number[] = []
     for (let offset = 0; offset < requested.length; offset += idsPerQuery) {
         const batch = requested.slice(offset, offset + idsPerQuery)
-        const expected = new Set(batch)
-        onQuery?.()
-        const response: unknown = await withAnkiDeadline(
-            () => AnkiConnect.invoke('findNotes', { query: `nid:${batch.join(',')}` }), 'Anki ID search')
-        if (!isList(response) || !response.every((id): id is number => typeof id === 'number' && expected.has(id)) || new Set(response).size !== response.length) {
-            throw new Error('findNotes: AnkiConnect did not return the requested numeric note IDs')
+        const read = (action: string, params: Record<string, unknown>) => {
+            onQuery?.()
+            return withAnkiDeadline(() => AnkiConnect.invoke(action, params), 'Anki ID search')
         }
-        found.push(...response)
+        const result = await read('findNotes', { query: `nid:${batch.join(',')}` })
+        const confirmed = await confirmNoteSearch(batch, result,
+            notes => read('notesInfo', { notes }), id => read('findNotes', { query: 'nid:' + id }))
+        found.push(...confirmed)
     }
     return found
 }
@@ -1122,6 +1155,18 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
         new Notice(staleCursorCard().message)
         return 'stopped'
     }
+    // A note absent from this vault can only be identified by a current deck
+    // inventory. Run it only when requested and for a whole-vault command.
+    const checkRemote = ankiOnlyChecks.get(plugin)
+    if (checkRemote && !currentOnly && !onlyPaths && !control && !skipsIssue(plugin.settings, 'ankiOnly')) {
+        try {
+            if (!await checkRemote(scan === 'scheduled')) return 'stopped'
+        } catch (error) {
+            if (error instanceof AnkiProfileError) return blockedBeforeWrite(error)
+            new Notice(localizeExportError(String(error), t))
+            return 'failed'
+        }
+    }
     if (plugin.settings.BIDIRECTIONAL_SYNC === true && !(cursor && cursor.id === undefined) && !cursorRecovery) {
         // A retry belongs to its one-way export and profile. Switching modes must not turn it into an import.
         if (control || previewProfile !== undefined) {
@@ -1164,12 +1209,15 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
     const cardIssuesByPath = new Map<string, readonly ExportCardIssue[]>()
     const decksByPath = new Map<string, string>()
     const detectedDuplicates = new Set<number>()
+    const reviewedIssues = new Set<string>()
+    let skipRest = false
+    let reviewStopped = false
     const confirmedMediaLinks = new Map<string, ReadonlySet<string>>()
     const cardImpactResults: string[] = []
     const idDateWarnings = new Set<string>()
     const attemptedPaths = new Set<string>()
     const confirmedPaths = new Set<string>()
-    let scope: string = 'Entire vault'
+    let scope: string = t('Entire vault', 'Всё хранилище')
     let profileSignature: string | undefined
     let reportRun = false
     let failed = false
@@ -1183,7 +1231,8 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
     let loggedChanges = false
     const appendChange = (row: Omit<SyncHistoryChange, 'mode' | 'profile'>) => {
         changeLog.push({ ...row, mode: logMode, profile: ankiProfile ?? intendedProfile })
-        if (changeLog.length > syncHistoryLimit * 2) changeLog.splice(0, changeLog.length - syncHistoryLimit)
+        const limit = historyRetention(plugin)
+        if (changeLog.length > limit * 2) changeLog.splice(0, changeLog.length - limit)
     }
     const flushChanges = async () => {
         if (changeLog.length) await recordSyncChanges(plugin, changeLog.splice(0))
@@ -1193,6 +1242,7 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
     let answeredRequests = 0
     const changes = new SyncOutcome()
     let markdownChanged = false
+    const updatedMedia = { Anki: new Set<string>(), Obsidian: new Set<string>() }
     let recoveredCreations = 0
     let outcome: ExportRunReport['outcome'] = 'completed'
     let stopRequested = false
@@ -1205,8 +1255,7 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
         ? () => backup ? backup.then(result => ({ ...result, created: false })) : (backup = ensureScheduledBackup(plugin, ankiProfile))
         : undefined
     const shouldStop = () => stopRequested || control?.signal?.aborted === true
-    const notifyIssues = (allowSkip: boolean) => showExportIssues(plugin, errors, counts.deferred, changes.message(t),
-        detectedDuplicates, attemptedPaths, cardIssuesByPath, decksByPath, allowSkip, ankiProfile, profileSignature)
+    let showIssues = false
     const showProgress = (stage: string) => {
         const confirmed = confirmedPaths.size
         progress = { stage, total: attemptedPaths.size, confirmed, pending: attemptedPaths.size - confirmed }
@@ -1248,9 +1297,10 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
             return 'failed'
         }
         const files = current ? [current] : onlyPaths ? scopeFiles.filter(file => onlyPaths.has(file.path)) : scopeFiles
+        const folderLabel = profileId ? label : t('Entire vault', 'Всё хранилище')
         scope = cursor ? t(`One card · ${cursor.path}`, `Одна карточка · ${cursor.path}`) :
             current ? profileId ? `${label} · ${current.path}` : current.path :
-            onlyPaths ? `${files.length} selected files · ${label}` : label
+            onlyPaths ? t(`${files.length} selected files · ${folderLabel}`, `Выбрано файлов: ${files.length} · ${folderLabel}`) : folderLabel
         if (onlyPaths?.size && !files.length) {
             new Notice(t(`Export to Anki: the selected files are outside "${label}" or no longer exist.`,
                 `Выбранные файлы вне области «${label}» или были удалены.`))
@@ -1457,7 +1507,7 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
         if (candidates.length === 0) {
             reportRun = attemptedPaths.size > 0 || errors.length > 0
             if (state.saveData || state.saveIndex) await flush(plugin, state)
-            if (errors.length) notifyIssues(!shouldStop())
+            if (errors.length) showIssues = true
             else if (!shouldStop()) {
                 const outside = activeFile && !selection.contains(activeFile.path)
                 new Notice(outside ? t(`The active note is outside the export scope “${label}”.`,
@@ -1473,7 +1523,7 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
         reportRun = true
         if (typeof document !== 'undefined' && (!control || applyingPreview)) {
             timer = window.setTimeout(() => {
-                progressView = openExportProgress(plugin.app, progress, () => { stopRequested = true }, t)
+                progressView = openExportProgress(plugin.app, progress, () => { stopRequested = true; dismissMissingCardReview(plugin.app) }, t)
             }, 400)
         }
         showProgress(t('Checking duplicate Anki IDs', 'Проверяем дубликаты ID Anki'))
@@ -1540,6 +1590,7 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
                 plugin.file_hashes, plugin.added_media,
             )
             manager.mediaIndex = state.mediaIndex
+            manager.onMediaChanged = (destination, path) => updatedMedia[destination].add(path)
             manager.onConfirmedNote = (action, id) => changes.record(action, id, action === 'cleanup' || action === 'link' ? 'Obsidian' : 'Anki')
             manager.duplicatePreflight = duplicatePreflight
             manager.imageOptimization = readImageOptimization(settings.IMAGE_OPTIMIZATION)
@@ -1588,6 +1639,15 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
             manager.beforeMutation = beforeMutation
             manager.ankiProfile = ankiProfile
             manager.diagnosticSyntax = settings.Syntax
+            manager.planningIssuePolicy = message => {
+                const issue = exportPlanningIssue(message)
+                if (!issue) return
+                return { id: issue.id, code: issue.code,
+                    stop: !applyingPreview && !skipsIssue(plugin.settings, issue.kind) }
+            }
+            manager.checkIssuesBeforeMedia = !applyingPreview &&
+                (!skipsIssue(plugin.settings, 'fieldConflict') || !skipsIssue(plugin.settings, 'ankiRead') ||
+                    !skipsIssue(plugin.settings, 'format'))
             manager.checkAnkiProfile = async confirmCommitted => {
                 const profile = await requireExpectedAnkiProfile(plugin, ankiProfile, confirmCommitted ? undefined : control?.signal)
                 if (!confirmCommitted) {
@@ -1637,6 +1697,43 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
             }
             for (const [path, issues] of manager.cardIssues) cardIssuesByPath.set(path, issues)
 
+            // Wait before sending this batch. The parser already removed unsafe
+            // notes. “Skip” authorises the remaining safe operations only.
+            const questions: ReportedCard[] = []
+            for (const [path, issues] of manager.cardIssues) for (const issue of issues) {
+                const kind = exportIssueKind(issue)
+                if (!kind || skipsIssue(plugin.settings, kind)) continue
+                const key = path + ': ' + issue.message
+                if (skipRest) reviewedIssues.add(key)
+                else if (!reviewedIssues.has(key)) questions.push({ path, issue, deck: decksByPath.get(path) })
+            }
+            if (questions.length && !initialisationFailed && typeof document !== 'undefined') {
+                if (timer !== undefined) window.clearTimeout(timer)
+                progressView?.close()
+                progressView = undefined
+                if (scan === 'scheduled') {
+                    // A background export must not hold the write lock awaiting user input.
+                    reviewStopped = true
+                    stopRequested = true
+                    break
+                }
+                const abort = () => dismissMissingCardReview(plugin.app)
+                control?.signal?.addEventListener('abort', abort, { once: true })
+                try {
+                    const proceed = await showMissingAnkiCardNotice(plugin.app, questions, t,
+                        state.openAudit ? deck => { void waitForFastScanIdle(plugin).then(() => state.openAudit?.(deck)) } : undefined,
+                        plugin.settings.Syntax, { summary: false, skipRest: () => { skipRest = true },
+                            persist: kind => setIssuePreference(plugin.settings, kind, true, () => plugin.saveAllData()) })
+                    if (!proceed || shouldStop()) {
+                        reviewStopped = true
+                        stopRequested = true
+                        break
+                    }
+                    for (const { path, issue } of questions) reviewedIssues.add(path + ': ' + issue.message)
+                    await requireExpectedAnkiProfile(plugin, ankiProfile, control?.signal)
+                    requireCurrentRouting()
+                } finally { control?.signal?.removeEventListener('abort', abort) }
+            }
             for (const [path, hash] of manager.checkedHashes) {
                 const candidate = byPath.get(path)
                 if (!candidate || !stillCurrent(candidate, state) || control?.omittedPreviewPaths?.has(path)) continue
@@ -1708,6 +1805,11 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
             try {
                 const revision = state.revision
                 const submitted = await manager.requests_1()
+                if (manager.planningStopped) {
+                    errors.push(...manager.retryMessages)
+                    failed = true
+                    break
+                }
                 if (history && !manager.profileBlocked && manager.oneWayReceipts.length) {
                     await requireExpectedAnkiProfile(plugin, ankiProfile)
                     history.apply(manager.oneWayReceipts)
@@ -1817,8 +1919,8 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
             if (blockedProfile) break
         }
         await checkpoint()
-        if (!blockedProfile) {
-            if (errors.length > 0 || counts.deferred > 0 || detectedDuplicates.size) notifyIssues(!failed && !shouldStop())
+        if (!blockedProfile && (!reviewStopped || scan === 'scheduled')) {
+            if (errors.length > 0 || counts.deferred > 0 || detectedDuplicates.size) showIssues = true
             else if (!shouldStop()) {
                 const summary = changes.message(t)
                 if (summary) new Notice(summary)
@@ -1833,22 +1935,23 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
         if (error instanceof AnkiProfileError) blockedProfile = error
         else if (!shouldStop()) {
             console.error('[Export to Anki] Scan failed', error)
-            notifyIssues(false)
+            showIssues = true
         }
     } finally {
         if (timer !== undefined) window.clearTimeout(timer)
         progressView?.close()
         const stopped = shouldStop()
-        const pending = attemptedPaths.size - confirmedPaths.size
+        const pending = [...attemptedPaths].filter(path => !confirmedPaths.has(path))
+        const permittedSkips = counts.deferred === 0 && onlySkippedExportIssues(plugin.settings, errors, cardIssuesByPath, pending, reviewedIssues, isReportedDuplicateAddError)
         outcome = blockedProfile ? 'blocked-profile' : stopped ? 'stopped' :
-            failed || errors.length > 0 || pending > 0 ? 'failed' : 'completed'
+            failed || (errors.length > 0 || pending.length > 0) && !permittedSkips ? 'failed' : 'completed'
         try {
             if (reportRun) {
                 await operationJournal?.confirmFiles(confirmedPaths).catch(error => {
                     console.warn('[Rudonium Anki Toolkit] Could not save operation results', error)
                 })
                 const issues = exportIssues(errors, attemptedPaths)
-                const files = Array.from(attemptedPaths).filter(path => !confirmedPaths.has(path)).map(path => {
+                const files = pending.map(path => {
                     const messages = issues.get(path) ?? [stopped ? 'Not confirmed before the export stopped.' : 'This file was not confirmed.']
                     const cardIssues = cardIssuesByPath.get(path)
                     const needsRecovery = cardIssues?.some(issue => issue.code === 'unconfirmed-response') ||
@@ -1874,13 +1977,12 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
                 }
                 if (syncHistoryEnabled(plugin)) {
                     for (const file of files) {
-                        if (file.cardIssues?.length) {
-                            for (const issue of file.cardIssues) appendChange({
-                                action: issue.code === 'unconfirmed-response' ? 'unknown' : 'skip',
-                                direction: 'to-anki', path: file.path, noteId: issue.id, detail: issue.message,
-                            })
-                        }
-                        const other = file.errors.filter(message => !file.cardIssues?.some(issue => issue.message === message))
+                        const issues = file.cardIssues ?? []
+                        const describe = (issue: ExportCardIssue) =>
+                            t('Line ', 'Строка ') + issue.line + ' · ' + exportCardIssueText(issue, t)
+                        for (const row of exportIssueHistory(file.path, issues, describe)) appendChange(row)
+                        const cardMessages = new Set(issues.map(issue => issue.message))
+                        const other = file.errors.filter(message => !cardMessages.has(message))
                         if (other.length) appendChange({ action: 'error', direction: 'to-anki',
                             path: file.path, detail: other.join('\n') })
                     }
@@ -1901,6 +2003,18 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
         await flushChanges()
         state.running = null
         finishScan()
+        if (showIssues && !blockedProfile) {
+            const summary = [changes.message(t),
+                markdownChanged ? t('Markdown updated in Obsidian.', 'Обновлён Markdown в Obsidian.') : '',
+                ...(['Anki', 'Obsidian'] as const).flatMap(destination => {
+                    const count = updatedMedia[destination].size
+                    return count ? [t(`Attachments updated in ${destination}: ${count}.`, `Обновлено вложений в ${destination}: ${count}.`)] : []
+                }),
+            ].filter(Boolean).join('\n')
+            showExportIssues(plugin, errors, counts.deferred, summary, detectedDuplicates, attemptedPaths,
+                cardIssuesByPath, decksByPath, !failed && !stopped, reviewedIssues, outcome,
+                ankiProfile, profileSignature)
+        }
         if (idDateWarnings.size) new Notice(t(
             `Anki IDs were preserved. Review date warnings in Show Last Anki Export (${idDateWarnings.size}).`,
             `Связи по ID Anki сохранены. Предупреждения о датах доступны в последнем отчёте экспорта (${idDateWarnings.size}).`), 10000)
@@ -1909,7 +2023,7 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
             else showAnkiProfileProblem(plugin, blockedProfile, submittedRequests ? 'in-progress' : 'before-write',
                 submittedRequests ? t(`${submittedRequests} Anki write requests sent, ${answeredRequests} received a response. See Show Last Anki Export for file results.`,
                     `Запросов на запись в Anki: ${submittedRequests}. Ответов: ${answeredRequests}. Откройте отчёт о последнем экспорте, чтобы проверить результат каждого файла.`) : undefined)
-        } else if (stopped) {
+        } else if (stopped && !reviewStopped) {
             new Notice(t('Export to Anki: stopped after the confirmed batch. Open Show Last Anki Export to resume.',
                 'Экспорт остановлен после подтверждённой партии. Для повтора откройте последний отчёт об экспорте.'))
         }
@@ -1919,7 +2033,7 @@ export async function scanVaultFast(plugin: MyPlugin, scan: boolean | 'scheduled
 
 function exportIssues(errors: readonly string[], paths: ReadonlySet<string>): Map<string, string[]> {
     const issues = new Map<string, string[]>()
-    for (const message of errors) {
+    for (const message of new Set(errors)) {
         const boundary = message.indexOf(': ')
         if (boundary < 0) continue
         const path = message.slice(0, boundary)
@@ -1933,29 +2047,37 @@ function exportIssues(errors: readonly string[], paths: ReadonlySet<string>): Ma
 
 function showExportIssues(plugin: MyPlugin, errors: readonly string[], deferred: number, summary: string,
     duplicates: ReadonlySet<number>, attemptedPaths: ReadonlySet<string>, cardIssues: ReadonlyMap<string, readonly ExportCardIssue[]>,
-    decksByPath: ReadonlyMap<string, string>, allowSkip: boolean, profile?: string, scopeSignature?: string): void {
+    decksByPath: ReadonlyMap<string, string>, allowSkip: boolean, reviewed: ReadonlySet<string>,
+    outcome: ExportRunReport['outcome'], profile?: string, scopeSignature?: string): void {
     const messages = Array.from(new Set(errors))
-    console.warn('[Export to Anki] Unconfirmed export results', { errors: messages, deferred })
     const t = uiFor(plugin.settings)
     const state = states.get(plugin)
     const openAudit = state?.openAudit
     const audit = openAudit ? (deck?: string) => { void waitForFastScanIdle(plugin).then(() => openAudit(deck)) } : undefined
     const hasDom = typeof document !== 'undefined'
-    const skip = allowSkip && plugin.settings.SKIP_SYNC_ERRORS === true
-
-    const missing: Array<{ path: string; issue: ExportCardIssue; deck?: string }> = []
-    const rejected: typeof missing = []
+    const review: ReportedCard[] = []
+    const grouped = new Map<string, ExportCardIssue[]>()
     const recoverable = new Set<string>()
+    const handled = new Set<string>()
+    const rejectedPaths = new Set<string>()
     const unconfirmedCreations = new Set<string>()
     for (const [path, issues] of cardIssues) for (const issue of issues) {
         const card = { path, issue, deck: decksByPath.get(path) }
-        if (issue.code === 'missing-id' && issue.id !== undefined) missing.push(card)
-        if (issue.code === 'duplicate-first-field') rejected.push(card)
         const message = `${path}: ${issue.message}`
         if (issue.code === 'unconfirmed-response') unconfirmedCreations.add(message)
-        else if (isSkippedExportIssue(issue)) recoverable.add(message)
+        if (issue.code === 'duplicate-first-field') rejectedPaths.add(path)
+        const kind = exportIssueKind(issue)
+        if (!kind) continue
+        recoverable.add(message)
+        if (reviewed.has(message) || skipsIssue(plugin.settings, kind)) {
+            const rows = grouped.get(path) ?? []
+            rows.push(issue)
+            grouped.set(path, rows)
+        } else if (allowSkip && hasDom) review.push(card)
+        else continue
+        handled.add(message)
+        handled.add(issue.message)
     }
-
     const pathOf = (message: string): string | undefined => {
         const boundary = message.indexOf(': ')
         const path = boundary < 0 ? undefined : message.slice(0, boundary)
@@ -1968,7 +2090,6 @@ function showExportIssues(plugin: MyPlugin, errors: readonly string[], deferred:
         const id = match ? Number(match[1]) : undefined
         return id !== undefined && duplicates.has(id) ? id : undefined
     }
-    const rejectedPaths = new Set(rejected.map(card => card.path))
     const isRepeatedRejection = (message: string) => {
         const path = pathOf(message)
         return path !== undefined && rejectedPaths.has(path) && isReportedDuplicateAddError(message)
@@ -1982,57 +2103,59 @@ function showExportIssues(plugin: MyPlugin, errors: readonly string[], deferred:
         return singleAuditDeck(Array.from(state?.idOwners.get(id)?.keys() ?? [], deckFor))
     }))
 
-    const show = (detail: string, deck?: string, duplicate?: number, reviewPath?: string) => {
-        showExportIssueNotice(
-            [t('Export to Anki', 'Экспорт в Anki'), summary, detail].filter(Boolean).join('\n'), t,
-            !reviewPath && audit ? () => audit(deck) : undefined,
-            duplicate === undefined ? undefined : () => openDuplicateIdReview(plugin, duplicate),
-            reviewPath ? () => { void waitForFastScanIdle(plugin).then(() => previewVaultExport(plugin, undefined, new Set([reviewPath]))) } : undefined,
-        )
+    const skipDuplicates = allowSkip && skipsIssue(plugin.settings, 'duplicate')
+    const groupedIds = skipDuplicates ? duplicates : new Set<number>()
+    const remaining = messages.filter(message => !handled.has(message) && !isRepeatedRejection(message) &&
+        !(skipDuplicates && duplicateOf(message) !== undefined))
+    const duplicate = skipDuplicates ? undefined : duplicates.values().next().value
+    const groupSummary = grouped.size || groupedIds.size ? skippedExportNotes(groupedIds, grouped, 0, t, true) : ''
+    let groupAudit: (() => void) | undefined
+    if (groupSummary) {
+        const decks = new Set<string | undefined>()
+        const routedIds = new Set<number>()
+        for (const [path, issues] of grouped) for (const issue of issues) {
+            decks.add(issue.deck ?? decksByPath.get(path))
+            if (issue.code === 'duplicate-id' && issue.id !== undefined) routedIds.add(issue.id)
+        }
+        for (const id of groupedIds) {
+            if (routedIds.has(id)) continue
+            const owners = state?.idOwners.get(id)
+            if (owners?.size) for (const path of owners.keys()) decks.add(deckFor(path))
+            else decks.add(undefined)
+        }
+        const targets = [...decks]
+        groupAudit = profile && scopeSignature !== undefined
+            ? () => { void plugin.openCompletedSyncAudit({ decks: targets, profile, scopeSignature }) }
+            : audit && (() => audit(singleAuditDeck(targets)))
     }
-    let remaining = messages
-    if (skip) {
-        const grouped = messages.filter(message => recoverable.has(message) || duplicateOf(message) !== undefined ||
-            isRepeatedRejection(message))
-        const groupedSet = new Set(grouped)
-        remaining = messages.filter(message => !groupedSet.has(message))
-        const skippedPaths = new Set<string>()
-        for (const message of grouped) {
-            const path = pathOf(message)
-            if (path !== undefined) skippedPaths.add(path)
-            const id = duplicateOf(message)
-            if (id !== undefined) for (const owner of state?.idOwners.get(id)?.keys() ?? []) {
-                if (attemptedPaths.has(owner)) skippedPaths.add(owner)
-            }
-        }
-        if (grouped.length || duplicates.size) {
-            const detail = skippedExportNotes(duplicates, cardIssues, skippedPaths.size, t)
-            show(`${detail}\n${t('Obsidian and Anki may be out of sync.', 'Данные в Obsidian и Anki могут различаться.')}`,
-                deckForMessages(grouped))
-        }
-    } else if (hasDom) {
-        const handled = new Set<string>()
-        const addHandled = ({ path, issue }: (typeof missing)[number]) => {
-            handled.add(`${path}: ${issue.message}`)
-            handled.add(issue.message)
-        }
-        if (missing.length) {
-            showMissingAnkiCardNotice(plugin.app, missing, t, openAudit ? (deck, target) =>
-                openAudit(deck, { ...target, profile, scopeSignature }) : undefined, plugin.settings.Syntax)
-            missing.forEach(addHandled)
-        }
-        if (rejected.length) {
-            showDuplicateFirstFieldNotice(plugin.app, rejected, t, audit)
-            rejected.forEach(addHandled)
-        }
-        if (handled.size) remaining = messages.filter(message => !handled.has(message) && !isRepeatedRejection(message))
+    if (remaining.length || deferred) console.warn('[Export to Anki] Unconfirmed export results', { errors: remaining, deferred })
+    if (review.length) {
+        // Unknown writes, connection errors and unrelated file failures stay
+        // visible even when there is also an actionable per-note notice.
+        const other = remaining.find(message => unconfirmedCreations.has(message)) ?? remaining[0]
+        const extra = other ? localizeExportError(other, t).slice(0, 340) : ''
+        void showMissingAnkiCardNotice(plugin.app, review, t, audit, plugin.settings.Syntax, {
+            persist: kind => withFastScanReadLock(plugin, () =>
+                setIssuePreference(plugin.settings, kind, true, () => plugin.saveAllData())),
+            previewFile: path => { void waitForFastScanIdle(plugin).then(() => previewVaultExport(plugin, undefined, new Set([path]))) },
+            detail: [summary, groupSummary, extra, deferred ? t('Some files changed during export.', 'Часть файлов изменилась во время экспорта.') : ''].filter(Boolean).join('\n'),
+        })
+        return
     }
-    const duplicate = skip ? undefined : duplicates.values().next().value
-    if (!remaining.length && !deferred && duplicate === undefined) return
+    if (!remaining.length && !deferred && duplicate === undefined) {
+        if (groupSummary) {
+            const result = outcome === 'completed' ? completedSyncSummary(summary, t) :
+                [t('Sync incomplete.', 'Синхронизация не завершена.'), summary].filter(Boolean).join('\n')
+            showSyncResultNotice(result + '\n' + groupSummary, t, groupAudit)
+        }
+        return
+    }
     if (duplicate === undefined && remaining.length && remaining.every(message => /(?:^|\.md: )Anki Browse: ID \d+/iu.test(message))) {
         const message = remaining[0].replace(/^.+?\.md: /iu, '')
-        new Notice(localizeExportError(message, t) + (remaining.length > 1
-            ? t(` Other entries in the export report: ${remaining.length - 1}.`, ` Других записей в отчёте: ${remaining.length - 1}.`) : ''), 15000)
+        const detail = localizeExportError(message, t) + (remaining.length > 1
+            ? t(` Other entries in the export report: ${remaining.length - 1}.`, ` Других записей в отчёте: ${remaining.length - 1}.`) : '')
+        if (groupSummary) showSyncResultNotice([summary, detail, groupSummary].filter(Boolean).join('\n'), t, groupAudit)
+        else new Notice(detail, 15000)
         return
     }
     const firstError = remaining.find(message => unconfirmedCreations.has(message)) ??
@@ -2053,25 +2176,8 @@ function showExportIssues(plugin: MyPlugin, errors: readonly string[], deferred:
     }
     const firstPath = first && pathOf(first)
     const reviewPath = firstPath && first && fieldReviewIssue(first.slice(firstPath.length + 2)) ? firstPath : undefined
-    show(detail, deferred ? undefined : deckForMessages(remaining), duplicate, reviewPath)
-}
-
-function showExportIssueNotice(message: string, t: ReturnType<typeof uiFor>, audit?: () => void, reviewDuplicate?: () => void,
-    previewFile?: () => void): void {
-    if (typeof document === 'undefined' || !audit && !reviewDuplicate && !previewFile) {
-        new Notice(message, 9000)
-        return
-    }
-    const fragment = createFragment()
-    fragment.createDiv({ text: message, cls: 'rudonium-pre-line' })
-    const actions = fragment.createDiv({ cls: 'rudonium-notice-actions' })
-    const notice = new Notice(fragment, 15000)
-    const action = (label: string, run: () => void, primary = false) => {
-        const button = actions.createEl('button', { text: label, attr: { type: 'button' } })
-        if (primary) button.classList.add('mod-cta')
-        button.onclick = event => { event.stopPropagation(); notice.hide(); run() }
-    }
-    if (previewFile) action(t('Preview file export', 'Предпросмотр экспорта файла'), previewFile, true)
-    if (audit) action(t('Run Audit', 'Провести аудит'), audit, true)
-    if (reviewDuplicate) action(t('Review Duplicates', 'Проверить дубликаты'), reviewDuplicate)
+    const auditAction = groupAudit ?? (!reviewPath && audit ? () => audit(deferred ? undefined : deckForMessages(remaining)) : undefined)
+    showSyncResultNotice([t('Export to Anki', 'Экспорт в Anki'), summary, detail, groupSummary].filter(Boolean).join('\n'), t,
+        auditAction, duplicate === undefined ? undefined : () => openDuplicateIdReview(plugin, duplicate),
+        reviewPath ? () => { void waitForFastScanIdle(plugin).then(() => previewVaultExport(plugin, undefined, new Set([reviewPath]))) } : undefined)
 }

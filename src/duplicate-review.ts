@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Подготавливает данные для ручной проверки дублей. При изменении файла или несохранённого
+ * редактора прошлый результат индекса требует проверки.
+ */
 import { MarkdownView } from 'obsidian'
 import type { App, TFile } from 'obsidian'
 import { findIdMarkers, readDuplicateSources } from './duplicate-markers'

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Проверяет доступность файлов в папке, синхронизируемой облачным клиентом. Результат различает
+ * доступные локальные файлы и записи, для которых проверка чтения не удалась.
+ */
 import { checkedCount } from './sync-outcome'
 import { MarkdownView, Modal, Notice, TFile, TFolder } from 'obsidian'
 import { openObsidianFile } from './obsidian-navigation'

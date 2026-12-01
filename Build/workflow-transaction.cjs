@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Управляет блокировкой рабочей папки, переключением подготовленных результатов и откатом после
+ * сбоя. Сохранённое состояние позволяет определить, какая часть операции успела завершиться.
+ */
 "use strict";
 const fs = require("node:fs");
 const {cleanupTemporaryDirectory, hashFile, readDirectoryEntries, safePath} = require("./workflow-files.cjs");

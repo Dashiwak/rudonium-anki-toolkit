@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Определяет область синхронизации по правилам включения и исключения папок. Проверяйте вложенные
+ * каталоги, границы имён и преимущество явного исключения.
+ */
 import { TFolder } from 'obsidian'
 import type { TFile } from 'obsidian'
 import type MyPlugin from '../main'

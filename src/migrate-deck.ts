@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Читает формат Deck to Anki. При преобразовании сохраняйте пользовательские свойства YAML и
+ * отличайте служебные поля исходного плагина.
+ */
 import { parseYaml } from 'obsidian'
 import { frontmatterBounds } from './markdown-pipeline'
 import type { MigrationAdapter, MigrationCandidate } from './page-migration-context'

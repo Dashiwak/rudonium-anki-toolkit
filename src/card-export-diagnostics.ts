@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Привязывает замечания экспорта к Markdown-файлу, исходному диапазону и идентификатору. Здесь
+ * проверяют, какое сообщение и место в заметке получит пользователь.
+ */
+import { explicitNoteEndLine } from './card-format-presets'
 import { hasPageYamlIdText } from './page-frontmatter'
 import { activeCardMarkdown } from './archived-card'
 import { maskIdMarkerHtmlLiterals } from './id-marker-literals'
@@ -12,14 +17,16 @@ import { findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax, IdMarker } from './duplicate-markers'
 import { frontmatterBounds, makeSpanLookup, makeSpanOverlap } from './markdown-pipeline'
 import { uiDiagnostic } from './interface-language'
+import { fieldReviewIssue } from './sync-outcome'
+export { fieldReviewIssue } from './sync-outcome'
 import type { UiText } from './interface-language'
 import type { DuplicateAnkiCandidate, DuplicateSource } from './duplicate-preflight'
 
 export { isDuplicateFirstFieldErrorMessage } from './anki-transport'
 
 export type ExportCardIssueCode =
-    'missing-note-type' | 'unknown-note-type' | 'unrecognized-block' | 'missing-id' |
-    'unmatched-id' | 'duplicate-id' | 'duplicate-first-field' | 'unconfirmed-response' | 'protected-block' | 'conflicting-deck-directive'
+    'mismatched-note-type' | 'missing-note-type' | 'unknown-note-type' | 'unrecognized-block' | 'missing-id' |
+    'unmatched-id' | 'duplicate-id' | 'duplicate-first-field' | 'unconfirmed-response' | 'protected-block' | 'conflicting-deck-directive' | 'field-conflict' | 'anki-note-read'
 
 export interface ExportCardIssue {
     code: ExportCardIssueCode
@@ -78,7 +85,7 @@ interface CardInspection<T extends CardRange> {
 export function isExportCardIssue(value: unknown): value is ExportCardIssue {
     if (!value || typeof value !== 'object') return false
     const { code, line, message, id, deck, source, duplicateOrigin, otherSource, ankiCandidates } = value as Partial<ExportCardIssue>
-    return (code === 'missing-note-type' || code === 'unknown-note-type' || code === 'unrecognized-block' ||
+    return (code === 'field-conflict' || code === 'anki-note-read' || code === 'mismatched-note-type' || code === 'missing-note-type' || code === 'unknown-note-type' || code === 'unrecognized-block' ||
         code === 'missing-id' || code === 'unmatched-id' || code === 'duplicate-id' ||
         code === 'duplicate-first-field' || code === 'unconfirmed-response' || code === 'protected-block' ||
         code === 'conflicting-deck-directive') &&
@@ -109,8 +116,11 @@ function isDuplicateCandidate(value: DuplicateAnkiCandidate): boolean {
 export function exportCardIssueText(issue: ExportCardIssue, t: UiText): string {
     const id = issue.id
     switch (issue.code) {
+        case 'mismatched-note-type':
+        case 'field-conflict': return localizeExportError(issue.message, t)
+        case 'anki-note-read': return t(issue.message, `Не удалось прочитать данные записи Anki ${id ?? ''}. Проверьте поля и тип записи.`)
         case 'missing-id':
-            if (id !== undefined) return t(`Card with ID: ${id} was not found in Anki!`, `Карточка с ID: ${id} в Anki не найдена!`)
+            if (id !== undefined) return t(`Note ID ${id} was not found in the active Anki profile.`, `В открытом профиле Anki не найдена запись с ID ${id}.`)
             return t(issue.message, 'Карточка не найдена в открытом профиле Anki.')
         case 'missing-note-type': return t(issue.message, 'Укажите тип записи в блоке карточки.')
         case 'unknown-note-type': {
@@ -144,11 +154,17 @@ export function exportCardIssueText(issue: ExportCardIssue, t: UiText): string {
     }
 }
 
-/** Messages emitted by the one-way planner for values that require an explicit choice. */
-export function fieldReviewIssue(message: string): { id: string; field: string; reason: 'first' | 'both' | 'cards' } | undefined {
-    const match = /^Anki note (\d+), field “(.+)” (?:needs review: (no confirmed previous value is available|Obsidian and Anki both changed)\.|(may change its study cards)\.)/u.exec(message)
-    if (!match) return
-    return { id: match[1], field: match[2], reason: match[4] ? 'cards' : match[3].startsWith('no confirmed') ? 'first' : 'both' }
+/** Classify pre-write, note-specific planning errors. Missing rows, transport
+ * failures and verification errors after a write require explicit handling. */
+const modelMismatch = /^note (\d+) has model (.+), expected (.+)$/u
+
+export function exportPlanningIssue(message: string): { kind: 'fieldConflict' | 'ankiRead' | 'format'; code: ExportCardIssueCode; id: number } | undefined {
+    const field = fieldReviewIssue(message)
+    if (field) return { kind: 'fieldConflict', code: 'field-conflict', id: Number(field.id) }
+    const model = modelMismatch.exec(message)
+    if (model) return { kind: 'format', code: 'mismatched-note-type', id: Number(model[1]) }
+    const match = /^(?:notesInfo returned invalid fields, tags or cards for note |notesInfo did not return field .+ of note )(\d+)$/u.exec(message)
+    return match ? { kind: 'ankiRead', code: 'anki-note-read', id: Number(match[1]) } : undefined
 }
 
 export function localizeExportError(error: string, t: UiText): string {
@@ -157,6 +173,8 @@ export function localizeExportError(error: string, t: UiText): string {
     const withPath = /^(.+?\.md):\s+([\s\S]*)$/i.exec(clean)
     if (withPath) return `${withPath[1]}: ${localizeExportError(withPath[2], t)}`
     if (clean.startsWith('Anki Browse: ID ') || clean.startsWith('Deck type unverified: ')) return uiDiagnostic(clean, t)
+    const model = modelMismatch.exec(clean)
+    if (model) return `Тип записи Anki ${model[1]} — «${model[2]}». В Markdown указан тип «${model[3]}».`
     const review = fieldReviewIssue(clean)
     if (review) {
         const why = review.reason === 'cards' ? 'Изменение может повлиять на учебные карточки.' :
@@ -164,7 +182,7 @@ export function localizeExportError(error: string, t: UiText): string {
         return `Anki ID ${review.id}, поле «${review.field}». ${why} Проверьте поле в предпросмотре экспорта.`
     }
     const missing = /^Anki note (\d+) was not found\b/.exec(clean)
-    if (missing) return `Карточка с ID: ${missing[1]} в Anki не найдена!`
+    if (missing) return `В открытом профиле Anki не найдена запись с ID ${missing[1]}.`
     const duplicate = /^Duplicate Anki note ID (\d+) in (.+)\. Keep the ID in one source\.?$/.exec(clean)
     if (duplicate) return `ID Anki ${duplicate[1]} встречается несколько раз: ${duplicate[2]}. Оставьте его в одном исходном блоке.`
     const filtered = /^(.+) is a filtered deck\./.exec(clean)
@@ -481,11 +499,11 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
             let type: string | undefined
             while (after < rows.length) {
                 const next = rows[after].text.trim()
-                if (next === start || end && next === end) break
+                if (next === start || explicitNoteEndLine(rows[after].text, end, start)) break
                 if (type === undefined && next) type = next
                 after++
             }
-            if (rows[after]?.text.trim() === end) after++
+            if (explicitNoteEndLine(rows[after]?.text, end, start)) after++
             const finish = rows[after]?.offset ?? text.length
             flagBlock(row, offset, finish, type, start)
             index = Math.max(index, after - 1)

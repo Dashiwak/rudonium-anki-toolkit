@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Проверяет написание метки приостановки и отличает её от обычного текста. Примеры кода, цитаты и
+ * списки могут содержать такое же слово.
+ */
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 
 export type SuspendSelection = 'all' | readonly number[]

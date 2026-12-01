@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Проверяет строки Markdown и возвращает диапазоны для подсветки. Для нового предупреждения
+ * добавьте пример корректного похожего текста, на котором подсветка отсутствует.
+ */
+import { explicitNoteEndLine } from './card-format-presets'
 import { parseAnkiIdMarker } from './anki-id-marker'
 export interface EditorWarningLine {
     number: number
@@ -78,7 +83,7 @@ export function inspectEditorCardLines(lines: readonly EditorWarningLine[], opti
         }
 
         if (options.begin && trimmed === options.begin) readingBlock = true
-        if (options.end && trimmed === options.end) readingBlock = false
+        if (explicitNoteEndLine(line.text, options.end, options.begin)) readingBlock = false
         if (readingBlock || explicitInline || hasNext && linkedBullet.test(line.text) && idLine.test(after.text)) {
             for (const match of line.text.matchAll(/!\[\[([^\]\r\n]+)\]\]|!\[[^\]\r\n]*\]\((<[^>\r\n]+>|[^\s)]+)\)/gu)) {
                 const target = (match[1]?.split('|', 1)[0] ?? match[2]?.replace(/^<|>$/g, '') ?? '').trim()

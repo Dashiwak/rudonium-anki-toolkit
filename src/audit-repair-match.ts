@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Ищет кандидатов на восстановление связи по содержанию и модели. Если подходят несколько записей,
+ * результат должен сохранить неоднозначность для ручного выбора.
+ */
 import { pageYamlId } from './page-frontmatter'
 import { pageFooterId, parseAnkiIdMarker } from './anki-id-marker'
 import { MarkdownView } from 'obsidian'

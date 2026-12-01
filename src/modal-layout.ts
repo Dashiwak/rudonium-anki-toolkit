@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Добавляет к окну общую кнопку изменения размера. Состояние прокрутки и доступное название кнопки
+ * обновляются вместе с видимым размером.
+ */
 import { setIcon } from 'obsidian'
 import type { Modal } from 'obsidian'
 import type { UiText } from './interface-language'

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Разбирает строки с идентификаторами Anki и необязательной датой. Для нового синтаксиса нужны
+ * примеры чтения, записи и повторного чтения того же номера.
+ */
 import { hasPageYamlIdText, mayHavePageTag, pageControlStart, pageHeading, pageTextSpan, pageYamlId, yamlBounds } from './page-frontmatter'
 import { findPageAnswerBoundary, maskIdMarkerHtmlLiterals, pageAnswerEnd, signedPageIdLines } from './id-marker-literals'
 
@@ -154,7 +158,8 @@ export function pageIdDatePatch(text: string, id: number, date: string) {
 
 /** Marks come from the source index. Only the IDs allowed by the verified operation may be changed. */
 export function dateLinkedMarkers(text: string, markers: readonly { id: number; line: number }[],
-    ids: ReadonlySet<number>, today: string, accept?: (id: number, line: number, before: string, after: string) => boolean): string {
+    ids: ReadonlySet<number>, today: string, accept?: (id: number, line: number, before: string, after: string,
+        markerBefore: string, markerAfter: string) => boolean): string {
     const changes = new Map<number, number>()
     for (const mark of markers) if (ids.has(mark.id)) changes.set(mark.line, mark.id)
     if (!changes.size) return text
@@ -165,7 +170,14 @@ export function dateLinkedMarkers(text: string, markers: readonly { id: number; 
         const id = changes.get(line++)
         if (id === undefined) continue
         const patch = yaml?.line === line - 1 && yaml.id === id ? pageIdDatePatch(text, id, today) : idDatePatch(row[0].replace(/[\r\n]+$/u, ''), id, today, row.index)
-        if (!patch || accept && !accept(id, line - 1, text.slice(patch.start, patch.end), patch.text)) continue
+        if (!patch) continue
+        if (accept) {
+            // A bare date (or an empty insertion in YAML) cannot identify a note.
+            // Capture the entire marker line at the same instant as the byte patch.
+            const marker = row[0].replace(/[\r\n]+$/u, '')
+            const after = marker.slice(0, patch.start - row.index) + patch.text + marker.slice(patch.end - row.index)
+            if (!accept(id, line - 1, text.slice(patch.start, patch.end), patch.text, marker, after)) continue
+        }
         parts.push(text.slice(copied, patch.start), patch.text)
         copied = patch.end
     }

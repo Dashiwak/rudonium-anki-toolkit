@@ -2,12 +2,16 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Читает имя активного профиля через AnkiConnect и сравнивает его с ожидаемым. Используйте эту
+ * проверку перед записью, поскольку один и тот же номер записи возможен в разных коллекциях.
+ */
 import type MyPlugin from '../main'
 import * as AnkiConnect from './anki'
 import { withAnkiDeadline } from './anki-transport'
 import type { UiText } from './interface-language'
 
-type ProfileProblem = 'unconfigured' | 'mismatch' | 'unreachable' | 'unavailable' | 'unsupported' | 'changed'
+type ProfileProblem = 'unconfigured' | 'mismatch' | 'unreachable' | 'unavailable' | 'unsupported' | 'changed' | 'setup'
 
 export class AnkiProfileError extends Error {
     constructor(readonly reason: ProfileProblem, readonly expected?: string, readonly actual?: string) {
@@ -17,6 +21,7 @@ export class AnkiProfileError extends Error {
             unreachable: 'Cannot connect to Anki. Start desktop Anki. If it is already open, check that AnkiConnect is enabled and try again.',
             unavailable: 'Anki has no open profile that could be confirmed. Open the expected profile and try again.',
             unsupported: 'This AnkiConnect installation cannot report the active profile. Update AnkiConnect, restart Anki and try again.',
+            setup: 'Review this Anki profile in Quick Start before syncing.',
             changed: 'The expected Anki profile changed after the operation was prepared. Start again.',
         }
         super(messages[reason])
@@ -32,6 +37,9 @@ export function profileProblemText(error: AnkiProfileError, t: UiText): string {
         case 'mismatch':
             return t('Open the expected profile in Anki and check again.',
                 'Откройте в Anki привязанный профиль и повторите проверку.')
+        case 'setup':
+            return t('Save this profile’s deck and note types in Quick Start, then sync again.',
+                'Сохраните колоду и типы записей этого профиля в быстром старте, затем повторите синхронизацию.')
         case 'changed':
             return t('The Anki profile or its binding changed. Check the profile again before restarting the operation.',
                 'Профиль Anki или его привязка изменились. Повторно проверьте профиль перед запуском операции.')
@@ -105,5 +113,6 @@ export async function requireExpectedAnkiProfile(plugin: MyPlugin, pinned?: stri
         throw new AnkiProfileError('changed', target ?? actual)
     }
     if (locked && expected === undefined) throw new AnkiProfileError('unconfigured', undefined, actual)
+    plugin.checkSetupProfile?.(actual)
     return actual
 }

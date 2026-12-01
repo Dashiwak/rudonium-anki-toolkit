@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Обрабатывает ожидание ответа AnkiConnect. После истечения времени запись на стороне Anki ещё
+ * может завершиться, поэтому повторную отправку отделяют от подтверждения результата.
+ */
 export const pendingAnkiWriteMessage = 'AnkiConnect is still processing a previous write. Check Anki and retry after the connection settles.'
 
 const pendingWrites = new WeakMap<object, Promise<unknown>>()

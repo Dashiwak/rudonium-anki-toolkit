@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает предлагаемые изменения и замечания по конкретным записям. Кнопки должны передавать
+ * исходный путь и ID именно той строки, которую пользователь открыл.
+ */
 import { Modal, Notice, TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import type { ExportDeckMove, ExportFieldPreview, OneWayFieldConflict } from './anki-delta'
@@ -12,6 +16,7 @@ import { exportCardIssueText, exportCardSourceDigest, isDuplicateFirstFieldError
 import type { ExportCardIssue } from './card-export-diagnostics'
 import { findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
+import { exportIssueKind, skippedExportNotes, type SyncIssueKind } from './sync-outcome'
 import { englishUi } from './interface-language'
 import type { UiText } from './interface-language'
 import { openObsidianFile, ReviewModal } from './obsidian-navigation'
@@ -164,8 +169,27 @@ async function openExportCardSource(app: App, path: string, issue: ExportCardIss
         })
         return
     }
+    // Re-read the live editor when navigating a missing note. Another card may
+    // now occupy the original line after a paste, edit, or external file sync.
+    if (issue.code === 'missing-id' && id !== undefined) {
+        await openObsidianFile(app, path, origin, editor => {
+            const matches = findIdMarkers(editor.getValue(), syntax).filter(marker => marker.id === id)
+            if (matches.length !== 1) throw new Error(t(
+                `Cannot locate a unique marker for note ID ${id} in this file. Run the audit again.`,
+                `Не удалось однозначно найти в этом файле маркер записи с ID ${id}. Повторите аудит.`))
+            const marker = matches[0]
+            const line = marker.line - 1
+            const from = { line, ch: marker.column }
+            const text = editor.getLine(line)
+            const end = text.indexOf(String(id), marker.column)
+            const to = { line, ch: end >= 0 ? end + String(id).length : text.length }
+            editor.setSelection(from, to)
+            editor.scrollIntoView({ from, to }, true)
+        })
+        return
+    }
     if (!source || id === undefined) {
-        await openAuditSource(app, { path, line: issue.line, id }, origin, t)
+        await openAuditSource(app, { path, line: issue.line, id }, origin, t, syntax)
         return
     }
     const file = app.vault.getAbstractFileByPath(path)
@@ -177,12 +201,13 @@ async function openExportCardSource(app: App, path: string, issue: ExportCardIss
     const columnShift = marker && source.markerColumn !== undefined ? marker.column - source.markerColumn : 0
     await openAuditSource(app, { path, id, line: source.line + lineShift, endLine: source.endLine + lineShift,
         markerLine: issue.line + lineShift, startColumn: source.startColumn + (source.line === issue.line ? columnShift : 0),
-        endColumn: source.endColumn + (source.endLine === issue.line ? columnShift : 0) }, origin, t)
+        endColumn: source.endColumn + (source.endLine === issue.line ? columnShift : 0) }, origin, t, syntax)
 }
 
 class CardIssueNotice extends Notice {
     onDismiss?: () => void
     dismissed = false
+    acting = false
 
     hide(): void {
         if (this.dismissed) return
@@ -193,30 +218,33 @@ class CardIssueNotice extends Notice {
     }
 }
 
-const activeMissing = new WeakMap<App, CardIssueNotice>()
+const activeMissing = new WeakMap<App, () => void>()
 
 export function dismissMissingCardReview(app: App): void {
-    activeMissing.get(app)?.hide()
+    activeMissing.get(app)?.()
 }
 
 type NoticeButton = readonly [label: string, action?: () => void | Promise<void>, keepOpen?: boolean]
 
 function showCardNotice(path: string, issue: ExportCardIssue, t: UiText, details: string | undefined,
-    buttons: readonly NoticeButton[], duration = 15000): CardIssueNotice {
+    buttons: readonly NoticeButton[], duration = 15000, more: readonly NoticeButton[] = []): CardIssueNotice {
     const fragment = createFragment()
     fragment.createEl('strong', { text: exportCardIssueText(issue, t) })
     fragment.createDiv({ text: cardIssueLocation(path, issue, t), cls: 'rudonium-wrap-anywhere' })
     if (details) fragment.createEl('small', { text: details })
     const actions = fragment.createDiv({ cls: 'rudonium-notice-actions' })
     const notice = new CardIssueNotice(fragment, duration)
-    for (const [label, action, keepOpen] of buttons) {
-        const button = actions.createEl('button', { text: label, attr: { type: 'button' } })
+    const menu = more.length ? actions.createEl('details') : undefined
+    if (menu) menu.createEl('summary', { text: t('More', 'Ещё') })
+    for (const [index, [label, action, keepOpen]] of [...buttons, ...more].entries()) {
+        const parent = index < buttons.length ? actions : menu!
+        const button = parent.createEl('button', { text: label, attr: { type: 'button' } })
         if (label === t('Review Repair', 'Исправить запись') || label === t('Run Audit', 'Провести аудит')) button.className = 'mod-cta'
         button.onclick = async event => {
             event.stopPropagation()
             if (button.disabled || notice.dismissed) return
             button.disabled = true
-            if (!keepOpen) notice.hide()
+            if (!keepOpen) { notice.acting = true; notice.hide() }
             try { await action?.() }
             finally { if (keepOpen) button.disabled = false }
         }
@@ -236,7 +264,7 @@ function showNoticeSource(app: App, path: string, issue: ExportCardIssue, t: UiT
         .catch(error => { new Notice(localizeExportError(String(error), t)) })
 }
 
-interface ReportedCard { path: string; issue: ExportCardIssue; deck?: string }
+export interface ReportedCard { path: string; issue: ExportCardIssue; deck?: string }
 
 export interface ExportRepairTarget {
     id: number
@@ -245,23 +273,83 @@ export interface ExportRepairTarget {
     scopeSignature?: string
 }
 
+/**
+ * Keep exactly one decision on screen. Buttons in “More” affect the rest of
+ * this run or future runs. A user dismissal or starting an audit pauses the
+ * caller; the scanner may resume only after an explicit skip decision.
+ */
 export function showMissingAnkiCardNotice(app: App, cards: readonly ReportedCard[], t: UiText,
-    repair?: (deck: string | undefined, target: ExportRepairTarget) => void, syntax?: DuplicateMarkerSyntax): void {
+    audit?: (deck?: string) => void, syntax?: DuplicateMarkerSyntax,
+    options: { previewFile?: (path: string) => void; persist?: (kind: SyncIssueKind) => Promise<void>; detail?: string; summary?: boolean; skipRest?: () => void } = {}): Promise<boolean> {
     dismissMissingCardReview(app)
-    let index = 0
-    const next = () => {
-        const card = cards[index++]
-        if (!card) return
-        const { path, issue } = card
-        const buttons: NoticeButton[] = [[t('Show Note', 'Показать запись'), showNoticeSource(app, path, issue, t, syntax), true]]
-        const id = issue.id
-        if (repair && id !== undefined) buttons.push([t('Review Repair', 'Исправить запись'), () => repair(issue.deck ?? card.deck, { id, path })])
-        buttons.push([t('Skip', 'Пропустить'), next], [t('Skip All', 'Пропустить все')])
-        const notice = showCardNotice(path, issue, t, undefined, buttons, 0)
-        activeMissing.set(app, notice)
-        notice.onDismiss = () => { if (activeMissing.get(app) === notice) activeMissing.delete(app) }
-    }
-    next()
+    if (!cards.length) return Promise.resolve(true)
+    return new Promise(resolve => {
+        let visible: CardIssueNotice | undefined
+        const finish = (continueScan: boolean) => {
+            if (activeMissing.get(app) !== cancel) return
+            activeMissing.delete(app)
+            visible?.hide()
+            resolve(continueScan)
+        }
+        const cancel = () => finish(false)
+        activeMissing.set(app, cancel)
+        const skipped = new Map<string, ExportCardIssue[]>()
+        const remember = ({ path, issue }: ReportedCard) => {
+            let issues = skipped.get(path)
+            if (!issues) skipped.set(path, issues = [])
+            issues.push(issue)
+        }
+        const summary = () => skippedExportNotes(new Set(), skipped, 0, t) + ' ' +
+            t('Obsidian and Anki may be out of sync.', 'Данные в Obsidian и Anki могут различаться.')
+        let pending = [...cards]
+        const next = () => {
+            const card = pending.shift()
+            if (!card) {
+                if (options.summary !== false) new Notice([summary(), options.detail].filter(Boolean).join('\n'), 10000)
+                finish(true)
+                return
+            }
+            const { path, issue } = card
+            const buttons: NoticeButton[] = [[t('Show Note', 'Показать запись'), showNoticeSource(app, path, issue, t, syntax), true]]
+            if (issue.code === 'field-conflict' && options.previewFile) buttons.unshift([
+                t('Preview file export', 'Предпросмотр экспорта файла'), () => { finish(false); options.previewFile!(path) },
+            ])
+            if (audit) buttons.push([t('Run Audit', 'Провести аудит'), () => { finish(false); audit(issue.deck ?? card.deck) }])
+            buttons.push([t('Skip', 'Пропустить'), () => { remember(card); next() }])
+            const more: NoticeButton[] = [[t('Skip All', 'Пропустить всё'), () => {
+                options.skipRest?.()
+                remember(card)
+                for (const other of pending) remember(other)
+                pending = []
+                next()
+            }]]
+            const kind = exportIssueKind(issue)
+            const persist = options.persist
+            if (kind && persist) more.push([t('Always skip this type', 'Всегда пропускать этот тип'), async () => {
+                try { await persist(kind) }
+                catch (error) {
+                    if (activeMissing.get(app) === cancel) { finish(false); new Notice(localizeExportError(String(error), t)) }
+                    return
+                }
+                if (activeMissing.get(app) !== cancel) return
+                remember(card)
+                pending = pending.filter(other => {
+                    if (exportIssueKind(other.issue) !== kind) return true
+                    remember(other)
+                    return false
+                })
+                next()
+            }])
+            const detail = [skipped.size ? summary() : '', options.detail].filter(Boolean).join('\n')
+            const notice = showCardNotice(path, issue, t, detail, buttons, 0, more)
+            visible = notice
+            notice.onDismiss = () => {
+                visible = undefined
+                if (!notice.acting) finish(false)
+            }
+        }
+        next()
+    })
 }
 
 export function showDuplicateFirstFieldNotice(app: App, cards: readonly ReportedCard[], t: UiText,

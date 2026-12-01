@@ -1,3 +1,7 @@
+/**
+ * Описывает хранимые настройки и подготовленные данные разбора. После добавления параметра
+ * согласуйте его тип, начальное значение и чтение из старой версии.
+ */
 import { FIELDS_DICT } from './field-interface'
 import { AnkiConnectNote } from './note-interface'
 
@@ -10,11 +14,13 @@ export interface PluginSettings {
     PAGE_MODEL?: string
     PAGE_ID_LOCATION?: "heading" | "yaml" | "after-answer"
     AUDIT_READ_ONLY?: boolean
+    SYNC_CHANGE_HISTORY_LIMIT?: number
     SYNC_CHANGE_HISTORY?: boolean
     BIDIRECTIONAL_SYNC?: boolean
     BIDIRECTIONAL_PREVIEW?: boolean
     BIDIRECTIONAL_CONFLICT_POLICY?: "latest" | "skip"
     SKIP_SYNC_ERRORS?: boolean
+    SKIP_SYNC_ISSUES?: import("../sync-outcome").SyncIssuePreferences["SKIP_SYNC_ISSUES"]
     LEGACY_IGNORED_FILE_GLOBS?: string[]
     SYNC_FOLDER_PROFILES?: import("../sync-profiles").SyncFolderProfile[]
     ACTIVE_SYNC_FOLDER_PROFILE?: string
@@ -24,6 +30,9 @@ export interface PluginSettings {
     IMAGE_OPTIMIZATION?: import("../image-optimizer").ImageOptimizationSettings
     VAULT_BACKUP?: import("../vault-backup").BackupSettings
     ARCHIVE_TRANSFER?: import("../archive-settings").ArchiveTransferSettings
+    // These are Anki collection names. Folder profiles select paths in the vault independently.
+    ACTIVE_SETUP_PROFILE?: string
+    ANKI_PROFILE_SETUPS?: Record<string, import('../first-connection').ProfileSetup>
     EXPECTED_ANKI_PROFILE?: string
     REQUIRE_ANKI_PROFILE?: boolean
     EDITOR_CARD_WARNINGS?: boolean

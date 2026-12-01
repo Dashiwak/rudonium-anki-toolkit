@@ -1,3 +1,7 @@
+/**
+ * Преобразует найденный фрагмент исходника в поля конкретной записи Anki. Блочный, встроенный и
+ * заданный выражением форматы по-разному определяют границы значений.
+ */
 /*Manages parsing notes into a dictionary formatted for AnkiConnect.
 
 Input must be the note text.

@@ -24,7 +24,18 @@ async function screen(settings = {}) {
         setName(name) { this.name = name; return this }
         setDesc(desc) { this.desc = desc; return this }
         addDropdown(cb) { cb(this.dropdown = new Control()); return this }
-        addToggle(cb) { cb(this.toggle = new Control()); return this }
+        addToggle(cb) {
+            const toggle = this.toggle = new Control()
+            toggle.value = false
+            toggle.setValue = function (value) {
+                if (this.value !== value) {
+                    this.value = value
+                    this.change?.(value)
+                }
+                return this
+            }
+            cb(toggle); return this
+        }
         addText(cb) { cb(this.text = new Control()); return this }
         addButton(cb) { cb(this.button = new Control()); return this }
     }
@@ -43,25 +54,25 @@ async function screen(settings = {}) {
     return { rows, notices, plugin, api, opened: () => opened, saved: () => saved, fail: () => { error = true } }
 }
 
-test('Renaming a suspension marker previews literal ordinals, retains aliases and saves only on request', async () => {
+test('Renaming a suspension marker previews literal ordinals, retains aliases and saves on blur', async () => {
     const state = await screen()
     const [row] = state.rows
     assert.equal(row.text.value, 'SUSPEND')
-    assert.equal(row.button.disabled, true)
-    row.text.change('REMOVE')
-    assert.equal(row.button.disabled, true)
-    row.text.change('ПАУЗА[x]')
-    assert.equal(row.button.disabled, false)
+    assert.equal(row.button, undefined)
+    row.text.setValue('REMOVE')
+    await row.text.blur()
+    assert.equal(row.text.value, 'SUSPEND')
+    row.text.setValue('ПАУЗА[x]').change('ПАУЗА[x]')
     assert.match(row.desc, /ПАУЗА\[x\]_2/u)
     assert.equal(state.plugin.settings.Syntax['Suspend Line'], undefined)
-    await row.button.click()
+    await row.text.blur()
     assert.equal(state.saved().checkpoint, 'keep')
     assert.equal(state.saved().settings.Syntax['Suspend Line'], 'ПАУЗА[x]')
     assert.deepEqual(JSON.parse(state.plugin.settings.Syntax['Suspend Line Aliases']), ['SUSPEND'])
     assert.equal(state.api.allowSyntaxEdit(state.plugin, 'Delete Note Line', 'ПАУЗА[x]'), false)
     assert.equal(state.api.allowSyntaxEdit(state.plugin, 'Delete Note Line', 'SUSPEND'), false)
-    row.text.change('SUSPEND')
-    await row.button.click()
+    row.text.setValue('SUSPEND')
+    await row.text.blur()
     assert.deepEqual(JSON.parse(state.plugin.settings.Syntax['Suspend Line Aliases']), ['ПАУЗА[x]'])
 })
 
@@ -143,6 +154,8 @@ test('Existing removal preferences survive upgrade, marking disarms page trash a
     const [, , mode, pages] = s.rows
     assert.equal(mode.dropdown.value, 'remove')
     assert.equal(pages.toggle.value, true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(s.saved().settings, {})
     await mode.dropdown.change('mark')
     assert.equal(s.saved().settings.MARK_DELETED_BLOCKS, true)
     assert.equal(s.saved().settings.CLEAN_DELETED_BLOCKS, false)

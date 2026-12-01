@@ -15,7 +15,10 @@ class Element {
         this.value = options.value ?? ''
         this.classList = createClassList()
         this.children = []
+        this.ownerDocument = { defaultView: { getComputedStyle: () => ({ lineHeight: '20px' }) } }
+        this.clientHeight = 80
     }
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end }
     empty() { this.children = [] }
     createEl(tag, options) {
         const child = new Element(tag, options)
@@ -48,8 +51,8 @@ async function fixture(plan, lang = 'en') {
     }
     class Modal {
         constructor(app) { this.app = app; this.modalEl = this.contentEl = new Element('main'); this.titleEl = new Element('h2') }
-        open() { state.modal = this; this.onOpen() }
-        close() { this.onClose() }
+        open() { this.parent = state.modal; state.modal = this; this.onOpen() }
+        close() { state.modal = this.parent; this.onClose?.() }
     }
     const api = {
         TFile, Modal, FuzzySuggestModal, AnkiSourceRestoreError, installModalLayout() {}, uiDiagnostic: error => error.message,
@@ -57,9 +60,12 @@ async function fixture(plan, lang = 'en') {
         isSyncAuditReportPath: path => path === 'report.md', setIcon: (button, icon) => { button.icon = icon },
         prepareAnkiSourceRestore: async (_plugin, _id, _profile, options) => {
             state.prepared.push(options.path)
+            if (state.pendingRead) await state.pendingRead
             if (state.error) throw Error(state.error)
             return state.plan
         },
+        restoreFileText: current => Array.from({ length: current.maxLine }, (_, i) => i + 1 < current.maxLine ? 'row ' + (i + 1) : '').join('\n'),
+        openNoteTypeRuleSettings: (_plugin, done) => { state.rulesClosed = done },
         restoreInsertionContext: (current, line) => Number.isSafeInteger(line) && line > 0 && line <= current.maxLine
             ? { before: line > 1 ? [`previous ${line - 1}`] : [], after: line < current.maxLine ? [`following ${line}`] : [],
                 blockLine: line === 1 ? 1 : line + 1 } : undefined,
@@ -77,20 +83,20 @@ async function fixture(plan, lang = 'en') {
         if (state.copyError) throw Error('Clipboard unavailable')
         state.copied.push(text)
     } } } }
-    const modules = await load(['anki-source-restore-ui', 'copy-block'], api, {}, globals)
-    const plugin = { app: { vault: { getMarkdownFiles: () => [new TFile(path), new TFile('Work/Other.md'), new TFile('report.md')] } }, settings: {} }
+    const modules = await load(['anki-source-restore-ui', 'copy-block', 'note-type-rules'], api, {}, globals)
+    const plugin = { app: { vault: { getMarkdownFiles: () => [new TFile(path), new TFile('Work/Other.md'), new TFile('report.md')] } }, fields_dict: { EnDic26: ['-FW'], Basic: ['Front', 'Back'] }, settings: { NOTE_TYPE_RULE_MODELS: ['EnDic26', 'Basic'] } }
     modules['anki-source-restore-ui'].openAnkiSourceRestore(plugin, ready.id, ready.profile, 'Dictionary',
         () => { state.restored++ }, () => {})
     await settle()
     const nodes = () => state.modal.contentEl.nodes()
-    return { state, element: tag => nodes().find(el => el.tag === tag), find: text => nodes().find(el => el.text === text || el.attrs['aria-label'] === text),
+    return { state, element: tag => nodes().find(el => el.tag === tag && !el.attrs.readonly), find: text => nodes().find(el => el.text === text || el.attrs['aria-label'] === text),
         button: label => nodes().find(el => el.tag === 'button' && (el.text === label || el.attrs['aria-label'] === label)) }
 }
 
 test('edits, copies, previews the chosen line, opens the verified Anki note and adds exactly once', async () => {
     const { state, find, element, button } = await fixture({ ...ready, tags: ['2col', 'vocabulary'] })
     assert.equal(state.modal.titleEl.text, 'Restore Note in Obsidian')
-    assert.ok(find('Note type · EnDic26'))
+    assert.equal(element('select').value, 'EnDic26')
     assert.ok(find('Tags · 2col, vocabulary'))
     assert.ok(find('Destination · ' + path))
     const input = element('input')
@@ -98,8 +104,10 @@ test('edits, copies, previews the chosen line, opens the verified Anki note and 
     assert.ok(find('Insert note here · line 23'))
     input.value = '7'
     input.oninput()
-    assert.ok(find('previous 6'))
-    assert.ok(find('following 7'))
+    const fileView = find('Destination file contents')
+    assert.ok(fileView.value.startsWith('row 1\n'))
+    assert.equal(fileView.value.slice(fileView.selectionStart, fileView.selectionEnd), 'row 7')
+    assert.ok(fileView.scrollTop > 0)
     input.value = '23'
     input.oninput()
     assert.equal(button('Add').disabled, true)
@@ -131,7 +139,7 @@ test('manual review keeps editable Markdown and clipboard fallback; no tags labe
     assert.equal(state.modal.titleEl.text, 'Восстановить запись в Obsidian')
     assert.equal(find('Проверьте поле «-L».').attrs.role, 'status')
     assert.equal(element('details'), undefined)
-    assert.ok(find('Тип записи · EnDic26'))
+    assert.equal(element('select').value, 'EnDic26')
     assert.ok(!state.modal.contentEl.nodes().some(el => el.text?.startsWith('Теги')))
     assert.equal(element('textarea').value, block)
     assert.equal(button('Добавить').disabled, false)
@@ -224,4 +232,160 @@ test('refresh adopts updated Anki fields when the user has not edited the draft'
     button('Refresh Preview').onclick()
     await settle()
     assert.equal(element('textarea').value, state.plan.block)
+})
+
+
+test('selecting a cursor line in the full file viewer preserves the draft and updates the insertion point', async () => {
+    const { state, element, find, button } = await fixture(ready)
+    const editor = element('textarea')
+    editor.value = block + ' draft change'
+    editor.oninput()
+    button('Open Current File').onclick()
+    const full = find('Destination file contents')
+    full.selectionStart = full.selectionEnd = full.value.indexOf('row 11') + 3
+    full.onkeyup()
+    assert.ok(find('Cursor · line 11'))
+    button('Use This Line').onclick()
+    assert.equal(element('input').value, '11')
+    assert.equal(element('textarea').value, editor.value)
+    const small = find('Destination file contents')
+    small.selectionStart = small.selectionEnd = small.value.indexOf('row 2')
+    small.onclick()
+    assert.equal(element('input').value, '2')
+    button('Copy Note ID').onclick()
+    await settle()
+    assert.deepEqual(state.copied, [String(ready.id)])
+    assert.equal(state.commits, 0)
+})
+
+test('saved types open in the shared editor; a different model cannot claim a verified note ID until rechecked', async () => {
+    const { state, element, button } = await fixture(ready)
+    const model = element('select')
+    assert.deepEqual(model.children.map(el => el.value), ['EnDic26', 'Basic'])
+    model.value = 'Basic'
+    model.onchange()
+    assert.equal(button('Add').disabled, true)
+    button('Note Type Settings').onclick()
+    state.rulesClosed()
+    await settle()
+    assert.equal(button('Add').disabled, true)
+    state.plan = { ...ready, modelName: 'Basic', block: 'START\nBasic\nFront: X\nID: 1778136066587\nEND' }
+    button('Recheck Note Type').onclick()
+    await settle()
+    assert.equal(button('Add').disabled, false)
+    assert.equal(element('textarea').value, state.plan.block)
+    assert.equal(state.commits, 0)
+})
+
+test('a failed refresh preserves the chosen insertion line when the same file is available again', async () => {
+    const {state, element, button} = await fixture(ready)
+    const line = element('input')
+    line.value = '5'
+    line.oninput()
+    state.commitError = {code: 'stale', message: 'Anki note changed.'}
+    button('Add').onclick()
+    await settle()
+    state.error = 'Anki offline'
+    button('Refresh Preview').onclick()
+    await settle()
+    state.error = undefined
+    state.commitError = undefined
+    button('Refresh Preview').onclick()
+    await settle()
+    assert.equal(element('input').value, '5')
+    button('Add').onclick()
+    await settle()
+    assert.equal(state.saved[0], 5)
+})
+
+test('a refreshed note and a manually edited draft are both shown before choosing the saved text', async () => {
+    const {state, element, find, button} = await fixture(ready)
+    const editor = element('textarea')
+    const mine = block.replace('LOOK YOUNG', 'my edits')
+    editor.value = mine
+    editor.oninput()
+    state.commitError = {code: 'stale', message: 'Anki note changed.'}
+    button('Add').onclick()
+    await settle()
+    state.commitError = undefined
+    const updated = block.replace('LOOK YOUNG', 'updated in Anki')
+    state.plan = {...ready, block: updated}
+    button('Refresh Preview').onclick()
+    await settle()
+    assert.equal(element('textarea').value, mine)
+    assert.equal(button('Add').disabled, true)
+    assert.ok(find(updated))
+    button('Keep Edited Draft').onclick()
+    assert.equal(button('Add').disabled, false)
+    button('Add').onclick()
+    await settle()
+    assert.equal(state.saved[1], mine)
+})
+
+test('a changed Anki note type keeps the previous edits available to copy before using the fresh draft', async () => {
+    const {state, element, button} = await fixture(ready)
+    const mine = block.replace('LOOK YOUNG', 'keep my changes')
+    element('textarea').value = mine
+    element('textarea').oninput()
+    const select = element('select')
+    select.value = 'Basic'
+    select.onchange()
+    const fresh = 'START\nBasic\nFront: new in Anki\nID: 1778136066587\nEND'
+    state.plan = {...ready, modelName: 'Basic', block: fresh}
+    button('Recheck Note Type').onclick()
+    await settle()
+    assert.equal(element('textarea').value, mine)
+    assert.equal(button('Add').disabled, true)
+    assert.equal(button('Keep Edited Draft'), undefined)
+    button('Copy Markdown').onclick()
+    await settle()
+    assert.deepEqual(state.copied, [mine])
+    button('Use Refreshed Draft').onclick()
+    assert.equal(element('textarea').value, fresh)
+    assert.equal(button('Add').disabled, false)
+})
+
+test('a stale Add control cannot submit again after the completed write', async () => {
+    const {state, button} = await fixture(ready)
+    const add = button('Add')
+    add.onclick()
+    await settle()
+    add.onclick()
+    await settle()
+    assert.equal(state.commits, 1)
+    assert.equal(state.restored, 1)
+})
+
+test('closing a restore window ignores a delayed response to a new destination request', async () => {
+    const {state, button} = await fixture(ready)
+    const modal = state.modal
+    let finishRead
+    state.pendingRead = new Promise(resolve => { finishRead = resolve })
+    button('Choose Another File').onclick()
+    state.picker.onChooseItem(state.picker.getItems()[1])
+    assert.equal(state.prepared.at(-1), 'Work/Other.md')
+    button('Cancel').onclick()
+    finishRead()
+    await settle()
+    assert.equal(state.modal, undefined)
+    assert.deepEqual(modal.contentEl.children, [])
+    assert.equal(state.commits, 0)
+})
+
+test('undoing all local draft edits lets a refresh use the current Anki fields', async () => {
+    const {state, element, button} = await fixture(ready)
+    const editor = element('textarea')
+    editor.value = block + ' accidental edit'
+    editor.oninput()
+    editor.value = block
+    editor.oninput()
+    state.commitError = {code: 'stale', message: 'Anki note changed.'}
+    button('Add').onclick()
+    await settle()
+    const fresh = block.replace('LOOK YOUNG', 'updated in Anki')
+    state.plan = {...ready, block: fresh}
+    button('Refresh Preview').onclick()
+    await settle()
+    assert.equal(element('textarea').value, fresh)
+    assert.equal(button('Add').disabled, false)
 })

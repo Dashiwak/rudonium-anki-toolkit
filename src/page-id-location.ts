@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Определяет доступные места хранения ID карточки-страницы и понятные названия для настроек. При
+ * чтении старого хранилища учитывается ранее выбранное положение.
+ */
 import type { UiText } from './interface-language'
 
 export type PageIdLocation = 'yaml' | 'heading' | 'after-answer'

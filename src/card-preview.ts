@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Находит карточку в текущей заметке по позиции курсора. Для согласованности предпросмотр должен
+ * выбрать тот же диапазон и тип, что и обычный экспорт.
+ */
 import { activeCardMarkdown, archivedCardRanges } from './archived-card'
 import { Notice } from 'obsidian'
 import { ankiIdNumberTokens } from './anki-id-marker'

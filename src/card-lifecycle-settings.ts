@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Объединяет настройки приостановки, удаления и общих полей. Здесь проверяется возможность смены
+ * служебной метки и связь введённого значения с реальным синтаксисом.
+ */
 import { Notice, Setting } from 'obsidian'
-import type { ToggleComponent, ButtonComponent, DropdownComponent, TextComponent } from 'obsidian'
+import type { ToggleComponent, DropdownComponent, TextComponent } from 'obsidian'
 import type MyPlugin from '../main'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 import { withFastScanReadLock, savePluginDataInOrder } from './fast-scan'
@@ -87,35 +91,37 @@ export function installCardLifecycleSettings(container: HTMLElement, plugin: MyP
     const body = createSettingsGroup(container, plugin, 'card-status-and-deletion',
         t('Card suspension, deletion and shared fields', 'Приостановка, удаление и общие поля'))
     const row = new Setting(body).setName(t('Suspension marker', 'Метка приостановки'))
-    let draft = suspendLabel(plugin.settings.Syntax)
-    let save: ButtonComponent
-    let saving = false
-    const refresh = () => {
-        let problem: string | undefined
-        try { renamedSuspendSyntax(plugin.settings.Syntax, draft) }
-        catch (error) { problem = validationMessage(error instanceof Error ? error.message : String(error), t) }
-        row.setDesc(problem || t(
-            `Write ${draft} above the ID for all cards, or ${draft}_2 for card 2. Existing markers keep working after a rename.`,
-            `Напишите ${draft} над ID для всех карточек записи или ${draft}_2 для второй. После переименования прежние метки продолжат работать.`))
-        save?.setDisabled(saving || !!problem || draft === suspendLabel(plugin.settings.Syntax))
-    }
-    row.addText(text => text.setValue(draft).onChange(value => { draft = value; refresh() }))
-        .addButton(button => {
-            save = button
-            button.setButtonText(t('Save marker', 'Сохранить метку')).onClick(async () => {
-                if (saving) return
-                saving = true
-                const label = draft
-                refresh()
-                try {
-                    await saveChange(plugin, settings => ({
-                        Syntax: { ...settings.Syntax, ...renamedSuspendSyntax(settings.Syntax, label) }
-                    }))
-                } catch (error) { new Notice(uiDiagnostic(error, t)) }
-                finally { saving = false; refresh() }
-            })
+    // Save on focus loss (including Enter). A partial marker typed on the way to a
+    // longer one must never become a permanent alias in existing Markdown notes.
+    row.addText(text => {
+        const current = () => suspendLabel(plugin.settings.Syntax)
+        const describe = (value: string) => {
+            row.setDesc(t(`Write ${value} above the ID for all cards, or ${value}_2 for card 2. Existing markers keep working after a rename.`,
+                `Напишите ${value} над ID для всех карточек записи или ${value}_2 для второй. После переименования прежние метки продолжат работать.`))
+        }
+        text.setValue(current()).onChange(describe)
+        describe(current())
+        text.inputEl.addEventListener('keydown', event => {
+            if (event.isComposing) return
+            if (event.key === 'Escape') text.setValue(current())
+            if (event.key === 'Enter' || event.key === 'Escape') text.inputEl.blur()
         })
-    refresh()
+        text.inputEl.addEventListener('blur', async () => {
+            const label = text.getValue()
+            if (label === current()) { describe(current()); return }
+            text.setDisabled(true)
+            try {
+                await saveChange(plugin, settings => ({
+                    Syntax: { ...settings.Syntax, ...renamedSuspendSyntax(settings.Syntax, label) },
+                }))
+            } catch (error) {
+                new Notice(validationMessage(uiDiagnostic(error, t), t))
+            } finally {
+                text.setValue(current()).setDisabled(false)
+                describe(current())
+            }
+        })
+    })
     new Setting(body).setName(legacySettingLabel('Delete Note Line', t))
         .addText(text => bindSyntaxEdit(text, plugin, 'Delete Note Line', 'DELETE'))
     const deletionRow = new Setting(body).setName(t('Markdown after confirmed Anki deletion',
@@ -160,6 +166,7 @@ export function installCardLifecycleSettings(container: HTMLElement, plugin: MyP
             .addOption('hidden', t('Hide in an HTML comment', 'Скрывать в HTML-комментарии'))
             .onChange(value => {
                 if (!isAfterDeleteMode(value)) { refreshCleanup(); return }
+                if (value === afterDeleteMode(plugin.settings)) return
                 return updateCleanup(current => ({
                     AFTER_DELETE_MODE: value,
                     MARK_DELETED_BLOCKS: value === 'mark', CLEAN_DELETED_BLOCKS: value === 'remove',
@@ -172,9 +179,12 @@ export function installCardLifecycleSettings(container: HTMLElement, plugin: MyP
             'Доступно в режиме «Удалять блок карточки». Относится к целым файлам с карточкой @page.'))
         .addToggle(toggle => {
             pages = toggle
-            toggle.onChange(value => updateCleanup(current => ({
-                TRASH_DELETED_PAGES: afterDeleteMode(current) === 'remove' && value,
-            })))
+            toggle.onChange(value => {
+                if (value === (afterDeleteMode(plugin.settings) === 'remove' && plugin.settings.TRASH_DELETED_PAGES === true)) return
+                return updateCleanup(current => ({
+                    TRASH_DELETED_PAGES: afterDeleteMode(current) === 'remove' && value,
+                }))
+            })
         })
     refreshCleanup()
     new Setting(body).setName(t('Shared fields in the current note', 'Общие поля текущей заметки'))

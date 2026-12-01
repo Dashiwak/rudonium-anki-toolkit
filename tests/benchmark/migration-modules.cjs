@@ -15,7 +15,11 @@ async function load(names, api, generated = {}, globals = {}) {
         modules.set("./" + name, new vm.SourceTextModule(source, { context }));
         for (const [, bindings, id] of source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*'([^']+)'/g)) {
             if (id === "./desktop-io" || id === "./block-field-tags") needed.add(id.slice(2));
-            if (id === "./sync-change-history" || id === "./sync-outcome") needed.add(id.slice(2));
+            if (id === "./sync-change-history" || id === "./sync-outcome" || id === "./note-existence") needed.add(id.slice(2));
+            if (id === "./sync-result-notice") needed.add("sync-result-notice");
+            if (id === "./anki-field-value") needed.add("anki-field-value");
+            if (id === "./bidirectional-source-fields" || id === "./card-source-link-fields") needed.add(id.slice(2));
+            if (name === "bidirectional-source-fields" && id === "./bidirectional-markdown") needed.add("bidirectional-markdown");
             if (id === "./card-format-presets") needed.add("card-format-presets");
             if (name === "bidirectional-markdown" && id === "./markdown-pipeline") needed.add("markdown-pipeline");
             if (id === "./legacy-field-sections" || id === "./id-marker-literals" || id === "./page-named-fields" || id === "./page-id-location" || id === "./page-frontmatter" || id === "./suspend-label" || id === "./suspend-marker" || id === "./archived-card" || id === "./delimited-rule" || id === "./bidirectional-fields") needed.add(id.slice(2));

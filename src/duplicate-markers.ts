@@ -2,9 +2,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Находит действующие и архивные вхождения ID в Markdown. Файл, смещение и строка относятся к тому
+ * тексту, который был просканирован.
+ */
 import { activeCardMarkdown, archivedCardRanges } from './archived-card'
 import { pageYamlClaims } from './page-frontmatter'
 export { insertPageYamlId, pageYamlId } from './page-frontmatter'
+import { explicitNoteEndLine } from './card-format-presets'
 import { readSuspendLine } from './suspend-label'
 import { maskIdMarkerHtmlLiterals } from './id-marker-literals'
 import { maskLegacyFieldSections } from './legacy-field-sections'
@@ -215,11 +220,11 @@ function stockBlockSource(rows: readonly string[], row: number, syntax: Duplicat
     Pick<DuplicateSource, 'preview' | 'front' | 'back'> | undefined {
     const opening = syntax['Begin Note'] ?? 'START'
     const closing = syntax['End Note'] ?? 'END'
-    if (!opening || !closing || rows[row + 1]?.trim() !== closing) return undefined
+    if (!opening || !closing || !explicitNoteEndLine(rows[row + 1], closing, opening)) return undefined
 
     let start = row - 1
     while (start >= 0 && rows[start].trim() !== opening) {
-        if (rows[start].trim() === closing) return undefined
+        if (explicitNoteEndLine(rows[start], closing, opening)) return undefined
         start--
     }
     if (start < 0 || !rows[start + 1]?.trim()) return undefined

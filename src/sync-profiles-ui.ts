@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Интерфейс выбора папок, включаемых в синхронизацию. Изменение профиля передаётся правилам
+ * sync-profiles, которыми пользуются сканирование и аудит.
+ */
 import { Modal, Notice, Setting, TFolder } from 'obsidian'
 import type MyPlugin from '../main'
 import { savePluginDataInOrder, withFastScanReadLock } from './fast-scan'

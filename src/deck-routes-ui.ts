@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Редактор назначений колод для папок. За разрешение пути заметки в конкретную колоду отвечает
+ * deck-routes.
+ */
 import { Modal, Notice, Setting, TFolder } from 'obsidian'
 import type MyPlugin from '../main'
 import { readAnkiDeckKind } from './anki-study-state'
@@ -181,6 +185,7 @@ class DeckRoutingModal extends Modal {
     }
 
     private edit(from?: string): void {
+        const owner = this.plugin.settings.ACTIVE_SETUP_PROFILE
         const t = uiFor(this.plugin.settings)
         this.contentEl.empty()
         this.titleEl.setText(from === undefined ? t('Add Folder Deck Rule', 'Новое правило колоды для папки')
@@ -318,6 +323,10 @@ class DeckRoutingModal extends Modal {
                         }
                     }
                     const settings = this.plugin.settings
+                    if (settings.ACTIVE_SETUP_PROFILE !== owner) {
+                        throw new Error(t('The Anki profile changed. Reopen its deck assignments.',
+                            'Профиль Anki изменился. Откройте назначения колод заново.'))
+                    }
                     const current = readRules(this.plugin)
                     if (from !== undefined) {
                         const previous = readRule(from, current)

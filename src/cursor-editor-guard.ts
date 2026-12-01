@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Проверяет состояние открытых редакторов перед действием с карточкой. Учитывайте несохранённый
+ * текст открытой вкладки при сравнении с файлом на диске.
+ */
 import { MarkdownView } from 'obsidian'
 import type MyPlugin from '../main'
 import { sameEditorText } from './markdown-pipeline'

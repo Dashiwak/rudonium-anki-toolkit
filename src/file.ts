@@ -1,9 +1,15 @@
+/**
+ * Разбирает одну заметку и собирает записи для отправки в Anki. Позиции исходных диапазонов затем
+ * используются при записи ID и навигации к ошибкам.
+ */
+import type { DuplicateMarkerSyntax } from './duplicate-markers'
+import { readSectionCards, maskSectionCards } from './section-cards'
 import { multilineOwnership, checkWizardRowModels } from './wizard-card-ownership'
 import type { MultilineOwnership } from './wizard-card-ownership'
 import { readDelimitedRule } from './delimited-rule'
 import { insertPageFooterId, validatePageYamlPlacement, readPageCard, writePageId, isLinkedPageSchema, needsLinkedPageLayout, pageSourceContext, pageExportFieldNames, pageContentTags } from './page-card'
 import type { PageCard } from './page-card'
-import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, namedCardExpressions, pageCardExpression } from './card-format-presets'
+import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, namedCardExpressions, isHeadingFormat } from './card-format-presets'
 import { presetStartGuard, wizardStartGuard, tableIdConflicts } from './card-export-diagnostics'
 import { checkedCustomAnkiMatches, copyMatchForRegexNote } from './anki-id-marker'
 import type { AnkiIdDateWarning } from './anki-id-marker'
@@ -35,7 +41,8 @@ import * as c from './constants'
 import { FormatConverter } from './format'
 import { CachedMetadata, HeadingCache } from 'obsidian'
 
-const double_regexp: RegExp = /(?:\r\n|\r|\n)((?:\r\n|\r|\n)(?:<!--)?ID: \d+)/g
+// A CRLF is one line ending. Never collapse its CR and LF as two blank lines.
+const double_regexp: RegExp = /(?:\r\n|\r(?!\n)|\n)((?:\r\n|\r(?!\n)|\n)(?:<!--)?ID: \d+)/g
 
 function id_to_str(identifier:number, inline:boolean = false, comment:boolean = false, date?: string): string {
     let result = "ID: " + identifier.toString()
@@ -269,6 +276,7 @@ export interface CardPreviewCandidate {
 export class AllFile extends AbstractFile {
     /** UTF-16 offsets in the same Markdown snapshot passed to the parser. */
     previewCandidates?: CardPreviewCandidate[]
+    linkedSourceFields?: Map<number, import('./card-source-link-fields').LinkedSourceFields>
     separatorRepairs?: Map<AnkiConnectNote, NonNullable<ReturnType<typeof separatorRepair>>>
     acceptExplicitType?: (source: string, inline: boolean) => boolean
 
@@ -316,6 +324,12 @@ export class AllFile extends AbstractFile {
             this.previewCandidates?.push({ start, end, note: parsed.note, identifier: parsed.identifier ?? undefined, authoredFields, explicitNoteBlock });
         }
         return parsed;
+    }
+
+    private inlineAuthoredFields(note: InlineNote): string[] {
+        // The parser already removed the note type, tags and ID from this text.
+        const words = new Set(note.text.split(" "));
+        return note.field_names.filter(name => words.has(name + ":"));
     }
 
     private previewCapturedFields(model: string, match: RegExpMatchArray, searchId: boolean, searchTags: boolean): string[] {
@@ -464,13 +478,14 @@ export class AllFile extends AbstractFile {
             if (this.markdownProtected(note_match.index ?? 0)) continue
             let [note, position]: [string, number] = [note_match[1], note_match.index + note_match[0].indexOf(note_match[1]) + note_match[1].length]
             // That second thing essentially gets the index of the end of the first capture group.
-            let parsed = new InlineNote(
+            const inlineNote = new InlineNote(
                 note,
                 this.data.fields_dict,
                 this.data.curly_cloze,
                 this.data.highlights_to_cloze,
                 this.formatter
-            ).parse(
+            )
+            const parsed = inlineNote.parse(
                 this.target_deck,
                 this.url,
                 this.frozen_fields_dict,
@@ -489,7 +504,7 @@ export class AllFile extends AbstractFile {
                 }
                 console.warn("Note with id", parsed.identifier, " in file ", this.path, " does not exist in Anki!")
             } else {
-                this.notes_to_edit.push(this.previewCandidates ? this.captureLinkedPreview(parsed, note_match.index, (note_match.index ?? -1) + note_match[0].length, undefined, false) : parsed)
+                this.notes_to_edit.push(this.previewCandidates ? this.captureLinkedPreview(parsed, note_match.index, (note_match.index ?? -1) + note_match[0].length, this.inlineAuthoredFields(inlineNote), false) : parsed)
                 this.auditNoteRanges?.push([note_match.index, note_match.index + note_match[0].length])
             }
         }
@@ -555,7 +570,7 @@ export class AllFile extends AbstractFile {
         const patterns: CustomRegexpPattern[] = [];
         for (const noteType in this.custom_regexps) {
             const expression = this.custom_regexps[noteType];
-            if (pageOnly || !expression || expression === pageCardExpression) continue;
+            if (pageOnly || !expression || isHeadingFormat(expression)) continue;
             for (const hasId of [true, false]) for (const hasTags of [true, false]) {
                 patterns.push(this.customRegexpPattern(expression, hasId, hasTags, noteType));
             }
@@ -574,7 +589,7 @@ export class AllFile extends AbstractFile {
                 return (from, to) => blocked(from) || this.linkedBulletOverlap(from, to) || !!this.multilineOwnsRange?.(from, to);
             });
         for (let note_type in this.custom_regexps) {
-            if (pageOnly || this.custom_regexps[note_type] === pageCardExpression) continue;
+            if (pageOnly || isHeadingFormat(this.custom_regexps[note_type])) continue;
             this.presetStartBlocked = readDelimitedRule(this.custom_regexps[note_type])
                 ? (wizardGuard ??= wizardStartGuard(this.file, this.ignore_spans, [this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]))
                 : (isKnowledgeRule(this.custom_regexps[note_type]) || namedCardExpressions.has(currentCardExpression(this.custom_regexps[note_type])))
@@ -598,6 +613,8 @@ export class AllFile extends AbstractFile {
     private presetStartBlocked?: (start: number) => boolean
     private multilineOwnsRange?: MultilineOwnership
     pageCard?: PageCard | null
+    sectionCards?: PageCard[]
+    private sectionEols = new WeakMap<AnkiConnectNote, string>()
     private namedFieldProtection?: Map<string, ReadonlySet<string> | undefined>
 
     namedSyncFrozenFields(model: string): ReadonlySet<string> | undefined {
@@ -617,12 +634,24 @@ export class AllFile extends AbstractFile {
         return cache.get(model);
     }
 
-    async scanFile(options?: CustomRegexpOptions): Promise<void> {
-        const page = this.pageCard === undefined ? readPageCard(this.original_file, this.custom_regexps ?? {}, undefined, this.data.page_model) : this.pageCard;
+    async scanFile(options?: CustomRegexpOptions, syntax?: DuplicateMarkerSyntax): Promise<void> {
+        const page = this.pageCard === undefined ? readPageCard(this.original_file, this.custom_regexps ?? {}, syntax, this.data.page_model) : this.pageCard;
+        // Only files explicitly marked by the author enter the section parser.
+        const sections = this.original_file.includes('#anki-section') ? readSectionCards(this.original_file, this.custom_regexps ?? {}, page, syntax) : [];
         if (!page) {
             this.multilineOwnsRange = this.file.includes(':::anki') ? multilineOwnership(this.file, this.custom_regexps ?? {}, [this.data.NOTE_REGEXP,
                 this.data.INLINE_REGEXP, this.data.EMPTY_REGEXP, this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]) : undefined;
-            return this.scanBlockFormats(options);
+            if (!sections.length) return this.scanBlockFormats(options);
+            this.sectionCards = sections;
+            const saved = this.file;
+            const bullets = this.linkedBullets;
+            this.file = maskSectionCards(saved, sections);
+            const claimed = (start: number, end: number) => sections.some(section => section.start < end && start < section.end);
+            this.linkedBullets = bullets?.filter(bullet => !claimed(bullet.start, bullet.end)) ?? [];
+            try { await this.scanBlockFormats(options); }
+            finally { this.file = saved; this.linkedBullets = bullets; }
+            for (const section of sections) this.addHeadingCandidate(section, section.start, saved, true);
+            return;
         }
         this.pageCard = page;
         // Validate the target before allowing Anki to create a note with nowhere to save its ID.
@@ -644,6 +673,11 @@ export class AllFile extends AbstractFile {
         if (this.all_notes_to_add.length || this.notes_to_edit.length || this.notes_to_delete.length) {
             throw new Error("Unexpected nested card in whole-page mode.");
         }
+        this.addHeadingCandidate(page, rangeStart, saved, false);
+    }
+
+    /** Both layouts use the production Markdown renderer and the same file/context mappings. */
+    private addHeadingCandidate(page: PageCard, rangeStart: number, saved: string, section: boolean) {
         const names = this.data.fields_dict[page.model];
         if (!names || names.length < 2) throw new Error("Page cards need an Anki note type with at least two fields.");
         const layout = page.fieldPair;
@@ -680,7 +714,8 @@ export class AllFile extends AbstractFile {
         } else {
             this.regex_notes_to_add.push(parsed.note);
             this.regex_id_indexes.push(page.insertion);
-            this.all_notes_to_add = this.regex_notes_to_add.slice();
+            this.all_notes_to_add.push(parsed.note);
+            if (section) this.sectionEols.set(parsed.note, page.eol);
         }
         this.previewCandidates?.push({ start: rangeStart, end: page.end, note: parsed.note,
             identifier: page.id, authoredFields,
@@ -722,7 +757,9 @@ export class AllFile extends AbstractFile {
             (id_position: number, index: number) => {
                 const identifier: number | null = this.note_ids[index + this.notes_to_add.length + this.inline_notes_to_add.length] // Since regular then inline then regex
                 if (identifier) {
-                    regex_inserts.push([id_position, "\n" + id_to_str(identifier, false, this.data.comment, date)])
+                    const eol = this.sectionEols.get(this.regex_notes_to_add[index])
+                    const marker = id_to_str(identifier, false, this.data.comment, date)
+                    regex_inserts.push([id_position, eol ? marker.trimEnd() + eol : "\n" + marker])
                 }
             }
         )

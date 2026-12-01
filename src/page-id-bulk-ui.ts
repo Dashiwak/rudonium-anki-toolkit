@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Показывает предварительный результат массового переноса ID страниц. После выбора пользователь
+ * подтверждает изменение показанных файлов.
+ */
 import { checkedCount } from './sync-outcome'
 import { Modal, Notice, Setting } from 'obsidian'
 import type MyPlugin from '../main'

@@ -1,18 +1,48 @@
 # Changelog
 
+## 0.14.3 · Sync results with skips / Итоги синхронизации с пропусками
+
+- The completion notice shows what changed, counts skipped notes and fields, and opens an audit for the affected deck. The export summary explains why fields were left for review.
+- В итоговом уведомлении видно, какие изменения внесены и сколько записей и полей пропущено. Из него можно открыть аудит затронутой колоды. При экспорте указаны причины пропуска полей.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.14.3.md)
+
+## 0.14.2 · Field comparison and sync settings / Сравнение полей и настройки синхронизации
+
+- Audit, export and bidirectional sync recognise generated file links and context. Equivalent HTML escaping in a link no longer raises a field conflict. The skip controls and audit now use the same issue names.
+- Аудит, экспорт и двусторонняя синхронизация учитывают назначение ссылки на файл и контекста. Одинаковые ссылки с разным HTML-экранированием больше не вызывают конфликт. В настройках пропуска и аудите используются одинаковые названия причин.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.14.2.md)
+
+## 0.14.1 · Existing cards from Obsidian_to_Anki / Карточки из Obsidian_to_Anki
+
+- The first launch identifies the settings source. Existing vocabulary blocks with a closing line such as `!--- 2026_05_28` retain their Anki note IDs during export and audit.
+- В окне первого запуска указан источник копируемых настроек. При экспорте и аудите словарные блоки со строкой окончания `!--- 2026_05_28` сохраняют привязку к записи Anki.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.14.1.md)
+
+## 0.14.0 · Note IDs, migration and recovery / ID записей, перенос и восстановление
+
+- Export and audit verify missing note IDs across the collection. Source navigation follows the current Markdown marker. You can configure which categories of errors to skip.
+- Migrate selected records within one file, restore an Anki note at the chosen line and use separate IDs for questions in Markdown headings. The sync history has configurable retention and can undo supported changes.
+- Экспорт и аудит перепроверяют отсутствующие ID во всей коллекции. Переход к исходнику находит актуальную строку с маркером. Для разных причин пропуска можно выбрать отдельные настройки.
+- Мастер переносит выбранные записи из одного файла. При восстановлении записи можно выбрать строку курсором. Вопросы в заголовках имеют отдельные ID. В журнале можно настроить число записей и отменить поддерживаемые изменения.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.14.0.md)
+
 ## 0.13.3 · Note types and export results / Типы записей и результаты экспорта
 
 - Quick Start labels the configured note types. Export reports skipped notes and opens the audit for the configured deck.
 - В быстром старте выделен раздел типов записей. В результатах экспорта видно число пропущенных записей и можно сразу проверить колоду из настроек.
 
-[Release notes / Примечания к выпуску](docs/releases/0.13.3.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.13.3.md)
 
 ## 0.13.2 · Quick Start and note recovery / Быстрый старт и восстановление записей
 
 - Quick Start checks the connection and lists configured note types. Deck audit can insert an edited Markdown draft at a selected line.
 - Быстрый старт проверяет соединение и показывает настроенные типы записей. В аудите колоды можно отредактировать черновик и вставить запись в выбранную строку.
 
-[Release notes / Примечания к выпуску](docs/releases/0.13.2.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.13.2.md)
 
 ## 0.13.1 · Migration and source recovery / Перенос настроек и восстановление записей
 
@@ -21,35 +51,35 @@
 - Deck audit previews a missing Markdown block with its original Anki ID and file path. Copy the draft or restore a verified block to the selected file.
 - В аудите колоды можно посмотреть блок Markdown с прежним ID Anki и путём к заметке. Черновик можно скопировать, а проверенный блок — добавить в выбранный файл.
 
-[Release notes / Примечания к выпуску](docs/releases/0.13.1.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.13.1.md)
 
 ## 0.13.0 · Switching from Obsidian_to_Anki / Переход с Obsidian_to_Anki
 
 - Resume setup after disabling the old plugin, keep block syntax and field assignments, and skip all missing-ID notices for the current scan. Backups can include a selected Anki deck.
 - После отключения старого плагина Rudonium продолжает настройку, сохраняет блочный формат и назначения полей. Уведомления о ненайденных ID можно пропустить до конца текущей проверки. В резервную копию можно включить выбранную колоду Anki.
 
-[Release notes / Примечания к выпуску](docs/releases/0.13.0.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.13.0.md)
 
 ## 0.12.4 · README
 
 - Updated the English and Russian README feature lists and replaced the first RemNote card and its illustrations with an example about Yuri Gagarin.
 - Обновлены списки возможностей в английском и русском README. Первая карточка RemNote и обе иллюстрации теперь посвящены полёту Юрия Гагарина.
 
-[Release notes / Примечания к выпуску](docs/releases/0.12.4.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.12.4.md)
 
 ## 0.12.3 · Connection status and preview choices / Состояние подключения и выбор в предпросмотре
 
 - Quick Start shows the Anki connection status and a copyable RemNote rule. The sync preview supports explicit skips alongside direction choices.
 - В «Быстром старте» видны состояние подключения к Anki и правило RemNote для копирования. В предпросмотре синхронизации можно выбрать направление переноса или пропустить поле.
 
-[Release notes / Примечания к выпуску](docs/releases/0.12.3.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.12.3.md)
 
 ## 0.12.2 · First card and sync conflicts / Первая карточка и конфликты синхронизации
 
 - Added an illustrated RemNote tutorial and compact copy buttons in Quick Start. Vault scans quietly skip files without cards. Fixed cases where a later field edit was held for review.
 - Добавлены иллюстрированный пример карточки RemNote и компактные кнопки копирования в «Быстром старте». Проверка хранилища пропускает файлы без карточек. Исправлены случаи, когда синхронизация откладывала более позднюю правку поля.
 
-[Release notes / Примечания к выпуску](docs/releases/0.12.2.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.12.2.md)
 
 ## 0.12.1 · Settings layout / Оформление настроек
 
@@ -58,7 +88,7 @@
 - Both READMEs introduce the plugin and its upstream source, followed by the existing benchmark in the second paragraph.
 - В обеих версиях README обновлено описание плагина. Сведения об исходном проекте и результаты измерений объединены во втором абзаце.
 
-[Release notes / Примечания к выпуску](docs/releases/0.12.1.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.12.1.md)
 
 ## 0.12.0 · Sync results and AnkiConnect setup / Результаты синхронизации и настройка AnkiConnect
 
@@ -67,56 +97,56 @@
 - Устранены циклические импорты сканера. Предупреждения ESLint или Rollup останавливают проверку релиза.
 - Уведомления сообщают, где изменились записи. В «Быстром старте» можно скопировать конфигурацию AnkiConnect.
 
-[Release notes / Примечания к выпуску](docs/releases/0.12.0.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.12.0.md)
 
 ## 0.11.3 · Sync history / Журнал синхронизации
 
 - Added optional field-level sync history, clearer operation summaries, settings group controls and spacing recovery for supported card separators.
 - Добавлен журнал изменений полей при синхронизации. Обновлены уведомления, управление группами настроек и обработка пропущенных пробелов у разделителя карточки.
 
-[Release notes / Примечания к выпуску](docs/releases/0.11.3.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.11.3.md)
 
 ## 0.11.2 · Migration and settings / Перенос карточек и настройки
 
 - Updated the source formats and folder picker in card migration, grouped settings and clarified sync results.
 - Обновлены список форматов и выбор папки в мастере переноса, группировка настроек и сообщения о результате синхронизации.
 
-[Release notes / Примечания к выпуску](docs/releases/0.11.2.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.11.2.md)
 
 ## 0.11.1 · Settings layout / Расположение настроек
 
 - Moved connection, bidirectional sync and directive settings, and added the repeat-export benchmark to both READMEs.
 - Перенесены настройки подключения, двусторонней синхронизации и директив. В обе версии README добавлены результаты проверки повторного экспорта.
 
-[Release notes / Примечания к выпуску](docs/releases/0.11.1.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.11.1.md)
 
 ## 0.11.0 · Bidirectional sync / Двусторонняя синхронизация
 
 - Edits on the first sync after startup and linked fields with trailing punctuation.
 - Обработка правок при первом запуске синхронизации и знаков в конце связанного поля.
 
-[Release notes / Примечания к выпуску](docs/releases/0.11.0.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.11.0.md)
 
 ## 0.10.13 · First bidirectional sync / Первый двусторонний перенос
 
 - Перенос правок после одностороннего экспорта, сохранение буквальных знаков равенства в конце вопроса и выравнивание настроек.
 - Improved first bidirectional sync after an export, preserved trailing equals signs in linked text and aligned the settings page.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.13.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.13.md)
 
 ## 0.10.12 · Bidirectional conflict handling / Двусторонняя синхронизация
 
 - Выбор более поздней правки связанного поля, ручной выбор направления в предпросмотре и свёрнутые настройки синхронизации.
 - Choose the later field edit when possible, review sync directions per field and reach both settings and support from the plugin.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.12.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.12.md)
 
 ## 0.10.11 · Sync reliability / Надёжность синхронизации
 
 - Mode switches and missed vault events now use the correct field history and Markdown contents for manual sync. An unavailable ID can be isolated on strict AnkiConnect versions.
 - Исправлены сверка после смены режима, проверка внешних правок Markdown и обработка исчезнувшего ID при пакетном чтении Anki.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.11.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.11.md)
 
 ## 0.10.10 Update 1 · Sync feedback and installation files / Синхронизация и установочные файлы
 
@@ -125,35 +155,35 @@
 - The language control appears above About. Questions and bug reports can be opened from About.
 - Три файла для Obsidian находятся непосредственно в `install/`. Установочный ZIP для распространения создаётся при подготовке релиза.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.10.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.10.md)
 
 ### 0.10.10 · Installation file checks / Проверка установочных файлов
 
 - Исправлена остановка при переносе проверенной сборки в постоянную папку. Обновление определяет тип каждого пути перед чтением установочных файлов.
 - Fixed a failure while moving a verified build into its final folder. The updater checks each path directly to distinguish directories from files.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.10.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.10.md)
 
 ## 0.10.9 · Build cleanup / Очистка после сборки
 
 - Зависимости npm устанавливаются во временную папку системы. Занятый файл в каталоге зависимостей больше не мешает подготовить и проверить установочный комплект.
 - The builder installs npm dependencies in the system temporary directory. A locked dependency file can no longer block verification of the installation package during cleanup.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.9.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.9.md)
 
 ## 0.10.8 · Source recovery / Восстановление исходников
 
 - Исправлена остановка обновления при проверке `PROVENANCE.json`. Исходники для сборки восстанавливаются побайтно из проверенной базы и накопительного пакета.
 - Fixed an update failure during verification of `PROVENANCE.json`. The updater now reconstructs the exact source bytes from a verified base and the cumulative package.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.8.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.8.md)
 
 ## 0.10.7 · Source file checks / Проверка исходников
 
 - Fixed a source update that could stop at an unchanged file in a synced Windows folder with the message `File changed while opening`.
 - Исправлена ложная остановка обновления при чтении исходников в синхронизируемой папке Windows. Переход с комплекта 0.10.5.1 возможен сразу на 0.10.7.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.7.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.7.md)
 
 ## 0.10.6 · Cumulative updates / Накопительные обновления
 
@@ -162,16 +192,16 @@
 - Установочные файлы появляются в `Rudonium-Builds/0.10.6/install/rudonium-anki-toolkit/` после успешного обновления и сборки.
 - Для публикации проверенного комплекта предусмотрена команда `Prepare-Release.cmd`.
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.6.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.6.md)
 
 ## 0.10.5 · Settings and sync preview / Настройки и предпросмотр
 
 - With preview off, bidirectional sync applies eligible changes in the background. Conflicting fields and changes requiring a decision remain available in **Preview now**.
 - The help link and sync mode are at the top of settings. Interface language is at the bottom.
 - С выключенным предпросмотром безопасные изменения синхронизируются в фоне. Конфликты можно разрешить вручную в разделе «Синхронизация и проверка».
-- Сборщик хранит проверенные результаты отдельно от исходников. [Build / Сборка](PUBLISHING.md)
+- Сборщик хранит проверенные результаты отдельно от исходников. [Build / Сборка](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=PUBLISHING.md)
 
-[Release notes / Примечания к выпуску](docs/releases/0.10.5.md)
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.5.md)
 
 ## 0.10.4 · Obsidian review fixes
 
@@ -179,14 +209,14 @@
 - Sanitize card preview markup and render settings labels as text.
 - Preserve the plugin identifier, commands, note formats and sync-state files.
 
-[Review and build notes](docs/releases/0.10.4.md)
+[Review and build notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.4.md)
 
 ## 0.10.3 · GitFlic preparation on Windows
 
 - Exclude workspace state in nested upstream test vaults while preserving Markdown fixtures.
 - Keep checked sources when a subsequent release check fails. Add an interactive FreeFileSync comparison for a SourceGit clone.
 
-[Release notes](docs/releases/0.10.3.md)
+[Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.3.md)
 
 ## 0.10.2 · Smaller source and release kits
 
@@ -194,7 +224,7 @@
 - Open the toolkit sources in `project/` with `Open-Source.cmd`. Build and release commands use these edits.
 - Publish the generated repository with editable TypeScript in `src/`, the dependency lockfile and indexed third-party notices. The installation ZIP contains the plugin and its distribution notices.
 
-[English and Russian release notes](docs/releases/0.10.2.md)
+[English and Russian release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.10.2.md)
 
 ## 0.10.1 · Windows release packaging
 

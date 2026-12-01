@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Возвращает список поддерживаемых модулей для наложения на исходники. В полном дереве список
+ * берётся из overlay-files.json, где перечислены именно файлы надстройки.
+ */
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");

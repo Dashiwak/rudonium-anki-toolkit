@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Общие операции над диапазонами Markdown, включая маскирование кода и вставки. Смещения в одном
+ * проходе относятся к одному исходному тексту, в том числе при нескольких карточках в файле.
+ */
 type Span = readonly [start: number, end: number]
 
 export function markdownHighlightPattern(): RegExp {

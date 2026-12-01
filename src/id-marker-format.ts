@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Выделяет текстовые диапазоны старого и нового маркеров ID. При добавлении представления
+ * проверяйте преобразование туда и обратно с сохранением числа.
+ */
 import { findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 import { pageFooterMarker, parseAnkiIdMarker } from './anki-id-marker'

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Объединяет команды ручного и планового резервного копирования в настройках. Работа с хранилищем
+ * и проверка готовых копий делегированы модулям резервного копирования.
+ */
 import { Modal, Notice, Setting } from 'obsidian'
 import type { ButtonComponent, ToggleComponent } from 'obsidian'
 import { requireExpectedAnkiProfile } from './anki-profile'
@@ -13,6 +17,7 @@ import type { BackupSettings } from './vault-backup'
 import type { SavedVaultBackup } from './vault-backup'
 import { readArchiveSettings, saveArchiveSettings } from './archive-settings'
 import { uiDiagnostic, uiFor } from './interface-language'
+import { copyDisplayedText } from './copy-block'
 import { installModalLayout } from './modal-layout'
 import { createSettingsGroup } from './settings-layout'
 
@@ -114,7 +119,7 @@ class VaultRestoreModal extends Modal {
                 const copy = footer.createEl('button', { text: t('Copy Folder Path', 'Скопировать путь к папке') })
                 copy.onclick = async () => {
                     try {
-                        await navigator.clipboard.writeText(folder)
+                        await copyDisplayedText(folder)
                         copy.setText(t('Copied', 'Скопировано'))
                     } catch {
                         new Notice(t('Select and copy the displayed folder path.', 'Выделите показанный путь к папке и скопируйте его.'))
@@ -203,6 +208,9 @@ export function installBackupSettings(container: HTMLElement, plugin: MyPlugin, 
     let backingUp = false
     let feedback: { message: string; error?: boolean } | undefined
 
+    const setToggle = (key: 'enabled' | 'includeAnki' | 'includeDeck', value: boolean) => {
+        if (value !== readBackupSettings(plugin.settings.VAULT_BACKUP)[key]) return save({ [key]: value })
+    }
     const scopeDescription = section.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
     new Setting(section).setName(t('Use selected folders for Obsidian backups', 'Использовать выбранные папки в резервных копиях Obsidian'))
         .setDesc(t('Off: full vault with settings. On: the same included folders, exclusions and attachment choice as transfer. Anki backup still covers its collection.',
@@ -213,7 +221,7 @@ export function installBackupSettings(container: HTMLElement, plugin: MyPlugin, 
 
     new Setting(section).setName(t('Automatic backup before export', 'Автоматическая копия перед экспортом'))
         .setDesc(t('Back up before the first export with changes after the interval has elapsed.', 'Создавать копию перед первым экспортом с изменениями после заданного интервала.'))
-        .addToggle(toggle => { auto = toggle; toggle.onChange(value => save({ enabled: value })) })
+        .addToggle(toggle => { auto = toggle; toggle.onChange(value => setToggle('enabled', value)) })
     new Setting(section).setName(t('Backup interval (days)', 'Интервал копирования (дни)'))
         .setDesc(t('Count whole days from the last successful backup.', 'Количество полных дней после последней успешной копии.'))
         .addText(field => {
@@ -233,11 +241,11 @@ export function installBackupSettings(container: HTMLElement, plugin: MyPlugin, 
         })
     new Setting(section).setName(t('Include Anki collection', 'Включить коллекцию Anki'))
         .setDesc(t('Save the active Anki collection and its media alongside the vault backup.', 'Сохранить открытую коллекцию Anki и её медиафайлы рядом с копией хранилища.'))
-        .addToggle(toggle => { anki = toggle; toggle.onChange(value => save({ includeAnki: value })) })
+        .addToggle(toggle => { anki = toggle; toggle.onChange(value => setToggle('includeAnki', value)) })
     new Setting(section).setName(t('Include an Anki deck package', 'Сохранять отдельную колоду Anki'))
         .setDesc(t('Save the selected deck with its review schedule as Deck.apkg alongside Obsidian.zip. Import the package in Anki to restore the deck.',
             'Сохранять выбранную колоду с расписанием повторений в Deck.apkg рядом с Obsidian.zip. Для восстановления импортируйте пакет в Anki.'))
-        .addToggle(toggle => { deckToggle = toggle; toggle.onChange(value => save({ includeDeck: value })) })
+        .addToggle(toggle => { deckToggle = toggle; toggle.onChange(value => setToggle('includeDeck', value)) })
     const deckRow = new Setting(section).setName(t('Deck to back up', 'Колода для резервной копии'))
         .setDesc(t('Use Rudonium’s default deck or load the decks from the open Anki profile to choose one.',
             'Используйте колоду Rudonium по умолчанию или загрузите список колод из открытого профиля Anki.'))
@@ -423,7 +431,7 @@ export function installBackupSettings(container: HTMLElement, plugin: MyPlugin, 
     }
 
     async function saveScope(enabled: boolean): Promise<void> {
-        if (saving || backingUp) return
+        if (saving || backingUp || enabled === readArchiveSettings(plugin.settings.ARCHIVE_TRANSFER).useForBackups) return
         saving = true
         feedback = undefined
         render()

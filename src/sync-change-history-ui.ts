@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Показывает журнал синхронизации, фильтры и действия строки. Для изменения состава сохраняемых
+ * значений и глубины журнала смотрите sync-change-history.
+ */
 import { Modal } from 'obsidian'
 import type MyPlugin from '../main'
-import { uiFor } from './interface-language'
+import { uiFor, uiDiagnostic } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
-import { clearSyncChanges, readSyncChanges, syncHistoryEnabled, syncHistoryLimit, syncHistoryWriteFailed } from './sync-change-history'
+import { clearSyncChanges, readSyncChanges, syncHistoryEnabled, historyRetention, maximumHistoryLimit, setHistoryRetention, syncHistoryWriteFailed } from './sync-change-history'
 import type { SyncHistoryRow } from './sync-change-history'
+
+import { undoSyncChange, undoUnavailable } from './sync-history-undo'
 
 const dialogs = new WeakMap<MyPlugin, Modal>()
 
@@ -78,12 +84,32 @@ class SyncChangeHistoryModal extends Modal {
         if (this.rows.length || readError || syncHistoryWriteFailed(this.plugin)) {
             tools.createEl('button', { text: t('Clear history', 'Очистить журнал') }).onclick = () => this.showClearPrompt()
         }
+        const retention = root.createEl('label', { text: t('Recent operations to keep ', 'Хранить последних операций ') })
+        const input = retention.createEl('input', { attr: { type: 'number', min: '1', max: String(maximumHistoryLimit), step: '1' } })
+        input.value = String(historyRetention(this.plugin))
+        input.onchange = async () => {
+            const value = Number(input.value)
+            if (!Number.isInteger(value) || value < 1 || value > maximumHistoryLimit) {
+                input.value = String(historyRetention(this.plugin))
+                root.createEl('p', { attr: { role: 'alert' }, text: t(`Enter a whole number from 1 to ${maximumHistoryLimit}.`,
+                    `Введите целое число от 1 до ${maximumHistoryLimit}.`) })
+                return
+            }
+            input.disabled = true
+            try {
+                await setHistoryRetention(this.plugin, value)
+                if (!this.closed) await this.reload()
+            } catch (error) {
+                input.value = String(historyRetention(this.plugin))
+                if (!this.closed) root.createEl('p', { attr: { role: 'alert' }, text: uiDiagnostic(error, t) })
+            } finally { input.disabled = false }
+        }
         if (!this.rows.length) {
             if (!readError) root.createEl('p', { text: t('No recorded operations yet.', 'Записанных операций пока нет.') })
             return
         }
-        root.createEl('p', { text: t(`Up to ${syncHistoryLimit} recent operations. Larger entries use more space and shorten the history.`,
-            `Хранится до ${syncHistoryLimit} последних операций. Если значения полей большие, в журнал поместится меньше записей.`) })
+        root.createEl('p', { text: t(`Recorded operations: ${this.rows.length}. Older large entries may retain a summary only.`,
+            `Операций в журнале: ${this.rows.length}. Для старых объёмных записей может сохраняться только сводка.`) })
         const filters = root.createDiv({ cls: 'rudonium-history-filters' })
         const search = filters.createEl('label', { text: t('Search ', 'Поиск ') }).createEl('input', {
             attr: { type: 'search', placeholder: t('Note ID, file, field…', 'ID записи, файл, поле…') },
@@ -127,6 +153,23 @@ class SyncChangeHistoryModal extends Modal {
                         item.createDiv({ text: label })
                         item.createEl('pre', { cls: 'rudonium-pre-wrap', text: value === undefined
                             ? t('(Not recorded)', '(Нет данных)') : value || t('(Empty)', '(Пусто)') })
+                    }
+                }
+                const unavailable = undoUnavailable(row, t)
+                if (unavailable) item.createEl('p', { text: unavailable, cls: 'setting-item-description' })
+                else {
+                    const undo = item.createEl('button', { text: row.undoState === 'pending'
+                        ? t('Check and finish undo', 'Проверить и завершить отмену')
+                        : t('Undo change', 'Отменить изменение') })
+                    undo.onclick = async () => {
+                        undo.disabled = true
+                        try {
+                            await undoSyncChange(this.plugin, row.operationId!)
+                            if (!this.closed) await this.reload()
+                        } catch (error) {
+                            if (!this.closed) item.createEl('p', { attr: { role: 'alert' }, text: uiDiagnostic(error, t) })
+                            undo.disabled = false
+                        }
                     }
                 }
                 if (row.omittedFields) item.createEl('p', { text: t(`Additional fields omitted: ${row.omittedFields}.`,

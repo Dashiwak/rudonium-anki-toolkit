@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает найденные совпадения и собирает выбранные пользователем исправления. Поиск и запись
+ * разделены между модулями audit-repair-match и audit-repair-apply.
+ */
 import { Notice, setIcon } from 'obsidian'
 import type MyPlugin from '../main'
 import { searchAuditRepairMatches } from './audit-repair-match'
@@ -337,7 +341,7 @@ class AuditRepairModal extends ReviewModal {
             if (!location) return
             sourceButton.disabled = true
             try {
-                await openAuditSource(this.app, location, { modal: this, isClosed: () => this.abort.signal.aborted }, t)
+                await openAuditSource(this.app, location, { modal: this, isClosed: () => this.abort.signal.aborted }, t, this.plugin.settings.Syntax)
             } catch (error) { this.notice(error) }
             finally { sourceButton.disabled = false }
         }

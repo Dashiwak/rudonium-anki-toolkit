@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Содержит преобразования исходного экспортёра для форматирования, диапазонов и записи ID. Если
+ * целевой шаблон изменился, сборка должна остановиться до создания неверно пропатченного файла.
+ */
 "use strict";
 
 function replaceOnce(source, pattern, replacement, name) {
@@ -101,11 +105,16 @@ function patchCardPreviewRanges(source, ts) {
         const start = match ? `${match}.index` : "start";
         const end = match ? `(${match}.index ?? -1) + ${match}[0].length` : "end";
         const authored = name === "scanLinkedBulletCards" ? "Object.keys(sourceFields)" :
+            name === "scanInlineNotes" ? "this.inlineAuthoredFields(inlineNote)" :
             name === "search" ? "[...this.previewCapturedFields(parsed.note.modelName, match, search_id, search_tags), ...remNoteFields]" : "undefined";
         let body = replaceOnce(source.slice(from, to), /this\.notes_to_edit\.push\(parsed\)/,
             (name === "search" ? "{ const remNoteFields = applyRemNoteMetadata(regexp_str, match[0], parsed.note.fields, this.data.fields_dict[note_type]); " : "") +
             `this.notes_to_edit.push(this.previewCandidates ? this.captureLinkedPreview(parsed, ${start}, ${end}, ${authored}, ${name === "scanNotes"}) : parsed)` + (name === "search" ? " }" : ""),
             name + " editable-card capture");
+        if (name === "scanInlineNotes") {
+            body = replaceOnce(body, /(?:let|const) parsed = new InlineNote\(([\s\S]*?)\)\.parse\(/,
+                "const inlineNote = new InlineNote($1)\n            const parsed = inlineNote.parse(", "inline source field labels");
+        }
         if (name === "scanNotes" || name === "scanInlineNotes") {
             const loop = /(for \((?:let|const) note_match of this\.file\.matchAll\(this\.data\.(?:NOTE_REGEXP|INLINE_REGEXP)\)\) \{)(\r?\n[ \t]*)/;
             body = replaceOnce(body, loop, "$1$2if (this.acceptExplicitType?.(note_match[0], " +
@@ -137,6 +146,7 @@ export interface CardPreviewCandidate {
 $&
     /** UTF-16 offsets in the same Markdown snapshot passed to the parser. */
     previewCandidates?: CardPreviewCandidate[]
+    linkedSourceFields?: Map<number, import('./card-source-link-fields').LinkedSourceFields>
     separatorRepairs?: Map<AnkiConnectNote, NonNullable<ReturnType<typeof separatorRepair>>>
     acceptExplicitType?: (source: string, inline: boolean) => boolean
 
@@ -184,6 +194,12 @@ $&
             this.previewCandidates?.push({ start, end, note: parsed.note, identifier: parsed.identifier ?? undefined, authoredFields, explicitNoteBlock });
         }
         return parsed;
+    }
+
+    private inlineAuthoredFields(note: InlineNote): string[] {
+        // The parser already removed the note type, tags and ID from this text.
+        const words = new Set(note.text.split(" "));
+        return note.field_names.filter(name => words.has(name + ":"));
     }
 
     private previewCapturedFields(model: string, match: RegExpMatchArray, searchId: boolean, searchTags: boolean): string[] {

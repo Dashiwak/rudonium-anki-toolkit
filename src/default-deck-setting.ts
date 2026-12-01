@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Показывает обычные колоды открытого профиля и сохраняет выбор по умолчанию. Список
+ * перечитывается из Anki при обновлении.
+ */
 import { Setting, setIcon } from 'obsidian'
 import type MyPlugin from '../main'
 import { AnkiProfileError, expectedAnkiProfile, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'

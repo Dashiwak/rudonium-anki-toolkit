@@ -90,7 +90,7 @@ export const previewPageMigration = async (plugin, options, signal, progress) =>
 export const migrationBackupDirectory = async () => '/backups/test vault'
 export const applyPageMigration = async (plugin, ...args) => plugin.apply(...args)
 `)
-for (const name of ['interface-language', 'sync-outcome', 'page-id-location', 'plugin-identity', 'copy-block', 'card-format-presets', 'note-type-rules', 'delimited-rule', 'regexp-wizard', 'note-type-rule-ui', 'page-migration-ui', 'note-type-refresh', 'first-connection']) register(name, source(name))
+for (const name of ['interface-language', 'sync-outcome', 'page-id-location', 'plugin-identity', 'copy-block', 'card-format-presets', 'note-type-rules', 'delimited-rule', 'regexp-wizard', 'note-type-refresh', 'note-type-rule-ui', 'page-migration-ui', 'first-connection']) register(name, source(name))
 
 const { modals, Element } = await import(modules.obsidian)
 const { cardFormatPresets } = await import(modules['card-format-presets'])
@@ -237,9 +237,6 @@ test('Quick Start offers a complete local AnkiConnect example and copies only th
         const modal = modals.at(-1)
         await settle()
         const guide = row(modal.contentEl, title).parent
-        const linkText = lang === 'en' ? 'Quick Start guide' : 'Руководство по быстрому старту'
-        assert.equal(row(modal.contentEl, linkText).attr.href,
-            'https://github.com/Dashiwak/rudonium-anki-toolkit/blob/HEAD/docs/' + lang + '/quick-start.md')
         const elements = guide.all()
         const [addon, origin, json] = elements.filter(el => el.tag === 'code').map(el => el.text)
         const readme = readFileSync(new URL('../' + (lang === 'en' ? 'README.md' : 'README.ru.md'), import.meta.url), 'utf8')
@@ -293,12 +290,16 @@ test('opening Quick Start automatically checks Anki once, offers help only after
         assert.ok(row(el,checking))
         assert.ok(!el.all().some(item => item.text === help || item.text === check))
         rejectCheck(new AnkiProfileError('unreachable')); await settle()
+        const guideText = language === 'en' ? 'Quick Start guide' : 'Руководство по быстрому старту'
+        const guideUrl = 'https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/' + language + '/quick-start.md'
         assert.ok(row(el,offline))
+        assert.equal(row(el,guideText).attr.href, guideUrl)
         assert.match(row(el,offline).parent.children[1].text, /AnkiConnect/)
         assert.equal(row(el,help).parent.open,false)
         profile.read = original
         click(el,check); await settle()
         assert.ok(row(el,connected))
+        assert.equal(row(el,guideText).attr.href, guideUrl)
         assert.equal(row(el,language === 'en' ? 'Deck' : 'Колода').children[0].value, 'Default')
         assert.ok(!el.all().some(item => item.text === help || item.text === check))
         modal.close()
@@ -414,6 +415,58 @@ test('schema drift aborts a save and a retry loads current fields before accepti
     assert.equal(saved.settings.FILE_LINK_FIELDS.Basic,'Link')
     assert.deepEqual(saved.fields_dict.Basic,schema.fields.Basic)
 })
+test('after schema drift Quick Start keeps the still-valid unsaved deck independently of rules', async t => {
+    const fields = schema.fields
+    t.after(() => { schema.fields = fields })
+    let saved
+    freshSetup({ Defaults:{Deck:'Default'}, CUSTOM_REGEXPS:{} }, data => { saved = data })
+    const modal = modals.at(-1), el = modal.contentEl
+    try {
+        await settle()
+        select(el,'Deck','Cities')
+        click(el,'Add note type')
+        select(modals.at(-1).contentEl,'File link field','Source')
+        click(modals.at(-1).contentEl,'Save rule'); await settle()
+        schema.fields = { ...fields, Basic: ['Front','Back','Link'] }
+        click(el,'Save Setup'); await settle()
+        assert.equal(saved, undefined)
+        click(el,'Check Connection'); await settle()
+        assert.equal(row(el,'Deck').children[0].value,'Cities')
+        assert.ok(!el.all().some(item => item.text === 'Basic'))
+        click(el,'Save Setup'); await settle()
+        assert.equal(saved.settings.Defaults.Deck, 'Cities')
+        assert.equal(saved.settings.FILE_LINK_FIELDS?.Basic, undefined)
+    } finally { if (modals.at(-1) === modal) modal.close() }
+})
+
+test('a busy scan declines Quick Start Save before remote verification and the same draft can be retried', async t => {
+    const { openSetup } = await import(modules['first-connection'])
+    const original = profile.read
+    let requests = 0, saves = 0, busy = true
+    profile.read = async () => { requests++; return 'Default profile' }
+    t.after(() => { profile.read = original })
+    const plugin = { app: {}, settings: { Defaults: { Deck: 'Default' } }, fields_dict: {}, register() {},
+        saveAllData: async () => { saves++ } }
+    openSetup(plugin, async task => {
+        if (busy) throw Error('Scan in progress')
+        await task()
+    })
+    const modal = modals.at(-1), el = modal.contentEl
+    try {
+        await settle()
+        select(el, 'Deck', 'Cities')
+        const checked = requests
+        click(el, 'Save Setup'); await settle()
+        assert.equal(requests, checked)
+        assert.ok(row(el, 'Scan in progress'))
+        assert.equal(saves, 0)
+        busy = false
+        click(el, 'Save Setup'); await settle()
+        assert.equal(saves, 1)
+        assert.equal(plugin.settings.Defaults.Deck, 'Cities')
+    } finally { if (modals.at(-1) === modal) modal.close() }
+})
+
 test('a deck removed after opening allows a reconnect and a closed Anki during verification shows the offline view', async t => {
     const { deckKind } = await import(modules['anki-study-state'])
     const original = profile.read, readKind = deckKind.read
@@ -456,6 +509,12 @@ test('rule editor adds one rule and cancels a later edit without touching existi
     const container = new Element()
     installNoteTypeRules(container, plugin)
     click(container, 'Add note type')
+    for (const format of ['page', 'section']) {
+        const editor = modals.at(-1).contentEl
+        select(editor, 'Card format', format)
+        const pattern = row(editor, 'Markdown marker').parent
+        assert.equal(pattern.all().find(el => el.tag === 'code').text, '#anki-' + format)
+    }
     select(modals.at(-1).contentEl, 'Card format', 'qa')
     select(modals.at(-1).contentEl, 'File link field', 'Source')
     click(modals.at(-1).contentEl, 'Save rule'); await settle()
@@ -533,16 +592,16 @@ test('migration settings and palette reach one bilingual wizard with scoped prev
     click(modal.contentEl, 'Проверить файлы'); await settle()
     assert.deepEqual(calls, [{ model:'Basic', source:'yanki', folder:'Cards' }])
     assert.equal(row(modal.contentEl,'Создать копию и преобразовать').disabled, true)
-    click(modal.contentEl, 'Выбрать только файлы с подтверждёнными ID')
+    click(modal.contentEl, 'Выбрать только карточки с подтверждёнными ID')
     assert.equal(row(modal.contentEl,'Создать копию и преобразовать').disabled, false)
-    const all = row(modal.contentEl, ' Выбрать все готовые файлы').parent.children[0]
+    const all = row(modal.contentEl, ' Выбрать все готовые карточки').parent.children[0]
     all.checked = true; all.onchange()
     assert.equal(row(modal.contentEl,'Создать копию и преобразовать').disabled, true)
     const comparison = row(modal.contentEl,'Сравнить Markdown').parent
     comparison.open = true; comparison.ontoggle(); assert.ok(row(comparison,'# New #anki-page'))
     const backup = row(modal.contentEl,'ZIP всего хранилища · папка для копии вне хранилища').parent.children.find(el => el.tag === 'input')
     assert.equal(backup.placeholder, '/backups/test vault'); backup.value='/outside'; backup.oninput()
-    const ack = modal.contentEl.all().find(el => el.tag === 'span' && el.text?.includes('Включить файлы без')).parent.children[0]
+    const ack = modal.contentEl.all().find(el => el.tag === 'span' && el.text?.includes('Включить карточки без')).parent.children[0]
     ack.checked=true; ack.onchange()
     assert.equal(row(modal.contentEl,'Создать копию и преобразовать').disabled, false)
     click(modal.contentEl,'Создать копию и преобразовать'); await settle()
@@ -556,7 +615,7 @@ test('an existing non-page regex can coexist with the preferred model for new pa
     openPageMigration(plugin)
     const modal = modals.at(-1)
     assert.equal(row(modal.contentEl, 'Preview files').disabled,false)
-    assert.equal(row(modal.contentEl,'Default Anki note type for unlinked pages').parent.children[1].value, 'Existing')
+    assert.equal(row(modal.contentEl,'Default Anki note type for new cards').parent.children[1].value, 'Existing')
     assert.equal(plugin.settings.CUSTOM_REGEXPS.Existing, 'Q=(.+)')
     modal.close()
 })
@@ -607,7 +666,7 @@ test('20,000 preview rows show 25 file comparisons per page and select verified 
     assert.equal(modal.contentEl.all().filter(el => el.tag === 'pre').length,0)
     click(modal.contentEl,'Next')
     assert.ok(row(modal.contentEl,' 26–50 / 20000 '))
-    click(modal.contentEl,'Select only files with verified IDs')
+    click(modal.contentEl,'Select only cards with verified IDs')
     click(modal.contentEl,'Back up and convert'); await settle()
     assert.equal(submitted.size,10000)
     assert.ok(submitted.has('Cards/19998.md'))
@@ -636,7 +695,7 @@ test('migration looks up absent IDs only on request, keeps the folder and requir
     assert.equal(calls.length, 1)
     assert.equal(calls[0].checkMissingIds, undefined)
     assert.ok(row(view,'Not checked (1)'))
-    let all = row(view,' Select all ready files').parent.children[0]
+    let all = row(view,' Select all ready cards').parent.children[0]
     all.checked = false; all.onchange()
     click(view,'Check cards without an ID'); await settle()
     assert.deepEqual(calls[1], {...calls[0], checkMissingIds:true})
@@ -666,15 +725,15 @@ test('recovery shows real Anki fields and records consent per path and ID across
     }
     openPageMigration(plugin)
     const modal = modals.at(-1), view = modal.contentEl
-    for (const source of ['Anki Forge','Anki Bridge','Anki AST Sync','Anki Exporter']) {
+    for (const source of ['Anki Forge','Anki Bridge','Anki AST Sync','Anki Exporter','Spaced Repetition']) {
         assert.ok(view.all().some(el => el.tag === 'option' && el.text === source))
     }
-    for (const native of ['Rudonium (@page)', 'Obsidian_to_Anki', 'Spaced Repetition']) assert.ok(!view.all().some(el => el.tag === 'option' && el.text === native))
+    for (const native of ['Rudonium (@page)', 'Obsidian_to_Anki']) assert.ok(!view.all().some(el => el.tag === 'option' && el.text === native))
     click(view,'Preview files'); await settle()
     const choices = () => view.all().filter(el => el.tag === 'input' && el.attr['aria-label']?.startsWith('Link '))
     assert.equal(choices().length, 24)
     assert.ok(choices().every(choice => !choice.checked))
-    const groupCheck = row(view, ' Select all ready files').parent.children[0]
+    const groupCheck = row(view, ' Select all ready cards').parent.children[0]
     groupCheck.checked = false
     groupCheck.onchange()
     assert.equal(row(view,'Back up and convert').disabled,true)
@@ -937,4 +996,57 @@ test('new note types open in a separate editor, show the complete RemNote exampl
     click(editor.contentEl, 'Save rule'); await settle()
     assert.equal(plugin.settings.FILE_LINK_FIELDS.Other, 'A')
     assert.ok(row(container, 'Other'))
+})
+
+test('changing collection opens one Quick Start, keeps drafts isolated and restores each collection after reload', async t => {
+    const original = profile.read
+    t.after(() => { profile.read = original })
+    let active = 'Languages'
+    profile.read = async () => active
+    let saved, fail = false
+    const plugin = { manifest:{id}, app:{}, register(){}, note_types:[...schema.names], fields_dict:schema.fields,
+        added_media:['audio.mp3'], file_hashes:{'a.md':'hash'},
+        settings:{ ACTIVE_SETUP_PROFILE:'Languages', Defaults:{Deck:'Cities'}, QUICK_START_STATUS:'complete',
+            CUSTOM_REGEXPS:{Basic:'', Other:''}, NOTE_TYPE_RULE_MODELS:['Basic'], FILE_LINK_FIELDS:{Basic:'Source'},
+            CONTEXT_FIELDS:{}, FOLDER_DECKS:{Courses:'Cities'} },
+        async saveAllData() { if (fail) throw Error('disk unavailable'); saved = JSON.stringify(this.settings) } }
+    setupCommand(plugin)
+    active = '__proto__'
+    assert.throws(() => plugin.checkSetupProfile(active), {reason:'setup'})
+    const first = modals.at(-1)
+    assert.throws(() => plugin.checkSetupProfile(active), {reason:'setup'})
+    assert.equal(modals.at(-1), first)
+    await settle()
+    assert.equal(row(first.contentEl,'Deck').children[0].value,'Default')
+    assert.equal(first.contentEl.all().some(el => el.text === 'Basic'),false)
+    click(first.contentEl,'Add note type')
+    const editor = modals.at(-1)
+    select(editor.contentEl,'Note type','Other')
+    click(editor.contentEl,'Save rule'); await settle()
+    fail = true
+    click(first.contentEl,'Save Setup'); await settle()
+    assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,'Languages')
+    assert.deepEqual(plugin.added_media,['audio.mp3'])
+    assert.deepEqual(plugin.settings.FOLDER_DECKS,{Courses:'Cities'})
+    fail = false
+    click(first.contentEl,'Save Setup'); await settle()
+    assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,active)
+    assert.deepEqual(plugin.settings.NOTE_TYPE_RULE_MODELS,['Other'])
+    assert.deepEqual(plugin.added_media,[])
+    assert.deepEqual(plugin.file_hashes,{})
+    assert.deepEqual(plugin.settings.FOLDER_DECKS,{})
+    plugin.settings = JSON.parse(saved)
+    active = 'Languages'
+    assert.throws(() => plugin.checkSetupProfile(active), {reason:'setup'})
+    const second = modals.at(-1); await settle()
+    assert.equal(row(second.contentEl,'Deck').children[0].value,'Cities')
+    assert.ok(row(second.contentEl,'Basic'))
+    assert.equal(second.contentEl.all().some(el => el.text === 'Other'),false)
+    click(second.contentEl,'Save Setup'); await settle()
+    assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,'Languages')
+    assert.equal(plugin.settings.FILE_LINK_FIELDS.Basic,'Source')
+    assert.deepEqual(plugin.settings.FOLDER_DECKS,{Courses:'Cities'})
+    assert.equal(Object.hasOwn(plugin.settings.ANKI_PROFILE_SETUPS,'__proto__'),true)
+    assert.deepEqual(plugin.settings.ANKI_PROFILE_SETUPS.__proto__.rules.NOTE_TYPE_RULE_MODELS,['Other'])
+    assert.doesNotThrow(() => plugin.checkSetupProfile(active))
 })

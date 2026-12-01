@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает, какие учебные карточки затронет операция над записью. За подбор карточек и сверку их
+ * состояния отвечает соседний модуль anki-card-impact.
+ */
 import type { CardStudyDetail, ReviewedCardImpact } from './anki-card-impact'
 import type { UiText } from './interface-language'
 

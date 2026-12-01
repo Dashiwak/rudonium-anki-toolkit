@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает сравнение файлов пакета обмена и варианты переноса. Подтверждённый выбор передаётся
+ * модулю zip-import для повторной сверки и записи.
+ */
 import { hashes as crypto } from './desktop-io'
 import { Modal, Notice, Setting, TFile } from 'obsidian'
 import type MyPlugin from '../main'

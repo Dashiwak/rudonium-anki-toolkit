@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Строит индекс вхождений ID по файлам хранилища. При подтверждении владельца записи важно видеть
+ * и другие заметки, где могли оставить тот же номер.
+ */
 import type { TFile } from 'obsidian'
 import type MyPlugin from '../main'
 import { archivedIdMarkers, findIdMarkers } from './duplicate-markers'

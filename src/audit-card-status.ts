@@ -2,17 +2,21 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Собирает строки отчёта по состоянию распознанных карточек. При добавлении состояния проследите,
+ * в какую группу и в какой счётчик попадёт одна запись.
+ */
 import type MyPlugin from '../main'
 import type { SyncAuditDifference, SyncAuditResult, SyncAuditSource, SyncAuditUnlinked } from './sync-audit'
 import { collectionDuplicateOptions } from './duplicate-preflight'
 import { isDuplicateFirstFieldErrorMessage } from './anki-transport'
-import { OneWayHistory, oneWayFieldDigest } from './oneway-history'
+import { matchesConfirmedField, OneWayHistory, oneWayFieldDigest } from './oneway-history'
 import { BidirectionalState } from './bidirectional-state'
 import type { SyncRecord } from './bidirectional-state'
 
 export type AuditCardStatus = 'same' | 'obsidian-edit' | 'anki-edit' | 'conflict' | 'different' | 'unverified' |
     'new' | 'ready' | 'duplicate' | 'blocked' | 'missing-anki' | 'missing-source' | 'other-deck' | 'outside-scope' |
-    'pending-deletion' | 'unrecognized'
+    'pending-deletion' | 'unrecognized' | 'format'
 
 interface AuditNewNote {
     modelName: string
@@ -104,8 +108,8 @@ export function classifyAuditDifference(difference: SyncAuditDifference,
             unknown = true
             continue
         }
-        const local = oneWayFieldDigest(field.expected) !== common
-        const remote = oneWayFieldDigest(field.actual) !== common
+        const local = !matchesConfirmedField(common, field.expected)
+        const remote = !matchesConfirmedField(common, field.actual)
         localChanged ||= local
         remoteChanged ||= remote
         conflict ||= local && remote
@@ -122,7 +126,7 @@ function agreedBaseline(difference: SyncAuditDifference, oneWay: Readonly<Record
     for (const field of difference.fields) {
         const { name } = field
         const common = name === 'Front' ? twoWay.base.front : name === 'Back' ? twoWay.base.back : twoWay.base.extra?.[name]
-        if (common !== undefined && oneWay[name] !== oneWayFieldDigest(common)) return undefined
+        if (common !== undefined && !matchesConfirmedField(oneWay[name], common)) return undefined
     }
     return oneWay
 }
@@ -149,6 +153,14 @@ export async function classifyAuditFieldChanges(plugin: MyPlugin, result: SyncAu
     } catch (error) {
         console.warn('[Rudonium Anki Toolkit] Не удалось прочитать историю полей для аудита', error)
     }
+}
+
+// Avoid allocating the searchable list for a closed disclosure. The two
+// missing-note groups already have their own list and actions in the audit.
+export function hasOtherAuditStatuses(result: SyncAuditResult): boolean {
+    return !!((linkedRows.get(result)?.length ?? 0) || result.unlinked.length || result.duplicateIds.length ||
+        result.outsideAnkiDeck.length || result.outsideObsidianScope.length || result.pendingDeletions.length ||
+        result.unparsedIds.length || result.unverifiedSourceIds.length)
 }
 
 export function auditCardRows(result: SyncAuditResult): AuditCardRow[] {
@@ -194,7 +206,7 @@ export function auditCardRows(result: SyncAuditResult): AuditCardRow[] {
         group.deckDetailsComplete && group.actualDecks.length ? 'other-deck' : 'unverified')
     addGroup(result.outsideObsidianScope, 'outside-scope')
     for (const source of result.pendingDeletions) rows.push(auditLinkedRow(source, 'pending-deletion'))
-    for (const source of result.unparsedIds) rows.push(auditLinkedRow(source, 'unrecognized'))
+    for (const source of result.unparsedIds) rows.push(auditLinkedRow(source, source.formatIssue ? 'format' : 'unrecognized'))
     for (const item of result.ankiOnly) rows.push({ status: 'missing-source', id: item.id, model: item.modelName })
     for (const id of result.unverifiedSourceIds) rows.push({ status: 'unverified', id })
     return rows

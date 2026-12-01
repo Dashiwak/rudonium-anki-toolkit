@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Распознаёт форматы Flashcards и проверяет достоверность числовых ID. Данные, которые YAML
+ * интерпретирует неоднозначно, требуют дополнительной проверки по исходной строке.
+ */
 import { parseYaml } from 'obsidian'
 import { splitMigrationMarkdown, withoutMigrationKeys } from './migration-markdown'
 import { looksLikeAnkiIdMarker } from './anki-id-marker'

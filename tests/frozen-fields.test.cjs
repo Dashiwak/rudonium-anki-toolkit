@@ -227,11 +227,11 @@ test("the real two-way field mapper excludes composed Front/Back and keeps a sha
     const fields = { Front: "Question", Back: "Answer", Source: "Chapter" };
     const read = patch => production["bidirectional-sync"].readLocalCard("", block,
         { modelName: "Basic", fields: { ...fields, ...patch }, tags: [] }, [], []);
-    assert.equal(read({}).verifiedExtras.has("Source"), true);
+    assert.equal(read({}).exportedExtras.get("Source").editable, true);
     assert.equal(read({ Front: "Question + shared" }), undefined);
     assert.equal(read({ Back: "Answer + shared" }), undefined);
     const guarded = read({ Source: "Chapter + shared" });
-    assert.equal(guarded.verifiedExtras.has("Source"), false);
+    assert.equal(guarded.exportedExtras.get("Source").editable, false);
     assert.equal(guarded.obsidian.front, "Question");
 });
 

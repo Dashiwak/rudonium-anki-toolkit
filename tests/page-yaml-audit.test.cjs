@@ -70,3 +70,18 @@ test('dating a verified footer preserves its signature and skips matching IDs in
         assert.equal(apply(first, '2026-11-21'), first)
     }
 })
+
+test('audit distinguishes the ID inside an unrecognised card model from an isolated ID marker', async () => {
+    const content = ['START', 'UnknownModel', 'Front: Example', 'ID: 45', 'END', '', 'ID: 46'].join('\n')
+    const file = { path: 'Unknown.md' }
+    const source = fs.readFileSync(overlay.file('vault-sync-audit.ts'), 'utf8') + '\nexport { collectFileAudit }\n'
+    const modules = await load(['vault-sync-audit', 'card-export-diagnostics', 'anki-id-marker', 'markdown-pipeline', 'duplicate-markers'], {
+        authoredCardTagOverrides: () => undefined, readRecoveryMarker: () => undefined,
+    }, { 'vault-sync-audit': source })
+    const markers = modules['duplicate-markers'].findIdMarkers(content)
+    const result = await modules['vault-sync-audit'].collectFileAudit({
+        parseMarkdown: () => ({ global_tags: '', notes_to_edit: [], all_notes_to_add: [], auditNoteRanges: [] }),
+    }, { fields_dict: { Basic: ['Front', 'Back'] }, NOTE_REGEXP: /START/u, INLINE_REGEXP: /STARTI/u, EMPTY_REGEXP: /(?!)/gu },
+    { file, path: file.path, content, bullets: [] }, markers, new Map(), false, { bytes: 0, count: 0 }, {})
+    assert.deepEqual(Array.from(result.unparsedIds, row => [row.id, row.formatIssue?.code]), [[45, 'unknown-note-type'], [46, undefined]])
+})

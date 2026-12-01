@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Извлекает имена медиафайлов из полей Anki и переписывает ссылки. Учитывайте кодирование имени в
+ * HTML и URL, особенно при пробелах и нелатинских символах.
+ */
 const htmlTag = /<!--[\s\S]*?(?:-->|$)|<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi
 const attribute = /(\s+)([^\s<>=/"']+)(?:(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s<>="'`]+)))?/g
 const rawText = new Set(['script', 'style', 'textarea', 'xmp', 'title'])

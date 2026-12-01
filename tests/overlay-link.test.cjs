@@ -9,10 +9,21 @@ const { isBuiltin, stripTypeScriptTypes } = require("node:module");
 const { test } = require("node:test");
 const { SourceTextModule, SyntheticModule } = require("node:vm");
 
+test("Build index includes every desktop source module added to the upstream tree", () => {
+    const originalFiles = require("../UPSTREAM-SNAPSHOT/source-hashes.json").files;
+    const originalPaths = new Set(originalFiles.map(entry => entry.path));
+    const additions = fs.readdirSync(overlaySource.directory, { withFileTypes: true })
+        .filter(entry => entry.isFile() && entry.name.endsWith(".ts") && !originalPaths.has("src/" + entry.name))
+        .map(entry => entry.name).sort();
+    assert.deepEqual(overlaySource.names().slice().sort(), additions);
+});
+
 test("All desktop overlay modules link with their real local exports", async () => {
     const overlay = new Map();
     const names = new Set(overlaySource.names());
-    if (fs.existsSync(overlaySource.file("constants.ts"))) names.add("constants.ts");
+    for (const name of ["anki.ts", "constants.ts"]) {
+        if (fs.existsSync(overlaySource.file(name))) names.add(name);
+    }
     for (const name of names) {
         const source = fs.readFileSync(overlaySource.file(name), "utf8");
         const identifier = "./" + name.slice(0, -3);
@@ -20,7 +31,7 @@ test("All desktop overlay modules link with their real local exports", async () 
     }
     // Pin the boundary to the upstream renderer and desktop APIs.
     const externals = {
-        "./anki": ["invoke"],
+        "./anki": ["invoke", "updateNoteFields"],
         "./constants": ["OBS_DISPLAY_CODE_REGEXP", "OBS_CODE_REGEXP", "OBS_DISPLAY_MATH_REGEXP", "OBS_INLINE_MATH_REGEXP", "escapeRegex"],
         "./file": ["AllFile"],
         "./files-manager": ["FileManager", "frontmatterTags", "mergeTags"],

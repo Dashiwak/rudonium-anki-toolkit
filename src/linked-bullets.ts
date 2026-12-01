@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Разбирает карточки в списках, привязанные к Anki по ID. Сохранение исходных границ и порядка
+ * полей необходимо при обратной записи в Markdown.
+ */
 import { separatorRepair, type SeparatorRepair } from './card-format-presets'
 import { activeCardMarkdown } from './archived-card'
 import { maskIdMarkerHtmlLiterals } from './id-marker-literals'

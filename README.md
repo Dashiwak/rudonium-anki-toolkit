@@ -1,4 +1,4 @@
-[English](README.md) | [Русский](README.ru.md)
+[English](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.md) | [Русский](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.ru.md)
 
 # Rudonium Anki Toolkit
 
@@ -8,17 +8,17 @@ Rudonium keeps a file index to speed up repeat exports. In a benchmark with 20,0
 
 Development and support are on GitFlic. GitHub mirrors the source code and hosts releases for Obsidian. Please use GitFlic Issues for bug reports, questions, and feature requests. [GitFlic Issues](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue) · [GitFlic repository](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit) · [GitHub mirror](https://github.com/Dashiwak/rudonium-anki-toolkit)
 
-[Documentation](docs/README.md) · [Quick start](docs/en/quick-start.md) · [Migrate existing card files](docs/en/migrate-card-files.md) · [Suspension, deletion, and shared fields](docs/en/card-controls.md) · [Release notes](CHANGELOG.md)
+[Documentation](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/README.md) · [Quick start](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/quick-start.md) · [Migrate existing card files](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/migrate-card-files.md) · [Suspension, deletion, and shared fields](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-controls.md) · [Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CHANGELOG.md)
 
 ## What you can do
 
-- Write cards on a single line, in a marked block, or on **a dedicated page**. Choose a built-in Markdown format for an Anki note type or define your own with a regular expression.
+- Write cards on a single line, in a marked block, or on **a dedicated page**. For several questions in one note, use the heading format and add `#anki-section` to each question heading. The text below the heading is its answer. Choose a built-in Markdown format for an Anki note type or define your own with a regular expression.
 - Sync supported fields in either direction. With **bidirectional sync** enabled, an edit to a linked field in Anki can update the corresponding text in Obsidian.
 - **Audit a deck** to find missing IDs and differences between Anki and your vault. In collections with tens of thousands of cards accumulated over several years, an audit helps identify notes that have lost their links. Review each match before restoring the link.
 - **Preview an export**, check the destination deck, and choose which files to send. Map folders to decks to keep different subjects in separate decks.
 - **Sync a single card**. Place the cursor in the card, run Preview Current Card, then choose Sync this card to review and apply the changes.
 - **Back up a vault** or selected folders, and transfer Markdown files and attachments in a ZIP archive.
-- **Migrate Markdown files** containing one card each from supported plugins. The wizard recognizes supported page, block, and single-line formats and converts them into Rudonium page cards. 
+- **Migrate existing card files** from supported plugins. Preview the records found in each file, select the ones to convert and keep the existing links to Anki. [Supported formats and examples](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/migrate-card-files.md)
 - Cards created with **Obsidian_to_Anki** can continue syncing in their existing format. Configure Rudonium with the same card markers, regular expressions, and field mappings you used previously. Keep the existing Anki note IDs to preserve links and review history.
 
 ## Setup
@@ -84,7 +84,7 @@ If you selected the preset above, the rule is already saved. To enter the same e
 ^(?:[-*+][ \t]+)?((?!::)[^\s](?:(?:(?!::)[^\r\n])*?(?!::)[^\s])?)[ \t]*::(?!:)[ \t]*((?!::)[^\s](?:(?:(?!::)[^\r\n])*?(?!::)[^\s])?)(?:[ \t]*::[ \t]*(?:R|[FB]=[a-z]{2,3}\\?_[A-Z]{2}\.?))*[ \t]*(?=\r?$)
 ```
 
-The first capture group fills the first Anki field (the question), and the second fills the next field (the answer). Paste only the expression into the setting, without surrounding slashes or flags. In your Markdown note, enter the question and answer as in step 2. [More card formats](docs/en/card-formats.md)
+The first capture group fills the first Anki field (the question), and the second fills the next field (the answer). Paste only the expression into the setting, without surrounding slashes or flags. In your Markdown note, enter the question and answer as in step 2. [More card formats](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md)
 
 ## Data and access
 
@@ -92,7 +92,7 @@ Rudonium sends the selected cards’ fields, tags, deck names, and associated me
 
 ## Support and contributions
 
-Open an issue on GitFlic in English or Russian. Include your plugin, Obsidian and Anki versions and a small Markdown example. The author of Rudonium is **dashiwak**. [GitFlic Issues](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue) · [Contributing](CONTRIBUTING.md)
+Open an issue on GitFlic in English or Russian. Include your plugin, Obsidian and Anki versions and a small Markdown example. The author of Rudonium is **dashiwak**. [GitFlic Issues](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue) · [Contributing](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CONTRIBUTING.md)
 
 ## License and credits
 

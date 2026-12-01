@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Определяет язык интерфейса и перевод технических сообщений в понятный текст. Новое действие
+ * должно давать пользователю одинаковую информацию в обоих языках.
+ */
 export type InterfaceLanguage = 'en' | 'ru'
 export type UiText = (english: string, russian: string) => string
 

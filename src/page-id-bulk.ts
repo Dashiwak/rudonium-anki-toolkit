@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Готовит план изменения места ID нескольких страниц и применяет его. Сверка каждой страницы нужна
+ * и при пропуске файла, изменившегося после предпросмотра.
+ */
 import { hashes as crypto } from './desktop-io'
 import { mayHavePageTag, hasPageYamlIdText } from './page-frontmatter'
 import { MarkdownView } from 'obsidian'

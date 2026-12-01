@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Преобразует сохранённые настройки удаления в действующий режим. При появлении нового режима
+ * учитывайте старые хранилища со значениями прежних переключателей.
+ */
 export const deletionModes = ['keep', 'remove', 'mark', 'strike', 'hidden'] as const
 export type AfterDeleteMode = typeof deletionModes[number]
 

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Сопоставляет файлы ZIP с текущим хранилищем и восстанавливает прерванный импорт. План хранит
+ * достаточно данных для проверки между предпросмотром и применением.
+ */
 import { files as fs, paths as path, hashes as crypto, bytes as binary, fileErrorCode } from './desktop-io'
 import type MyPlugin from '../main'
 import { TFile } from 'obsidian'

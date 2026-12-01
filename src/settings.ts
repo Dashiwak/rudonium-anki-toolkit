@@ -1,3 +1,7 @@
+/**
+ * Главная вкладка настроек Obsidian. Порядок вызовов для групп определяет их положение, а
+ * содержимое большинства разделов строится в профильных модулях.
+ */
 import { uiDiagnostic, uiFor } from './interface-language'
 import { bindSyntaxEdit, installCardLifecycleSettings, isLifecycleSyntax } from './card-lifecycle-settings'
 import { createSettingsGroup, finalizeSettingsLayout, saveSettingsLayout, renderSettingsGroup } from './settings-layout'
@@ -5,7 +9,7 @@ import { installSettingsHelp, installInterfaceLanguage, installProjectInfo, lega
 import { installNoteTypeRules } from './note-type-rule-ui'
 import { installFolderTagSettings, installIgnoredFilesSetting } from './settings-search'
 import { installNoteTypeRefresh } from './note-type-refresh'
-import { clearFastScanCache, previewVaultExport, withFastScanReadLock } from './fast-scan'
+import { clearFastScanCache, previewVaultExport, savePluginDataInOrder, showPendingCreations, withFastScanReadLock } from './fast-scan'
 import { installIdMarkerSettings } from './id-tools-settings-ui'
 import { openIdMarkerConversion } from './id-marker-conversion-ui'
 import { openPageIdBulk } from './page-id-bulk-ui'
@@ -50,12 +54,6 @@ interface SettingsSection {
 }
 
 export class SettingsTab extends PluginSettingTab {
-
-    // Types bundled with the upstream build predate declarative settings. Both methods
-    // are provided by the host on every supported Obsidian version (minAppVersion 1.15.1).
-    declare display: () => void
-    declare update: () => void
-
     private readonly rudonium: RudoniumAnkiPlugin
     private scanInterval?: number
     private unloaded = false
@@ -111,21 +109,30 @@ export class SettingsTab extends PluginSettingTab {
             if (key === 'Deck' || key === 'Regex') continue
             const row = new Setting(body).setName(legacySettingLabel(key, t))
                 .setDesc(legacySettingDescription(key, defaultDescs[key] ?? '', t))
-            const save = async (next: string | number | boolean): Promise<void> => {
-                defaults[key] = next
+            let edit = 0
+            const save = async (next: string | number | boolean, resetControl: () => void): Promise<void> => {
+                const request = ++edit
                 try {
-                    await plugin.saveAllData()
-                    if (key === 'Scheduling Interval' && typeof next === 'number' && defaults[key] === next) {
-                        this.setScanInterval(next)
-                    }
+                    await savePluginDataInOrder(plugin, async () => {
+                        const current = plugin.settings.Defaults
+                        await plugin.saveData({
+                            settings: { ...plugin.settings, Defaults: { ...current, [key]: next } },
+                            'Added Media': plugin.added_media, 'File Hashes': plugin.file_hashes, fields_dict: plugin.fields_dict,
+                        })
+                        current[key] = next
+                        if (key === 'Scheduling Interval' && typeof next === 'number') this.setScanInterval(next)
+                    })
                 } catch (error) {
+                    if (request === edit) resetControl()
                     new Notice(uiDiagnostic(error, t))
                 }
             }
-            if (typeof value === 'string') row.addText(text => text.setValue(value).onChange(save))
-            else if (typeof value === 'boolean') row.addToggle(toggle => toggle.setValue(value).onChange(save))
+            if (typeof value === 'string') row.addText(text => text.setValue(value)
+                .onChange(next => save(next, () => text.setValue(plugin.settings.Defaults[key]))))
+            else if (typeof value === 'boolean') row.addToggle(toggle => toggle.setValue(value)
+                .onChange(next => save(next, () => toggle.setValue(plugin.settings.Defaults[key]))))
             else if (typeof value === 'number') row.addSlider(slider => slider.setLimits(0, 360, 5)
-                .setValue(value).setDynamicTooltip().onChange(save))
+                .setValue(value).setDynamicTooltip().onChange(next => save(next, () => slider.setValue(plugin.settings.Defaults[key]))))
         }
     }
 
@@ -152,10 +159,8 @@ export class SettingsTab extends PluginSettingTab {
     private setupProfiles(containerEl: HTMLElement): void {
         const plugin = this.rudonium
         const t = uiFor(plugin.settings)
-        const profileBody = createSettingsGroup(containerEl, plugin, 'profiles-and-routing', t('Profiles and Deck Assignments', 'Профили и назначения колод'))
+        const profileBody = createSettingsGroup(containerEl, plugin, 'profiles-and-routing', t('Anki profile', 'Профиль Anki'))
         installAnkiProfileSettings(profileBody, plugin)
-        installSyncProfileSettings(profileBody, plugin)
-        installDeckRoutingSettings(profileBody, plugin)
     }
 
     private setupReview(containerEl: HTMLElement): void {
@@ -208,6 +213,11 @@ export class SettingsTab extends PluginSettingTab {
             .setName(t('Clear File Hash Cache', 'Очистить кеш проверки файлов'))
             .setDesc(t('Clear saved file hashes and the fast-scan index. The next scan rechecks files in scope.', 'Удаляет хэши файлов и индекс быстрого прохода. При следующем экспорте выбранные файлы будут проверены заново.'))
             .addButton(button => button.setButtonText(t('Clear', 'Очистить')).setClass('mod-cta').onClick(() => clear('files')))
+        new Setting(body)
+            .setName(t('Interrupted note creation', 'Незавершённое создание записей'))
+            .setDesc(t('After an interrupted export, check whether Anki already created the notes before trying again.',
+                'После прерванного экспорта проверьте, какие записи Anki успела создать, прежде чем повторять операцию.'))
+            .addButton(button => button.setButtonText(t('Check pending notes', 'Проверить записи')).onClick(() => showPendingCreations(rudonium)))
     }
 
     private sections(): SettingsSection[] {
@@ -221,9 +231,14 @@ export class SettingsTab extends PluginSettingTab {
             section('Anki Connection', 'Подключение к Anki',
                 ['AnkiConnect', t('Quick Start', 'Быстрый старт'), t('Card file migration', 'Перенос карточек из файлов')],
                 el => this.setup_connection(el)),
+            section('Defaults', 'Параметры по умолчанию', Object.keys(defaultDescs).map(key => legacySettingLabel(key, t)),
+                el => this.setup_defaults(el)),
             section('Sync settings', 'Настройки синхронизации',
-                [t('Bidirectional sync', 'Двусторонняя синхронизация'), t('Change history', 'Журнал изменений'), t('Preview', 'Предпросмотр')],
-                el => installBidirectionalSettings(el, plugin)),
+                [t('Bidirectional sync', 'Двусторонняя синхронизация'), t('Skip all sync errors', 'Пропускать все ошибки синхронизации'), t('Change history', 'Журнал изменений'), t('Folder profile', 'Профиль папок'), t('Deck assignments', 'Назначение колод')],
+                el => installBidirectionalSettings(el, plugin, body => {
+                    installSyncProfileSettings(body, plugin)
+                    installDeckRoutingSettings(body, plugin)
+                })),
             section('Note type rules', 'Правила типов записей', [t('Regular expressions', 'Регулярные выражения'), t('Refresh note types', 'Обновить типы записей')], el => {
                 installNoteTypeRules(el, plugin)
                 installNoteTypeRefresh(el, el, plugin, () => this.redraw())
@@ -232,12 +247,12 @@ export class SettingsTab extends PluginSettingTab {
             section('Syntax Settings', 'Синтаксис карточек',
                 Object.keys(plugin.settings.Syntax ?? {}).filter(key => !isLifecycleSyntax(key)).map(key => legacySettingLabel(key, t)),
                 el => this.setup_syntax(el)),
-            section('Defaults', 'Параметры по умолчанию', Object.keys(defaultDescs).map(key => legacySettingLabel(key, t)),
-                el => this.setup_defaults(el)),
+            section('Card suspension, deletion and shared fields', 'Приостановка, удаление и общие поля',
+                ['SUSPEND', 'DELETE', 'FROZEN'], el => installCardLifecycleSettings(el, plugin)),
             section('Actions', 'Обслуживание', [t('File hash cache', 'Кеш проверки файлов'), t('Media', 'Вложения')],
                 el => this.setup_buttons(el)),
             section('Ignored files', 'Исключённые файлы', [], el => installIgnoredFilesSetting(el, plugin)),
-            section('Profiles and Deck Assignments', 'Профили и назначения колод', [], el => this.setupProfiles(el)),
+            section('Anki profile', 'Профиль Anki', [], el => this.setupProfiles(el)),
             section('Sync and Review', 'Синхронизация и проверка',
                 [t('Sync audit', 'Сверка с Anki'), t('Preview export', 'Предпросмотр экспорта')], el => this.setupReview(el)),
             section('Archives, Backup and Transfer', 'Архивы, резервные копии и перенос', ['ZIP'],
@@ -245,8 +260,6 @@ export class SettingsTab extends PluginSettingTab {
             section('Image Optimization', 'Оптимизация изображений', [],
                 (el, title) => renderSettingsGroup(el, plugin, 'image-optimization', title, body => installImageOptimizationSettings(body, plugin))),
             section('Anki ID Markers', 'Маркеры ID Anki', [], el => this.setupIdMarkers(el)),
-            section('Card suspension, deletion and shared fields', 'Приостановка, удаление и общие поля',
-                ['SUSPEND', 'DELETE', 'FROZEN'], el => installCardLifecycleSettings(el, plugin)),
             section('Interface and plugin information', 'Интерфейс и сведения о плагине', [t('Language', 'Язык')], (el, title) => {
                 const info = createSettingsGroup(el, plugin, 'plugin-info', title)
                 installInterfaceLanguage(info, plugin, () => this.redraw(), this.containerEl)
@@ -267,9 +280,16 @@ export class SettingsTab extends PluginSettingTab {
         }))
     }
 
+    display(): void {
+        // The pinned declarations require display(). The host normally renders the definitions.
+        this.containerEl.empty()
+        for (const { render } of this.getSettingDefinitions()) render(new Setting(this.containerEl))
+    }
+
     private redraw(): void {
         saveSettingsLayout(this.containerEl, this.rudonium)
-        this.update()
+        if ('update' in this && typeof this.update === 'function') this.update()
+        else this.display()
     }
 
     hide(): void {

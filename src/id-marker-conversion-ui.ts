@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Позволяет выбрать и просмотреть преобразование вида маркеров ID. Показывайте пользователю
+ * реальные файлы и количество замен из сформированного плана.
+ */
 import { checkedCount } from './sync-outcome'
 import { Modal, Notice, Setting } from 'obsidian'
 import type MyPlugin from '../main'
@@ -9,6 +13,7 @@ import { previewIdMarkerConversion, applyIdMarkerConversion } from './id-marker-
 import type { IdMarkerConversionPlan } from './id-marker-conversion'
 import type { IdMarkerDirection } from './id-marker-format'
 import { uiFor, uiDiagnostic } from './interface-language'
+import { copyDisplayedText } from './copy-block'
 import { installModalLayout } from './modal-layout'
 import { openObsidianFile } from './obsidian-navigation'
 import { movePageId } from './page-id-move'
@@ -149,7 +154,7 @@ class IdMarkerConversionModal extends Modal {
             this.results.createEl('p', { text: t('To restore selected original files, open this Obsidian.zip with Import ZIP and review the replacements. No Anki export was started.',
                 'Для восстановления выбранных исходников откройте этот Obsidian.zip через «Импорт ZIP» и проверьте замены. Экспорт в Anki не запускался.') })
             this.results.createEl('button', { text: t('Copy Backup Path', 'Скопировать путь к копии') }).onclick = () => {
-                void navigator.clipboard.writeText(result.backupPath).catch(() => new Notice(t('Select and copy the displayed path.', 'Выделите и скопируйте показанный путь.')))
+                void copyDisplayedText(result.backupPath).catch(() => new Notice(t('Select and copy the displayed path.', 'Выделите и скопируйте показанный путь.')))
             }
         } catch (error) {
             const message = uiDiagnostic(error, t)

@@ -1,13 +1,39 @@
 /*! SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * Каталог встроенных форматов с выражениями и примерами. При добавлении формата согласуйте пример,
+ * распознавание и порядок заполнения полей Anki.
+ */
 import type { UiText } from './interface-language'
 
 export const pageCardExpression = '@page'
+export const sectionCardExpression = '@section'
+
+export function isHeadingFormat(expression: string): boolean {
+    return expression === pageCardExpression || expression === sectionCardExpression
+}
+
+// Legacy symbolic delimiters end the block before any same-line annotation.
+// Word-like delimiters also occur in ordinary text; only a separate date is unambiguous.
+const symbolicEnd = /^[\p{P}\p{S}]+$/u
+const wordEndSuffix = String.raw`(?:[ \t]+(?:\d{4}_\d{2}_\d{2}|\d{4}-\d{2}-\d{2}))?[ \t]*`
+const closingSuffixPattern = new RegExp('^' + wordEndSuffix + '$', 'u')
+
+export function explicitNoteEndLine(line: string | undefined, end: string, begin?: string): boolean {
+    if (!line || !end) return false
+    if (line === end) return true
+    const text = line.startsWith(' ') ? line.replace(/^ {1,3}/u, '') : line
+    if (!text.startsWith(end) || begin && text.trimEnd() === begin) return false
+    return symbolicEnd.test(end) || closingSuffixPattern.test(text.slice(end.length))
+}
 
 /** Match complete delimiter lines and leave an unfinished opening behind when a new block starts. */
 export function explicitNotePattern(escapedBegin: string, escapedEnd: string): RegExp {
     if (!escapedBegin || !escapedEnd || escapedBegin === escapedEnd) return /(?!)/g
     const opening = ' {0,3}' + escapedBegin + String.raw`[ \t]*`
-    const closing = ' {0,3}' + escapedEnd + String.raw`[ \t]*`
+    // Escaping a punctuation-only marker adds only backslashes, keeping it punctuation-only.
+    const suffix = symbolicEnd.test(escapedEnd) ? String.raw`[^\r\n]*` : wordEndSuffix
+    const excludeOpening = escapedBegin.startsWith(escapedEnd) ? '(?!' + opening + String.raw`(?=\r?$))` : ''
+    const closing = excludeOpening + ' {0,3}' + escapedEnd + suffix
     const boundary = '(?:' + opening + '|' + closing + ')' + String.raw`(?=\r?$)`
     const bodyLine = '(?!' + boundary + ')' + String.raw`[^\r\n]*\r?\n`
     return new RegExp('^' + opening + String.raw`\r?\n((?:` + bodyLine + ')+)' + closing + String.raw`(?=\r?$)`, 'gm')
@@ -173,12 +199,14 @@ export const cardFormatPresets: readonly CardFormatPreset[] = [
     { id: 'table', en: 'Two-column table · one card', ru: 'Два столбца таблицы · одна карточка',
         expression: tableHead + String.raw`\|` + cell + String.raw`\|` + cell + String.raw`\|` + end + String.raw`(?![ \t]*\r?\n[ \t]*\|)`,
         example: '| Front | Back |\n| --- | --- |\n| ' + front + ' | ' + back + ' |', front, back },
+    { id: 'section', en: 'Heading and section · #anki-section', ru: 'Заголовок и текст раздела · #anki-section', expression: sectionCardExpression,
+        example: '## ' + front + ' #anki-section\n\n' + back, front, back },
     { id: 'page', en: 'Whole page · #anki-page', ru: 'Целая страница · #anki-page', expression: pageCardExpression,
         example: '# ' + front + ' #anki-page\n\n' + back, front, back },
 ]
 
 export const namedCardExpressions: ReadonlySet<string> = new Set(cardFormatPresets
-    .filter(preset => preset.expression && preset.id !== 'page').map(preset => preset.expression))
+    .filter(preset => preset.expression && !isHeadingFormat(preset.expression)).map(preset => preset.expression))
 
 export const tableCardExpression = cardFormatPresets.find(preset => preset.id === 'table')!.expression
 

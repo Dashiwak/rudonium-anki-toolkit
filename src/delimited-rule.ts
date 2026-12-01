@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Создаёт и распознаёт выражения мастера для карточек с разделителями. Обратное чтение настроек
+ * должно восстановить тот же разделитель и порядок полей.
+ */
 import type { UiText } from './interface-language'
 
 // Only canonical patterns generated here are interpreted as wizard settings.

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Редактор одного правила типа записи и список настроенных правил. Сохранение настроек и
+ * определение допустимых сочетаний вынесены в note-type-rules.
+ */
 import { addRegexpWizard } from './regexp-wizard'
 import { Modal, Setting } from 'obsidian'
 import type MyPlugin from '../main'
-import { cardFormatPresets, explicitExample, knowledgeBulletExpression, pageCardExpression, presetExample, remNoteExpression, tutorialFields } from './card-format-presets'
+import { cardFormatPresets, explicitExample, knowledgeBulletExpression, isHeadingFormat, sectionCardExpression, pageCardExpression, presetExample, remNoteExpression, tutorialFields } from './card-format-presets'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { applyRuleSettings, configuredModels, customExpressionProblem, presetId, readRule, ruleProblem, withRule } from './note-type-rules'
@@ -11,6 +15,7 @@ import { withFastScanReadLock } from './fast-scan'
 import { copyBlock } from './copy-block'
 import { installModalLayout } from './modal-layout'
 import { customRegexpKey, matchCustomRegexps } from './custom-regexp-worker'
+import { installNoteTypeRefresh } from './note-type-refresh'
 import { readDelimitedRule } from './delimited-rule'
 import { previewRuleOnNote, showRuleReport } from './rule-note-preview'
 import { createSettingsGroup, rememberGroup } from './settings-layout'
@@ -27,7 +32,7 @@ export function formatControl(container: HTMLElement, t: UiText, expression: str
         for (const preset of cardFormatPresets) list.addOption(preset.id, preset.id === 'explicit' ? markerPair(syntax) : t(preset.en, preset.ru))
         list.addOption('custom', t('Custom regular expression', 'Своё регулярное выражение'))
         list.setValue(custom ? 'custom' : presetId(expression)).onChange(id => {
-            if (id === 'custom') change(expression === pageCardExpression ? '' : expression, true)
+            if (id === 'custom') change(isHeadingFormat(expression) ? '' : expression, true)
             else {
                 const selected = cardFormatPresets.find(preset => preset.id === id)
                 if (selected) change(selected.expression, false)
@@ -104,6 +109,33 @@ export function installNoteTypeRules(container: HTMLElement, plugin: MyPlugin): 
     body.createDiv({ cls: 'anki-note-type-refresh', attr: { 'data-anki-note-type-refresh': '' } })
 }
 
+/** Use the same persisted rules and editor as the settings tab. Closing this
+ * dialog lets the restore window rebuild its preview against the updated schema. */
+export function openNoteTypeRuleSettings(plugin: MyPlugin, dismissed: () => void): void {
+    class RulesDialog extends Modal {
+        private closeEditor?: () => void
+        onOpen(): void {
+            const t = uiFor(plugin.settings)
+            this.titleEl.setText(t('Note type rules', 'Правила типов записей'))
+            installModalLayout(this, t)
+            const render = () => {
+                this.closeEditor?.()
+                this.contentEl.empty()
+                this.closeEditor = renderRuleList(this.contentEl, plugin, { fields: () => plugin.fields_dict, settings: () => plugin.settings })
+                const refresh = this.contentEl.createDiv({ cls: 'anki-note-type-refresh' })
+                installNoteTypeRefresh(this.contentEl, refresh, plugin, render)
+            }
+            render()
+        }
+        onClose(): void {
+            this.closeEditor?.()
+            this.contentEl.empty()
+            dismissed()
+        }
+    }
+    new RulesDialog(plugin.app).open()
+}
+
 class RuleEditor extends Modal {
     private original: NoteTypeRule
     private draft: NoteTypeRule
@@ -117,11 +149,13 @@ class RuleEditor extends Modal {
     private closed = false
     private saving = false
     private readonly t: UiText
+    private readonly owner?: string
 
     constructor(private readonly plugin: MyPlugin, private readonly host: RuleHost, model: string,
         private readonly isNew: boolean, private readonly dismissed: () => void, private readonly saved: () => void) {
         super(plugin.app)
         this.t = uiFor(plugin.settings)
+        this.owner = plugin.settings.ACTIVE_SETUP_PROFILE
         this.original = readRule(host.settings(), model)
         this.draft = { ...this.original }
         this.custom = presetId(this.draft.expression) === 'custom'
@@ -191,9 +225,13 @@ class RuleEditor extends Modal {
             const pattern = form.createEl('details')
             const expression = preset.expression
             pattern.createEl('summary', { text: remNote ? t('RemNote regular expression', 'Регулярное выражение RemNote') :
-                expression === pageCardExpression ? t('Page marker', 'Обозначение страницы') : t('Regular expression', 'Регулярное выражение') })
-            copyBlock(pattern, expression, remNote ? t('Copy RemNote regular expression', 'Скопировать регулярное выражение RemNote') :
+                isHeadingFormat(expression) ? t('Markdown marker', 'Метка Markdown') : t('Regular expression', 'Регулярное выражение') })
+            const marker = isHeadingFormat(expression) ? '#anki-' + preset.id : expression
+            copyBlock(pattern, marker, remNote ? t('Copy RemNote regular expression', 'Скопировать регулярное выражение RemNote') :
                 t('Copy pattern', 'Скопировать шаблон'), t)
+            if (expression === sectionCardExpression) pattern.createEl('p', { text: t(
+                'End each question heading with #anki-section. The text below it is the answer. Each section receives its own ID.',
+                'Добавьте #anki-section в конце каждого заголовка-вопроса. Текст под ним станет ответом. Каждый раздел получит свой ID.') })
             if (expression === pageCardExpression) {
                 pattern.createEl('p', { text: t(
                     'Mark the note with #anki-page. Its first H1 is the question. For extra Anki fields, add this section after the answer and use the exact field names.',
@@ -282,6 +320,10 @@ class RuleEditor extends Modal {
                 const update = async () => {
                     if (this.closed || request.signal.aborted) return
                     const settings = host.settings()
+                    if (!host.stage && this.owner !== plugin.settings.ACTIVE_SETUP_PROFILE) {
+                        throw new Error(t('The Anki profile changed. Reopen its note type settings.',
+                            'Профиль Anki изменился. Откройте настройки типа записи заново.'))
+                    }
                     const current = readRule(settings, draft.model)
                     const { original } = this
                     if (current.name !== original.name || current.expression !== original.expression || current.file !== original.file ||

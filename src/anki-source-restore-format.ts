@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Преобразует поля записи Anki обратно в редактируемый Markdown выбранного формата. Изменения
+ * правил HTML и ссылок проверяйте обратным разбором полученного текста.
+ */
 import { blockFieldHashtag, blockFieldTagSignature } from './block-field-tags'
 import { isRecoveryTag } from './export-recovery'
 
@@ -21,6 +25,7 @@ interface RestoreFormatResult {
     markdown: string
     wikiLinks: Array<{ original: string; link: string; displayText: string }>
     manualFields: string[]
+    markdownFields: Record<string, string>
     fields: Record<string, string>
     tags: string[]
 }
@@ -79,8 +84,8 @@ function readableMarkdownText(text: string): string {
         .replace(/^(\d{1,9})([.)])(?=[ \t]|$)/u, '$1\\$2')
     // Backslash-escaped square brackets are display-math delimiters in Anki.
     // Ordinary bracketed text is already literal Markdown, unlike links or link definitions.
-    if (text.includes('[[') || /\][ \t]*[(\[]|^[ \t]*\[[^\]\n]+\]:/u.test(text)) {
-        return source.replace(/[\[\]]/gu, bracket => bracket === '[' ? '&#91;' : '&#93;')
+    if (text.includes('[[') || /\][ \t]*[([]|^[ \t]*\[[^\]\n]+\]:/u.test(text)) {
+        return source.replace(/[[\]]/gu, bracket => bracket === '[' ? '&#91;' : '&#93;')
     }
     return source
 }
@@ -247,6 +252,7 @@ export function formatAnkiSourceRestore(input: RestoreFormatInput): RestoreForma
     const rows = [begin, modelName]
     const wikiLinks: RestoreFormatResult['wikiLinks'] = []
     const manualFields: string[] = []
+    const markdownFields: Record<string, string> = Object.create(null)
     for (const name of fieldNames) {
         if (!usableLabel(name) || /:|^(?:ID|Tags|__proto__|constructor|prototype)$/iu.test(name) ||
             !Object.prototype.hasOwnProperty.call(fields, name) || typeof fields[name] !== 'string') {
@@ -263,6 +269,7 @@ export function formatAnkiSourceRestore(input: RestoreFormatInput): RestoreForma
             manualFields.push(name)
             source = input.preferMarkdown === false ? escapeMarkdownText(value) : readableManualField(value)
         }
+        markdownFields[name] = source
         if (name === fieldNames[0] && hashtags.length) source = [source, ...hashtags].filter(Boolean).join(' ')
         if (source) rows.push(`${name}: ${source}`)
     }
@@ -270,5 +277,5 @@ export function formatAnkiSourceRestore(input: RestoreFormatInput): RestoreForma
     if (otherTags.length) rows.push(`Tags: ${otherTags.join(' ')}`)
     const idMarker = `ID: ${id}` + (hashtags.length ? ' ' + blockFieldTagSignature : '')
     rows.push(input.idAsComment ? `<!--${idMarker}-->` : idMarker, end)
-    return { markdown: rows.join('\n'), fields: { ...fields }, tags, wikiLinks, manualFields }
+    return { markdown: rows.join('\n'), fields: { ...fields }, tags, wikiLinks, manualFields, markdownFields }
 }

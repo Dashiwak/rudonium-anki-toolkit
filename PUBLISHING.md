@@ -42,4 +42,4 @@ Attach the install ZIP to the GitFlic release. Keep the repository ZIP as the ba
 
 После отправки тега на GitHub дождитесь завершения задания **Build review candidate → attest**. Скачайте артефакт кандидата из этого запуска и прикрепите к выпуску три файла из его папки install. Если прикрепляете локальные файлы, сначала сверьте все три SHA-256 со сводкой задания. Для повторной проверки опубликованных файлов запустите workflow на теге выпуска и отметьте сравнение с файлами опубликованного релиза. Для проверки скачанного файла используйте `gh attestation verify <файл> --repo Dashiwak/rudonium-anki-toolkit`.
 
-[Установка](README.ru.md) · [Installation](README.md) · [Licenses and notices](NOTICE.md)
+[Установка](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.ru.md) · [Installation](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.md) · [Licenses and notices](NOTICE.md)

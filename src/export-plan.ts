@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Описывает выбранные операции предпросмотра экспорта. Устойчивый ключ связывает конкретное
+ * изменение поля или колоды с решением пользователя.
+ */
 import { Md5 } from 'ts-md5'
 import type { OneWayFieldConflict } from './anki-delta'
 import type { LocalDeleteEffect } from './deletion-source'

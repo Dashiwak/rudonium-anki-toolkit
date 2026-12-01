@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Показывает операции экспорта и доступные действия отмены. Предварительная проверка обратимости и
+ * повторная сверка состояния находятся в export-operation-journal.
+ */
 import { Modal } from 'obsidian'
 import type MyPlugin from '../main'
 import { AnkiProfileError, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'

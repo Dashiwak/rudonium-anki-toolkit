@@ -1,5 +1,9 @@
+/**
+ * Точка входа Obsidian. При подключении новой команды проверьте регистрацию в onload, загрузку
+ * сохранённых настроек и освобождение обработчиков при выгрузке плагина.
+ */
 import { uiFor } from './src/interface-language'
-import { openAuditForExportIssue, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'
+import { checkAnkiOnlyBeforeSync, openAuditForExportIssue, openCompletedSyncAudit, type CompletedSyncAuditContext, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'
 import { registerPageMigrationCommand } from './src/page-migration-ui'
 import { registerSupportCommand } from './src/interface-settings-ui'
 import { registerFrozenFieldsCommand } from './src/frozen-fields-ui'
@@ -60,9 +64,15 @@ function invalidPluginData(settings?: unknown): Error {
 
 export default class RudoniumAnkiPlugin extends Plugin {
 
+    openCompletedSyncAudit(context: CompletedSyncAuditContext): Promise<void> {
+        return openCompletedSyncAudit(this, context)
+    }
+
     readonly matchIgnoredPaths = multimatch
 
 	settings: PluginSettings
+    checkSetupProfile?: (verified: string) => void
+    openProfileSetup?: () => void
 	note_types: string[] = []
 	fields_dict: Record<string, string[]> = {}
 	added_media: string[]
@@ -89,6 +99,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
 			EXPECTED_ANKI_PROFILE: "",
 			REQUIRE_ANKI_PROFILE: false,
 			SYNC_CHANGE_HISTORY: false,
+            SYNC_CHANGE_HISTORY_LIMIT: 1000,
 			BIDIRECTIONAL_SYNC: false,
 			BIDIRECTIONAL_PREVIEW: false,
 			BIDIRECTIONAL_CONFLICT_POLICY: "latest",
@@ -297,7 +308,8 @@ export default class RudoniumAnkiPlugin extends Plugin {
         }
         if (this.rudoniumStopped) return
         this.note_types = Object.keys(this.settings.CUSTOM_REGEXPS)
-        registerFastScan(this, (deck, repair) => { void openAuditForExportIssue(this, deck, repair) }, () => refreshNoteTypes(this))
+        registerFastScan(this, (deck, repair) => { void openAuditForExportIssue(this, deck, repair) }, () => refreshNoteTypes(this),
+            scheduled => checkAnkiOnlyBeforeSync(this, scheduled))
         registerSetupCommand(this, task => withFastScanReadLock(this, task), () => this.rudoniumStopped)
         registerCardPreview(this)
         registerSupportCommand(this)

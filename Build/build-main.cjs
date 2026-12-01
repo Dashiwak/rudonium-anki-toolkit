@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Готовит исходники плагина к сборке и запускает npm с проверкой диагностик TypeScript. Изменённый
+ * runtime переносится в результат только после проверки версии и манифеста.
+ */
 "use strict";
 
 const fs = require("node:fs");
@@ -273,7 +277,7 @@ async function build() {
             "fast-scan-index.json",
             "pending-new-notes.json",
             "bidirectional-sync.json",
-            "rupos-migration-complete.json",
+            "rudonium-migration-complete.json",
             "anki-scan-current-note",
             "anki-scan-vault-full",
             "migrate-page-cards",

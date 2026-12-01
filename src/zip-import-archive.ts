@@ -2,9 +2,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Проверяет состав ZIP перед импортом и извлекает сведения о разрешённых файлах. Ограничения путей
+ * и размеров применяются до записи в хранилище.
+ */
 import { files as fs, paths as path, temporaryDirectory, hashes as crypto, bytes as binary } from './desktop-io'
 import type { FileHandle, Bytes } from './desktop-io'
 import { restoreVaultZip } from './vault-backup-zip'
+import { isTransferMarker } from './mobile-zip-archive'
 
 export interface ZipImportProgress {
     phase: string
@@ -54,11 +59,6 @@ function abort(signal?: AbortSignal): void {
 export function isSupportedZipImportPath(path: string): boolean {
     return !path.split('/').some(part => part.startsWith('.') || part === '__MACOSX') &&
         (markdownExtension.test(path) || attachmentExtension.test(path))
-}
-
-function isMetadata(path: string): boolean {
-    return !path.split('/').some(part => part.startsWith('.') || part === '__MACOSX') &&
-        /(?:^|\/)rupos-transfer\.json$/u.test(path)
 }
 
 function report(onProgress: Progress | undefined, phase: string, files: number, bytes: number,
@@ -160,7 +160,7 @@ async function readChecked(root: string, entry: Pick<ZipImportEntry, 'path' | 's
 export async function prepareZipImportArchive(source: string | File, onProgress?: Progress,
     signal?: AbortSignal): Promise<ZipImportArchive> {
     abort(signal)
-    const temporary = await fs.promises.mkdtemp(path.join(temporaryDirectory(), 'rupos-zip-import-'))
+    const temporary = await fs.promises.mkdtemp(path.join(temporaryDirectory(), 'rudonium-zip-import-'))
     await fs.promises.chmod(temporary, 0o700)
     const staging = path.join(temporary, 'files')
     let successful = false
@@ -183,13 +183,13 @@ export async function prepareZipImportArchive(source: string | File, onProgress?
                 abort(signal)
                 const relativePath = relative ? `${relative}/${row.name}` : row.name
                 if (row.isDirectory()) pending.push(relativePath)
-                else if (row.isFile() && (isSupportedZipImportPath(relativePath) || isMetadata(relativePath))) {
+                else if (row.isFile() && (isSupportedZipImportPath(relativePath) || isTransferMarker(relativePath))) {
                     const stat = await fs.promises.lstat(path.join(staging, relativePath))
                     if (!stat.isFile()) throw new Error(`The extracted ZIP file changed: ${relativePath}`)
                     if (markdownExtension.test(relativePath) && stat.size > maxMarkdownBytes) {
                         throw new Error(`A Markdown file exceeds the supported 16 MiB import size: ${relativePath}`)
                     }
-                    if (isMetadata(relativePath) && stat.size > maxMetadataBytes) throw new Error('The ZIP transfer metadata is too large.')
+                    if (isTransferMarker(relativePath) && stat.size > maxMetadataBytes) throw new Error('The ZIP transfer metadata is too large.')
                     candidates.push({ path: relativePath, size: stat.size })
                     totalBytes += stat.size
                 } else if (row.isFile()) {
@@ -211,13 +211,13 @@ export async function prepareZipImportArchive(source: string | File, onProgress?
             abort(signal)
             const data = await readChecked(staging, candidate)
             const markdown = markdownExtension.test(candidate.path)
-            if (markdown || isMetadata(candidate.path)) {
+            if (markdown || isTransferMarker(candidate.path)) {
                 let text: string
                 try { text = decoder.decode(data) } catch { throw new Error(`Markdown in the ZIP is not valid UTF-8: ${candidate.path}`) }
                 if (text.includes('\u0000')) throw new Error(`Markdown in the ZIP contains a NUL character: ${candidate.path}`)
             }
             const entry = Object.freeze({ ...candidate, markdown, hash: crypto.createHash('sha256').update(data).digest('hex') })
-            if (isMetadata(candidate.path)) metadata.push(entry)
+            if (isTransferMarker(candidate.path)) metadata.push(entry)
             else {
                 files.push(entry)
                 for (let slash = candidate.path.indexOf('/'); slash >= 0; slash = candidate.path.indexOf('/', slash + 1)) {
@@ -235,7 +235,7 @@ export async function prepareZipImportArchive(source: string | File, onProgress?
                 const marker: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await readChecked(staging, entry, entry.hash)))
                 if (!marker || typeof marker !== 'object') continue
                 const value = marker as { kind?: unknown; version?: unknown; id?: unknown }
-                const prefix = entry.path.slice(0, -'rupos-transfer.json'.length) + 'files'
+                const prefix = entry.path.slice(0, entry.path.lastIndexOf('/') + 1) + 'files'
                 if (value.kind === 'rupos-transfer' && value.version === 1 && typeof value.id === 'string' &&
                     /^[a-f\d]{32}$/u.test(value.id) && prefixes.has(prefix)) transferPrefixes.push(prefix)
             } catch { /* Повреждённый маркер не разрешает угадывать корень архива. */ }

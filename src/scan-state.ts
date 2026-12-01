@@ -3,6 +3,10 @@
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
 
+/**
+ * Хранит состояние сканирования и организует сохранение данных плагина в порядке вызовов. При
+ * изменении настроек учитывайте и устаревание индекса, и несохранённые правки открытых файлов.
+ */
 import { MarkdownView, Notice, TFolder } from 'obsidian'
 import type { TFile } from 'obsidian'
 import { Md5 } from 'ts-md5'
@@ -112,8 +116,8 @@ export function openOneWayHistory(plugin: MyPlugin, profile: string): Promise<On
     return OneWayHistory.open(plugin.app.vault.adapter, `${index.slice(0, index.lastIndexOf('/') + 1)}one-way-history.json`, profile)
 }
 
-export function settingsWithoutAuditMode(settings: MyPlugin['settings']): Omit<MyPlugin['settings'], 'AUDIT_READ_ONLY' | 'SKIP_SYNC_ERRORS' | 'ARCHIVE_TRANSFER' | 'COLLAPSE_ANKI_IDS' | 'INTERFACE_LANGUAGE' | 'BIDIRECTIONAL_PREVIEW' | 'BIDIRECTIONAL_CONFLICT_POLICY' | 'SYNC_CHANGE_HISTORY' | 'QUICK_START_STATUS' | 'EDITOR_CARD_WARNINGS'> {
-    const { AUDIT_READ_ONLY, SKIP_SYNC_ERRORS, ARCHIVE_TRANSFER, COLLAPSE_ANKI_IDS, INTERFACE_LANGUAGE, BIDIRECTIONAL_PREVIEW, BIDIRECTIONAL_CONFLICT_POLICY, SYNC_CHANGE_HISTORY, QUICK_START_STATUS, EDITOR_CARD_WARNINGS, ...scanSettings } = settings
+export function settingsWithoutAuditMode(settings: MyPlugin['settings']): Omit<MyPlugin['settings'], 'ACTIVE_SETUP_PROFILE' | 'ANKI_PROFILE_SETUPS' | 'AUDIT_READ_ONLY' | 'SKIP_SYNC_ERRORS' | 'SKIP_SYNC_ISSUES' | 'ARCHIVE_TRANSFER' | 'COLLAPSE_ANKI_IDS' | 'INTERFACE_LANGUAGE' | 'BIDIRECTIONAL_PREVIEW' | 'BIDIRECTIONAL_CONFLICT_POLICY' | 'SYNC_CHANGE_HISTORY_LIMIT' | 'SYNC_CHANGE_HISTORY' | 'QUICK_START_STATUS' | 'EDITOR_CARD_WARNINGS'> {
+    const { ACTIVE_SETUP_PROFILE, ANKI_PROFILE_SETUPS, AUDIT_READ_ONLY, SKIP_SYNC_ERRORS, SKIP_SYNC_ISSUES, ARCHIVE_TRANSFER, COLLAPSE_ANKI_IDS, INTERFACE_LANGUAGE, BIDIRECTIONAL_PREVIEW, BIDIRECTIONAL_CONFLICT_POLICY, SYNC_CHANGE_HISTORY_LIMIT, SYNC_CHANGE_HISTORY, QUICK_START_STATUS, EDITOR_CARD_WARNINGS, ...scanSettings } = settings
     return scanSettings
 }
 

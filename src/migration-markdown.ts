@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Разделяет Markdown и передние свойства YAML при импорте. Изменяйте только ключи, которыми
+ * владеет исходный формат, сохраняя остальной текст и его окончания строк.
+ */
 export interface MigrationMarkdown { bom: string; yaml: string; body: string; eol: string }
 
 /** Return the exact YAML bytes, apart from the BOM. An unclosed header is ambiguous. */

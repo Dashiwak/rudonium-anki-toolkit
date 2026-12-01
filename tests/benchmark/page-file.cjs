@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Exercise the production page scan and ID writer at the upstream renderer boundary.
 const { pageMethods, patchPageIdWriter } = require('../../Build/custom-regexp-patch.cjs');
-module.exports = function pageFile() {
+module.exports = function pageFile(withSections = false) {
     return patchPageIdWriter(`
+        ${withSections ? "import { readSectionCards, maskSectionCards } from './section-cards.mjs'" : ''}
         import { insertPageFooterId, validatePageYamlPlacement, readPageCard, writePageId, isLinkedPageSchema, needsLinkedPageLayout, pageSourceContext, pageExportFieldNames, pageContentTags } from './page-card.mjs'
         const formatLocalIdDate = () => '2026-11-19'
         class RegexNote {

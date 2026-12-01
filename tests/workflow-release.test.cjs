@@ -16,7 +16,7 @@ const put = (root,name,body) => {
     fs.mkdirSync(path.dirname(file),{recursive:true});
     fs.writeFileSync(file,body);
 };
-function fixture(t, legacy=false, prepareRuntime) {
+function fixture(t, legacy=false, prepareRuntime, releaseNotes) {
     const family=fs.mkdtempSync(path.join(os.tmpdir(),"rudonium-release-test-"));
     t.after(()=>fs.rmSync(family,{recursive:true,force:true}));
     const repo=path.join(family,id), build=path.join(family,"Rudonium-Builds",version);
@@ -32,6 +32,7 @@ function fixture(t, legacy=false, prepareRuntime) {
     put(repo,"one.md","working tree bytes\n");
     put(runtime,"main.js","module.exports = {};\n");
     if (prepareRuntime) prepareRuntime(notices);
+    if (releaseNotes) put(repo, "docs/releases/" + version + ".md", releaseNotes);
     let oldHash;
     const sourceManifest=scanTree(repo), params={version,baseVersion:"0.10.4",baseId,sourceManifest};
     if (legacy) {
@@ -73,6 +74,16 @@ test("Uses built bytes, archives new uncommitted files, verifies subsequent comm
     assert.equal(again.releaseCommit,f.git(["rev-parse","HEAD"]).trim());
     assert.equal(fs.statSync(path.join(dir,"RELEASE-INFO.json")).mtimeMs,before);
     assert.equal(fs.readFileSync(path.join(dir,"SHA256SUMS.txt"),"utf8"),checksums);
+});
+test("Published notes link to the current GitFlic build guide",async t=>{
+    const guide = "https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=PUBLISHING.md";
+    const notes = ["[Build](../../PUBLISHING.md)", "[Publish](https://github.com/Dashiwak/rudonium-anki-toolkit/blob/master/PUBLISHING.md#prepare-a-release-from-an-owner-update)",
+        "[Guide](" + guide + ")", "[Upstream](https://github.com/other/project/blob/main/PUBLISHING.md)"].join("\n");
+    const f = fixture(t, false, undefined, notes);
+    const result = await prepareRelease(f.repo);
+    const published = fs.readFileSync(path.join(result.directory, "RELEASE-NOTES.md"), "utf8");
+    assert.ok(published.startsWith(["[Build](" + guide + ")", "[Publish](" + guide + "#prepare-a-release-from-an-owner-update)", "[Guide](" + guide + ")",
+        "[Upstream](https://github.com/other/project/blob/main/PUBLISHING.md)"].join("\n")));
 });
 test("Rejects a changed working file, asset or selected version",async t=>{
     const f=fixture(t);

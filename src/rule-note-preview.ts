@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Проверяет предлагаемое правило на реальном тексте заметки и сравнивает совпадения. Исходные
+ * диапазоны позволяют показать наложение с уже действующим правилом.
+ */
 import { MarkdownView } from 'obsidian'
 import type MyPlugin from '../main'
 import type { CardPreviewCandidate } from './file'

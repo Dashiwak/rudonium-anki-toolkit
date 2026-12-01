@@ -155,8 +155,12 @@ test('one missing note on strict AnkiConnect leaves the other linked notes avail
     const transport = async (action, params) => {
         reads.push([action, JSON.parse(JSON.stringify(params))])
         if (action === 'findNotes') {
-            assert.equal(params.query,'nid:701,702,703')
-            return [703,701]
+            // The collection search also omits an existing note. Exact queries
+            // must distinguish it from the one note which really disappeared.
+            if (params.query === 'nid:701,702,703') return [701]
+            if (params.query === 'nid:702') return []
+            assert.equal(params.query, 'nid:703')
+            return [703]
         }
         assert.equal(action,'notesInfo')
         if (params.notes.includes(gone)) throw Error('note was not found: 702')
@@ -182,7 +186,7 @@ test('one missing note on strict AnkiConnect leaves the other linked notes avail
         {models:new Map(ids.map(id=>[id,modelName])),capture:r=>receipts.push(r)})
     assert.deepEqual([...issues],['702.md: could not verify saved fields for Anki note 702'])
     assert.deepEqual(receipts.map(r=>[r.id,r.fields.Back]),[[701,wanted],[703,wanted]])
-    assert.deepEqual(reads.map(r=>r[0]),Array(3).fill(['notesInfo','findNotes','notesInfo']).flat())
+    assert.deepEqual(reads.map(r=>r[0]),Array(3).fill(['notesInfo','findNotes','notesInfo','findNotes','findNotes','notesInfo']).flat())
 })
 
 test('strict note lookup refuses an unverified fallback and does not retry transport failures', async () => {
@@ -195,7 +199,7 @@ test('strict note lookup refuses an unverified fallback and does not retry trans
     const mod = await load(['anki','anki-delta','anki-transport'],{transport},{anki:"import {transport} from './host';export const invoke=transport"})
     for (const response of [[811,811],[914],[811,812],[{id:811}],Array(1),'811']) {
         reply = response; error = 'note does not exist'; reads = []
-        await assert.rejects(mod['anki-delta'].readReviewedNoteSnapshots([811,812]),/note does not exist/)
+        await assert.rejects(mod['anki-delta'].readReviewedNoteSnapshots([811,812]),/note does not exist|unexpected or duplicate note IDs/)
         assert.deepEqual(reads,['notesInfo','findNotes'])
     }
     error = 'Connection refused'; reads = []

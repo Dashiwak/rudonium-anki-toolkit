@@ -34,7 +34,7 @@ test('Preset export, page ID insertion, repeated scan and verified two-way edits
     const temp = fs.mkdtempSync(path.join(tmpdir(), 'rudonium-formats-'));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
     for (const name of ['legacy-field-sections', 'page-frontmatter', 'page-named-fields', 'page-field-insertion', 'page-card', 'delimited-rule', 'archived-card', 'suspend-label', 'card-format-presets', 'anki-id-marker', 'id-marker-literals',
-        'duplicate-markers', 'card-export-diagnostics', 'markdown-pipeline', 'interface-language', 'export-recovery', 'anki-transport', 'bidirectional-markdown', 'bidirectional-blocks', 'bidirectional-fields', 'block-field-tags']) {
+        'duplicate-markers', 'card-export-diagnostics', 'sync-outcome', 'markdown-pipeline', 'interface-language', 'export-recovery', 'anki-transport', 'bidirectional-markdown', 'bidirectional-blocks', 'bidirectional-fields', 'block-field-tags']) {
         const code = stripTypeScriptTypes(fs.readFileSync(overlay.file(name + '.ts'), 'utf8'))
             .replace(/from '(.\/[^']+)'/g, "from '$1.mjs'")
             .replace("from 'ts-md5'", "from './unused-md5.mjs'");
@@ -181,7 +181,7 @@ test('Preset export, page ID insertion, repeated scan and verified two-way edits
         assert.equal(prose.all_notes_to_add.length, 0);
         const mixed = new AllFile('# Whole #anki-page' + eol + 'START' + eol + 'Basic' + eol + 'Front: Q' + eol + 'END');
         await mixed.scanFile(); assert.equal(mixed.all_notes_to_add.length, 1);
-        for (const preset of cardFormatPresets.filter(f => f.id !== 'page' && f.expression)) {
+        for (const preset of cardFormatPresets.filter(f => f.id !== 'page' && f.id !== 'section' && f.expression)) {
             const regex = new RegExp(preset.expression, 'gm');
             const body = preset.example.replaceAll('\n', eol);
             assert.deepEqual(regex.exec(body).slice(1), [preset.front, preset.back], preset.id);
@@ -221,7 +221,7 @@ test('Preset export, page ID insertion, repeated scan and verified two-way edits
     assert.ok(modified.includes('+++ :: Новый ответ :: B=de_DE\r\nID: ' + id));
     const table = cardFormatPresets.find(x => x.id === 'table');
     assert.equal(new RegExp(table.expression, 'gm').exec(table.example + '\n| extra | row |'), null);
-    for (const format of cardFormatPresets.filter(x => x.expression && x.id !== 'page')) {
+    for (const format of cardFormatPresets.filter(x => x.expression && x.id !== 'page' && x.id !== 'section')) {
         const rx = new RegExp(format.expression, 'gm');
         assert.equal(rx.exec('| Front | Back |\n| --- | --- |\n| q |' + ' '.repeat(75000) + 'x'), null);
     }

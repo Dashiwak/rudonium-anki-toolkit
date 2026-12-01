@@ -1,4 +1,8 @@
 /*! SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * Распознаёт карточку, занимающую целую заметку, и извлекает её поля. Проверки принадлежности
+ * страницы нужны, чтобы тег внутри другой карточки не захватил весь файл.
+ */
 import { pageExportFieldNames, pageFieldIsAvailable, readPageNamedFields, readPageSharedFields } from './page-named-fields'
 import { pageHeading, pageControlStart, pageLifecycleSlot, pageTextSpan, hasPageYamlIdText, mayHavePageTag, pageYamlId, unclaimedPageYamlId, insertPageYamlId } from './page-frontmatter'
 export { validatePageYamlPlacement, pageContentTags } from './page-frontmatter'
@@ -6,7 +10,7 @@ export { pageHeading }
 import { isBidirectionalFieldName } from './bidirectional-fields'
 import { readDelimitedRule } from './delimited-rule'
 import { activeCardMarkdown } from './archived-card'
-import { currentCardExpression, cardFormatPresets, hasLinkedAnswerSlot, linkedCardPattern, knowledgeMatchAllowed, knowledgeBulletExpression, pageCardExpression } from './card-format-presets'
+import { currentCardExpression, isHeadingFormat, cardFormatPresets, hasLinkedAnswerSlot, linkedCardPattern, knowledgeMatchAllowed, knowledgeBulletExpression, pageCardExpression } from './card-format-presets'
 import type { PageSharedFields } from './page-named-fields'
 import { readSuspendLine } from './suspend-label'
 import { looksLikeAnkiIdMarker, pageFooterId, pageFooterMarker, parseAnkiIdMarker } from './anki-id-marker'
@@ -318,7 +322,7 @@ export function presetReaders(expressions: Readonly<Record<string, string>>, mod
     const readers: PresetReader[] = []
     for (const [model, expression] of Object.entries(expressions)) {
         if (!expression) continue
-        const preset = cardFormatPresets.find(item => item.expression === currentCardExpression(expression) && item.id !== 'page')
+        const preset = cardFormatPresets.find(item => item.expression === currentCardExpression(expression) && !isHeadingFormat(expression))
         if (preset) {
             readers.push({ model, format: preset.id, pattern: new RegExp(linkedCardPattern(preset.expression), 'd'), lines: preset.example.split('\n').length })
             continue

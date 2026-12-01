@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Команда открывает запись, которой принадлежит позиция курсора в Obsidian. Перед переходом
+ * проверяются исходная карточка и ожидаемая коллекция Anki.
+ */
 import { Notice } from 'obsidian'
 import type { Editor, TFile } from 'obsidian'
 import type MyPlugin from '../main'

@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Читает содержимое мобильного ZIP-архива и проверяет имена, размеры и целостность файлов.
+ * Проверки применяются до переноса данных в хранилище.
+ */
 export interface MobileZipProgress {
     phase: string
     files: number
@@ -87,9 +91,13 @@ export function isSupportedMobileZipPath(path: string): boolean {
 }
 export const isSupportedMobilePath = isSupportedMobileZipPath
 
-function metadata(path: string): boolean {
+export const transferMarkerName = 'rudonium-transfer.json'
+const legacyTransferMarkerName = 'rupos-transfer.json'
+
+export function isTransferMarker(path: string): boolean {
+    const name = path.slice(path.lastIndexOf('/') + 1)
     return !path.split('/').some(part => part.startsWith('.') || part === '__MACOSX') &&
-        /(?:^|\/)rupos-transfer\.json$/u.test(path)
+        (name === transferMarkerName || name === legacyTransferMarkerName)
 }
 
 export async function mobileSha256(bytes: Uint8Array): Promise<string> {
@@ -325,13 +333,13 @@ export async function prepareMobileZip(input: Blob | Uint8Array, progress?: Prog
     for (const entry of checked.entries) {
         abort(signal)
         if (entry.directory) continue
-        if (!isSupportedMobileZipPath(entry.path) && !metadata(entry.path)) { ignoredFiles++; continue }
+        if (!isSupportedMobileZipPath(entry.path) && !isTransferMarker(entry.path)) { ignoredFiles++; continue }
         const markdown = /\.md$/iu.test(entry.path)
-        if (markdown && entry.size > mobileZipLimits.markdownBytes || metadata(entry.path) && entry.size > mobileZipLimits.metadataBytes) {
+        if (markdown && entry.size > mobileZipLimits.markdownBytes || isTransferMarker(entry.path) && entry.size > mobileZipLimits.metadataBytes) {
             throw problem(`Text entry exceeds the mobile size limit: ${entry.path}`, `Текстовый файл превышает мобильный предел: ${entry.path}`)
         }
         const data = await expand(source, entry, signal)
-        if (markdown || metadata(entry.path)) {
+        if (markdown || isTransferMarker(entry.path)) {
             let text: string
             try { text = decoder.decode(data) } catch { throw problem(`ZIP text must be UTF-8: ${entry.path}`, `Текст ZIP должен быть в UTF-8: ${entry.path}`) }
             if (text.includes('\0')) throw problem(`ZIP text contains a NUL character: ${entry.path}`, `Текст ZIP содержит нулевой символ: ${entry.path}`)
@@ -339,7 +347,7 @@ export async function prepareMobileZip(input: Blob | Uint8Array, progress?: Prog
         const hash = await mobileSha256(data)
         abort(signal)
         map.set(entry.path, { checked: entry, hash })
-        if (metadata(entry.path)) metadataPaths.push(entry.path)
+        if (isTransferMarker(entry.path)) metadataPaths.push(entry.path)
         else {
             files.push(Object.freeze({ path: entry.path, size: entry.size, hash, markdown }))
             for (let slash = entry.path.indexOf('/'); slash >= 0; slash = entry.path.indexOf('/', slash + 1)) prefixes.add(entry.path.slice(0, slash))
@@ -404,7 +412,7 @@ export async function buildMobileZip(input: AsyncIterable<MobileZipFile> | Itera
             parents.set(pathKey(parent), parent)
         }
         const name = encoder.encode(path)
-        const limit = /\.md$/iu.test(path) ? mobileZipLimits.markdownBytes : metadata(path) ? mobileZipLimits.metadataBytes : mobileZipLimits.entryBytes
+        const limit = /\.md$/iu.test(path) ? mobileZipLimits.markdownBytes : isTransferMarker(path) ? mobileZipLimits.metadataBytes : mobileZipLimits.entryBytes
         if (file.bytes.length > limit || ++count > mobileZipLimits.files) throw problem('Split this transfer into smaller packages.', 'Разделите перенос на меньшие пакеты.')
         const nextLength = position + 30 + name.length + file.bytes.length
         centralBytes += 46 + name.length

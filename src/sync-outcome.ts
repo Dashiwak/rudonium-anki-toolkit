@@ -1,6 +1,109 @@
 /*! SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * Считает подтверждённые, пропущенные и ожидающие проверки изменения для итогового сообщения. У
+ * одной записи может быть несколько изменённых или пропущенных полей.
+ */
 import type { ExportCardIssue } from './card-export-diagnostics'
 import type { UiText } from './interface-language'
+
+// Recoverability controls whether the rest of the run may continue. The sync
+// engine still guards writes, ownership, profile and uncertain Anki responses.
+export const issueKinds = {
+    ankiOnly: ['Note exists only in Anki', 'Запись существует только в Anki'],
+    obsidianOnly: ['Note exists only in Obsidian', 'Запись существует только в Obsidian'],
+    duplicate: ['Duplicate ID or first field', 'Дубликат ID или первого поля'],
+    format: ['Unrecognised format or note type', 'Нераспознанный формат или тип записи'],
+    fieldConflict: ['Differences in linked note fields', 'Различия полей связанных записей'],
+    ankiRead: ['Unreadable data in an Anki note', 'Не удалось прочитать данные записи Anki'],
+    marker: ['Unmatched or damaged ID marker', 'Непривязанный или повреждённый маркер ID'],
+} as const
+export type SyncIssueKind = keyof typeof issueKinds
+export interface SyncIssuePreferences {
+    SKIP_SYNC_ERRORS?: boolean
+    SKIP_SYNC_ISSUES?: Partial<Record<SyncIssueKind, boolean>>
+}
+
+const previousIssueKinds = ['ankiOnly', 'obsidianOnly', 'duplicate', 'format', 'marker'] as const
+
+export function skipsIssue(settings: SyncIssuePreferences, kind: SyncIssueKind): boolean {
+    const selected = settings.SKIP_SYNC_ISSUES?.[kind]
+    if (typeof selected === 'boolean') return selected
+    if (kind === 'fieldConflict' || kind === 'ankiRead') {
+        // 0.14.1 also let users enable all five switches individually.
+        const flags = previousIssueKinds.map(key => settings.SKIP_SYNC_ISSUES?.[key] ?? (key === 'ankiOnly' || settings.SKIP_SYNC_ERRORS === true))
+        if (flags.every(Boolean)) return true
+        if (flags.every(flag => !flag)) return false
+    }
+    // Full deck inventory was formerly available only in Audit. Preserve that
+    // inexpensive default until the owner requests it during normal vault sync.
+    return kind === 'ankiOnly' || settings.SKIP_SYNC_ERRORS === true
+}
+
+export async function setIssuePreference(settings: SyncIssuePreferences, kind: SyncIssueKind | 'all',
+    value: boolean, save: () => Promise<void>): Promise<void> {
+    const previous = settings.SKIP_SYNC_ISSUES
+    const previousDefault = settings.SKIP_SYNC_ERRORS
+    const next = { fieldConflict: skipsIssue(settings, 'fieldConflict'), ankiRead: skipsIssue(settings, 'ankiRead'), ...previous }
+    if (kind === 'all') {
+        for (const key of Object.keys(issueKinds) as SyncIssueKind[]) next[key] = value
+        settings.SKIP_SYNC_ERRORS = value
+    } else {
+        next[kind] = value
+    }
+    settings.SKIP_SYNC_ISSUES = next
+    try { await save() }
+    catch (error) {
+        if (settings.SKIP_SYNC_ISSUES === next) {
+            if (previous === undefined) delete settings.SKIP_SYNC_ISSUES
+            else settings.SKIP_SYNC_ISSUES = previous
+            if (kind === 'all') {
+                if (previousDefault === undefined) delete settings.SKIP_SYNC_ERRORS
+                else settings.SKIP_SYNC_ERRORS = previousDefault
+            }
+        }
+        throw error
+    }
+}
+
+export function exportIssueKind(issue: ExportCardIssue): SyncIssueKind | undefined {
+    switch (issue.code) {
+        case 'field-conflict': return 'fieldConflict'
+        case 'anki-note-read': return 'ankiRead'
+        case 'missing-id': return 'obsidianOnly'
+        case 'unmatched-id': return 'marker'
+        case 'duplicate-id':
+        case 'duplicate-first-field': return 'duplicate'
+        case 'mismatched-note-type':
+        case 'missing-note-type':
+        case 'unknown-note-type':
+        case 'unrecognized-block': return 'format'
+    }
+}
+
+/** Only specifically identified pre-write skips may leave a file pending on a completed run. */
+export function onlySkippedExportIssues(settings: SyncIssuePreferences, errors: readonly string[],
+    byPath: ReadonlyMap<string, readonly ExportCardIssue[]>, pending: readonly string[], reviewed: ReadonlySet<string>,
+    isDuplicateAddRejection?: (message: string) => boolean): boolean {
+    const allowed = new Set<string>()
+    const skippedPaths = new Set<string>()
+    const duplicateAddPaths = new Set<string>()
+    for (const [path, issues] of byPath) for (const issue of issues) {
+        const kind = exportIssueKind(issue)
+        const message = path + ': ' + issue.message
+        if (!kind || !(skipsIssue(settings, kind) || reviewed.has(message))) return false
+        allowed.add(message)
+        if (issue.code === 'duplicate-id') allowed.add(issue.message)
+        if (issue.code === 'duplicate-first-field') duplicateAddPaths.add(path)
+        skippedPaths.add(path)
+    }
+    const accountedFor = (message: string) => {
+        if (allowed.has(message)) return true
+        const boundary = message.indexOf(': Import action ')
+        return boundary > 0 && duplicateAddPaths.has(message.slice(0, boundary)) &&
+            isDuplicateAddRejection?.(message.slice(boundary + 2))
+    }
+    return allowed.size > 0 && errors.every(accountedFor) && pending.every(path => skippedPaths.has(path))
+}
 
 type CountForms = readonly [string, string, string]
 const plural = new Intl.PluralRules('ru')
@@ -58,14 +161,39 @@ export function isSkippedExportIssue(issue: ExportCardIssue): boolean {
     return issue.code !== 'unconfirmed-response' && issue.code !== 'protected-block' && issue.code !== 'conflicting-deck-directive'
 }
 
+export function completedSyncSummary(changes: string, t: UiText): string {
+    return t('Synchronization completed.', 'Синхронизация завершена.') + '\n' +
+        (changes || t('No changes were made.', 'Изменений не внесено.'))
+}
+
+const fieldReasons = {
+    first: ['Values differ and there is no confirmed shared value', 'Значения различаются, а последнего общего значения для сравнения нет'],
+    both: ['The field changed in both Obsidian and Anki', 'Поле изменили и в Obsidian, и в Anki'],
+    cards: ['The edit could create or remove study cards', 'При правке могут появиться или исчезнуть карточки для повторения'],
+} as const
+type FieldReviewReason = keyof typeof fieldReasons
+
+/** Messages emitted by the one-way planner for values that require an explicit choice. */
+export function fieldReviewIssue(message: string): { id: string; field: string; reason: FieldReviewReason } | undefined {
+    const match = /^Anki note (\d+), field “(.+)” (?:needs review: (no confirmed previous value is available|Obsidian and Anki both changed)\.|(may change its study cards)\.)/u.exec(message)
+    if (!match) return
+    return { id: match[1], field: match[2], reason: match[4] ? 'cards' : match[3].startsWith('no confirmed') ? 'first' : 'both' }
+}
+
 export function skippedExportNotes(duplicates: ReadonlySet<number>,
-    byPath: ReadonlyMap<string, readonly ExportCardIssue[]>, files: number, t: UiText): string {
+    byPath: ReadonlyMap<string, readonly ExportCardIssue[]>, files: number, t: UiText, explainFields = false): string {
     const ids = new Set(duplicates)
+    const fields = new Map<string, ReturnType<typeof fieldReviewIssue>>()
     let anonymous = 0
     for (const issues of byPath.values()) {
         const positions = new Set<string>()
         for (const issue of issues) {
             if (!isSkippedExportIssue(issue)) continue
+            if (issue.code === 'field-conflict') {
+                const review = fieldReviewIssue(issue.message)
+                fields.set(review ? review.id + ':' + review.field : issue.message, review)
+                continue
+            }
             if (issue.id !== undefined) ids.add(issue.id)
             else positions.add((issue.source?.line ?? issue.line) + ':' + (issue.source?.startColumn ?? 0))
         }
@@ -73,10 +201,26 @@ export function skippedExportNotes(duplicates: ReadonlySet<number>,
     }
     const count = ids.size + anonymous
     const check = files ? t('Check ' + en(files, 'file') + '.', 'Проверьте ' + counted(files, file) + '.') : ''
-    if (!count) return check
-    const skipped = t('Skipped ' + en(count, 'note') + '.',
-        form(count, ['Пропущена', 'Пропущены', 'Пропущено']) + ' ' + counted(count, note) + '.')
-    return check ? skipped + ' ' + check : skipped
+    const skipped = count ? t('Skipped ' + en(count, 'note') + '.',
+        form(count, ['Пропущена', 'Пропущены', 'Пропущено']) + ' ' + counted(count, note) + '.') : ''
+    const summary = [skipped, fields.size ? skippedFields(fields.size, t) : '', check].filter(Boolean).join(' ')
+    if (!explainFields || !fields.size) return summary
+    const reasons = new Map<FieldReviewReason, { count: number; names: Set<string> }>()
+    for (const review of fields.values()) {
+        if (!review) continue
+        let group = reasons.get(review.reason)
+        if (!group) reasons.set(review.reason, group = { count: 0, names: new Set<string>() })
+        group.count++
+        group.names.add(review.field)
+    }
+    const lines = [summary]
+    for (const [reason, { count, names }] of reasons) {
+        const sample = [...names].slice(0, 3).map(name => name.length > 32 ? name.slice(0, 31) + '…' : name)
+        if (names.size > sample.length) sample.push('…')
+        const [english, russian] = fieldReasons[reason]
+        lines.push(t(english, russian) + ' — ' + count + ' (' + sample.join(', ') + ').')
+    }
+    return lines.join('\n')
 }
 
 export type NoteChange = 'add' | 'edit' | 'delete' | 'cleanup' | 'link' | 'tags' | 'move' | 'suspend' | 'resume' | 'status'

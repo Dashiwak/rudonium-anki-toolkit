@@ -1,4 +1,4 @@
-[English](card-formats.md) | [Русский](../ru/card-formats.md)
+[English](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md) | [Русский](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/ru/card-formats.md)
 
 # Markdown card formats
 
@@ -12,7 +12,32 @@ Configure a format for an Anki note type in **Note type rules**. The first two c
 | Question and answer · Q: / A: | Questions and answers with visible labels |
 | Spaced Repetition · ? separator | One question line and one answer line with a delimiter between them |
 | Two-column table · one card | A complete, three-line Markdown table with one data row |
+| Heading and section · #anki-section | Several independent question headings with Markdown answers in one note |
 | Whole page · #anki-page | A dedicated page with the title as the question and the body as the answer |
+
+## Cards from headings and sections
+
+In **Note type rules**, choose **Heading and section · #anki-section** for the Anki note type. End each question heading with `#anki-section`. The heading supplies the first Anki field and the text below it supplies the second. For example, this note creates two records when you synchronize it.
+
+```markdown
+# Spaceflight
+
+## Which spacecraft carried Yuri Gagarin? #anki-section
+
+Vostok 1.
+
+## When was the flight? #anki-section
+
+12 April 1961.
+
+## Further reading
+
+Links and personal notes.
+```
+
+An answer ends at the next heading of the same or higher level, at the next marked question, or at the end of the note. Deeper unmarked headings belong to the answer. Headings inside fenced code examples, comments and YAML properties do not create cards. Keep a question and its nonempty answer together.
+
+After the first export, Rudonium writes a separate `ID: …` line under each question. The **ID comments** setting controls whether the line is wrapped in an HTML comment. Move that line with the section when reordering questions. Editing the heading or answer then updates the same Anki note and preserves its review history. A whole-page card can use the single `anki-page-ID` property in YAML. Section cards keep their individual IDs in the text regardless of the whole-page preference.
 
 ## Build a rule from a separator
 
@@ -53,7 +78,7 @@ Back: Vienna
 END
 ```
 
-On a linked block the extra fields use these names to sync with Anki. [How changes to named fields sync](#how-changes-to-named-fields-sync)
+On a linked block the extra fields use these names to sync with Anki. [How changes to named fields sync](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md#how-changes-to-named-fields-sync)
 
 ### RemNote
 
@@ -134,7 +159,7 @@ The inn is on the market square.
 My source: [[Field notebook]]
 ```
 
-Anki receives the question, answer, example and translation as four separate values. Use the names that exist in your Anki note type. Each extra field can appear once. The two main fields already come from the heading and answer. A configured file-link or context field is filled by Rudonium. Write ordinary sentences containing colons freely above the field marker. In the **After the answer** layout the generated ID follows the last extra field. [How changes to named fields sync](#how-changes-to-named-fields-sync)
+Anki receives the question, answer, example and translation as four separate values. Use the names that exist in your Anki note type. Each extra field can appear once. The two main fields already come from the heading and answer. A configured file-link or context field is filled by Rudonium. Write ordinary sentences containing colons freely above the field marker. In the **After the answer** layout the generated ID follows the last extra field. [How changes to named fields sync](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md#how-changes-to-named-fields-sync)
 
 For example, a vocabulary note type with fields named `FrontLang` and `BackLang` can receive `FrontLang: ru_RU` and `BackLang: de_DE` on a one-way export. These language fields are protected from automatic edits back into Markdown.
 
@@ -150,7 +175,7 @@ For a single open page, choose the destination in settings and run **Move this p
 
 For a whole vault, open **Anki ID Markers → Move page IDs…**, select the current and destination locations, then choose **Preview**. Choose **Under the heading → In properties (YAML)** to convert older pages to the default layout. The preview covers the entire vault regardless of the active sync profile. Review the eligible pages and the reasons for any skips. Select the pages to move and choose **Back up and move (N)**.
 
-Before its first change, Rudonium creates and verifies a ZIP of the entire Obsidian vault, including settings and attachments. If the backup fails, the files are left as they were. Each move keeps the same Anki note number and supported date. The conversion edits Markdown locally. If an ID has a personal annotation, move the annotation to a separate line or property and preview again. Keep the backup path shown in the result. The backup can be opened with **Saved Backups → Restore to New Folder**. [Migrate files from other plugins](migrate-card-files.md)
+Before its first change, Rudonium creates and verifies a ZIP of the entire Obsidian vault, including settings and attachments. If the backup fails, the files are left as they were. Each move keeps the same Anki note number and supported date. The conversion edits Markdown locally. If an ID has a personal annotation, move the annotation to a separate line or property and preview again. Keep the backup path shown in the result. The backup can be opened with **Saved Backups → Restore to New Folder**. [Migrate files from other plugins](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/migrate-card-files.md)
 
 Yanki stores a page's Anki number in its properties. Deck To Anki also uses YAML for its Card and Title modes. Obsidian_to_Anki documents a hidden ID directly after the card fields. Rudonium adopts this placement for its third option and identifies whole-page footers with its own `@page` suffix. [Yanki](https://github.com/kitschpatrol/yanki-obsidian/blob/main/README.md#can-i-delete-the-noteid) · [Deck To Anki](https://github.com/PandaNocturne/obsidian-deck-to-anki/blob/master/README.md) · [Obsidian_to_Anki](https://github.com/ObsidianToAnki/Obsidian_to_Anki/wiki/Updating-existing-notes)
 
@@ -203,7 +228,7 @@ These rules apply to editable additional fields on linked cards in `START` / `EN
 | You cleared the value in Anki. Markdown still has the synced label and its previous value. | One-way export reads values from Markdown. | Clears the value in Markdown and keeps the label. |
 | The field is absent in Markdown and empty in Anki. | Leaves it empty. | Leaves it empty on both sides. |
 
-Rudonium needs a record of the field on this note from a successful sync to recognize a deleted line. Tracking starts in 0.9.6 for blocks and pages. If you remove the last field from a page, you can also remove the empty `<!--anki-fields-->` section. On a first export, it preserves Anki values for fields that are already absent from the source. To deliberately clear one that Rudonium has never seen here, write `Example:`, review the proposed change and confirm it. Clearing a field that affects which study cards Anki generates can also require confirmation. You can change an individual field’s direction under **Bidirectional sync → Additional fields**.
+Rudonium needs a record of the field on this note from a successful sync to recognize a deleted line. Tracking starts in 0.9.6 for blocks and pages. If you remove the last field from a page, you can also remove the empty `<!--anki-fields-->` section. On a first export, it preserves Anki values for fields that are already absent from the source. To deliberately clear one that Rudonium has never seen here, write `Example:`, review the proposed change and confirm it. Clearing a field that affects which study cards Anki generates can also require confirmation.
 
 ## File links and heading context
 

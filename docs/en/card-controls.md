@@ -1,10 +1,10 @@
-[English](card-controls.md) | [Русский](../ru/card-controls.md)
+[English](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-controls.md) | [Русский](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/ru/card-controls.md)
 
 # Suspension, deletion and shared fields
 
 ## Pause one study card
 
-An Anki note can generate several study cards, such as a forward and a reverse card. Open **Card suspension, deletion and shared fields** in Rudonium settings. The default marker is `SUSPEND`. To rename it, enter your own text and choose **Save marker**. Existing notes can still use its old name.
+An Anki note can generate several study cards, such as a forward and a reverse card. Open **Card suspension, deletion and shared fields** in Rudonium settings. The default marker is `SUSPEND`. To rename it, enter your own text and press Enter or leave the field. Existing notes can still use its old name.
 
 ```markdown
 - Bahnhof :: railway station
@@ -18,7 +18,7 @@ SUSPEND_2
 | `SUSPEND_2` | The second template's card |
 | `SUSPEND_1,3` | The first and third templates' cards |
 
-Numbers start at one. For cloze notes, the number is the cloze index. If the text has only `c1` and `c3`, use `SUSPEND_3` for the third deletion. Existing space-separated markers such as `SUSPEND 2` are also recognized. See [whole-page commands](#commands-on-a-whole-page-card) for page cards.
+Numbers start at one. For cloze notes, the number is the cloze index. If the text has only `c1` and `c3`, use `SUSPEND_3` for the third deletion. Existing space-separated markers such as `SUSPEND 2` are also recognized. See [whole-page commands](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-controls.md#commands-on-a-whole-page-card) for page cards.
 
 **One-way export** enforces the marker each time its source is in scope, including an unchanged file. If you resume a card in Anki while its marker remains, the next export suspends it again. To resume it permanently, remove the marker and resume the card in Anki.
 
@@ -125,3 +125,11 @@ A directive such as `TARGET DECK: Knowledge::Vienna` selects the destination for
 ## Date and text after an ID
 
 On a separate marker line, the number after `ID:` links the block to Anki. With dates enabled, a confirmed `ID: 1795000000001 ★ checked` becomes `ID: 1795000000001 | 2026-11-20 ★ checked` (example date). Disabling dates preserves existing dates. Separate any annotation beginning with a digit from the ID with a space. Digits attached directly extend the ID.
+
+### Undo a sync change
+
+Open **Settings → Sync settings → Sync change history → Open history**. Turn on recording before the sync you want to track. Set **Recent operations to keep** to a whole number from 1 to 10,000. The default is 1,000. A smaller limit removes the oldest entries. Older large operations can retain just a summary.
+
+Find the operation by note ID or file, expand it, compare **Before** and **After**, and choose **Undo change**. Open the Anki profile named in the row. Rudonium checks that the saved change is still present. Undo restores the recorded fields or tags in Anki, or the verified Markdown text in Obsidian. Changes to other cards stay in place. The next sync follows your usual settings.
+
+Checks, skipped records, deletions, unsupported operations and older entries without complete undo data show a reason in the expanded row. If an Anki response was interrupted, use **Check and finish undo** to confirm the result.

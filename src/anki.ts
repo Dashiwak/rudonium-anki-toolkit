@@ -1,3 +1,7 @@
+/**
+ * Описывает запросы AnkiConnect и разбирает возвращённые пары result/error. Для пакетного запроса
+ * проверьте ответы каждой вложенной операции в исходном порядке.
+ */
 const ANKI_PORT: number = 8765
 
 import type { AnkiConnectNote } from './interfaces/note-interface'

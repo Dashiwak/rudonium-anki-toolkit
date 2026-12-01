@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Сопоставляет поля записи с учебными карточками и их статистикой. Это место для проверки эффектов
+ * изменения шаблонов или значений, влияющих на генерацию карточек.
+ */
 export type CardGenerationHazard = 'cloze' | 'reverse'
 
 export interface CardStudyDetail {

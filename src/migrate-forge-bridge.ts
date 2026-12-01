@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Распознаёт Anki Forge и AnkiBridge, чьи исходные карточки могут иметь одинаковые метки. Для
+ * определения исходного формата учитывайте положение метки и его дополнительные признаки.
+ */
 import { parseYaml } from 'obsidian'
 import { splitMigrationMarkdown, withoutMigrationKeys } from './migration-markdown'
 import type { MigrationAdapter, MigrationCandidate, MigrationContext } from './page-migration-context'

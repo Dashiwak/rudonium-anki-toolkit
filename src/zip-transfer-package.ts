@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Формирует пакет для передачи между устройствами и запоминает исходное состояние файлов.
+ * Сохранённое состояние используется при сравнении внесённых на другом устройстве изменений.
+ */
 import { hashes as crypto, temporaryDirectory, paths as path, fileOperations as fs, fileFlags as constants, bytes as binary, fileErrorCode } from './desktop-io'
 import type { DesktopPaths, Bytes } from './desktop-io'
 import { MarkdownView, TFile } from 'obsidian'
@@ -14,7 +18,7 @@ import type { UiText } from './interface-language'
 import { isSupportedZipImportPath, zipImportLimits } from './zip-import-archive'
 import type { ZipImportArchive } from './zip-import-archive'
 import { verifyVaultZip, writeVaultZip } from './vault-backup-zip'
-import { mobileZipLimits, prepareMobileZip } from './mobile-zip-archive'
+import { mobileZipLimits, prepareMobileZip, transferMarkerName } from './mobile-zip-archive'
 import { archiveScopeSignature, previewArchiveFiles, readArchiveSettings } from './archive-settings'
 
 export interface TransferPackageProgress {
@@ -54,7 +58,6 @@ interface ArchiveChangeIndex {
     files: { path: string; hash: string }[]
 }
 
-const markerName = 'rupos-transfer.json'
 const tokenPattern = /^[a-f\d]{32}$/u
 const hashPattern = /^[a-f\d]{64}$/u
 const maxBaselineBytes = 16 * 1024 * 1024
@@ -186,7 +189,7 @@ export function preparePhonePackage(plugin: MyPlugin, options: TransferPackageOp
         }
         const previousHashes = new Map(previous?.files.map(file => [file.path, file.hash]) ?? [])
         const id = crypto.randomBytes(16).toString('hex')
-        const stage = await fs.mkdtemp(path.join(temporaryDirectory(), 'rupos-phone-'))
+        const stage = await fs.mkdtemp(path.join(temporaryDirectory(), 'rudonium-phone-'))
         const baseline: StoredBaseline = { kind: 'rupos-transfer-baseline', version: 1, id, folder,
             vaultRoot: root, createdAt: Date.now(), files: [] }
         let copiedBytes = 0
@@ -249,7 +252,7 @@ export function preparePhonePackage(plugin: MyPlugin, options: TransferPackageOp
             }
             requireSavedEditors()
             if (!payloadFiles) return { id: '', output: '', files: 0, unchanged: true, scopedFiles: files.length }
-            await fs.writeFile(path.join(stage, markerName), JSON.stringify({ kind: 'rupos-transfer', version: 1, id }), { flag: 'wx' })
+            await fs.writeFile(path.join(stage, transferMarkerName), JSON.stringify({ kind: 'rupos-transfer', version: 1, id }), { flag: 'wx' })
             await writeVaultZip(stage, output, value => { abort(signal); onProgress?.({ ...value, phase: 'write' }) })
             createdOutput = true
             if ((await fs.stat(output)).size > limits.archiveBytes) {
@@ -296,14 +299,16 @@ export function preparePhonePackage(plugin: MyPlugin, options: TransferPackageOp
 export async function readTransferBaseline(plugin: MyPlugin, archive: ZipImportArchive,
     prefix: string, target: string): Promise<TransferBaseline | undefined> {
     const { fs, path, base, t } = desktop(plugin)
-    const marker = prefix === 'files' ? markerName : prefix.endsWith('/files')
-        ? `${prefix.slice(0, -5)}${markerName}` : undefined
-    if (!marker) return undefined
-    const bytes = await archive.readMetadata(marker)
-    if (!bytes) return undefined
+    if (prefix !== 'files' && !prefix.endsWith('/files')) return undefined
+    const directory = prefix.slice(0, -5)
+    const markers = archive.metadataPaths.filter(name => name.slice(0, name.lastIndexOf('/') + 1) === directory)
+    if (!markers.length) return undefined
     const invalid = (id = ''): TransferBaseline => ({ id, files: new Map(), reason: t(
         'The original phone package is unknown here. Review differing files manually.',
         'Исходный пакет для телефона здесь неизвестен. Проверьте различающиеся файлы вручную.') })
+    if (markers.length !== 1) return invalid()
+    const bytes = await archive.readMetadata(markers[0])
+    if (!bytes) return undefined
     try {
         if (bytes.byteLength > 4096) return invalid()
         const markerData: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))

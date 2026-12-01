@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Rudonium Anki Toolkit, modified 2026-11-19. See NOTICE.md for component attribution and licenses.
  */
+/**
+ * Редактор правил преобразования полей при экспорте. Перед сохранением правило проверяется теми же
+ * средствами, которыми оно будет применяться.
+ */
 import { Modal, Setting } from 'obsidian'
 import type MyPlugin from '../main'
 import { uiDiagnostic, uiFor } from './interface-language'
