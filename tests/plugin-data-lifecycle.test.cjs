@@ -16,7 +16,7 @@ async function loadPlugin(host = {}) {
     const supplied = {
         ...host,
         importUpstreamSettings: profiles.importUpstreamSettings,
-        Plugin: class {},
+        Plugin: host.Plugin ?? class {},
         Notice: class { constructor(message) { notices.push(message); } },
         uiFor: () => (_en, ru) => ru,
     };
@@ -33,6 +33,15 @@ async function loadPlugin(host = {}) {
     const plugin = new entry.namespace.default();
     return { plugin, errors, notices };
 }
+
+test("construction preserves settings supplied by the Obsidian Plugin base class", async () => {
+    const initialSettings = { INTERFACE_LANGUAGE: "ru" };
+    class DesktopPlugin {
+        settings = initialSettings;
+    }
+    const { plugin } = await loadPlugin({ Plugin: DesktopPlugin });
+    assert.equal(plugin.settings, initialSettings);
+});
 
 test("startup waits for migration and a disabled plugin cannot register late commands", async () => {
     let finishMigration;

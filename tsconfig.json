@@ -2,6 +2,7 @@
     "compilerOptions": {
         "lib": ["esnext", "dom", "dom.iterable"],
         "types": ["node"],
+        "skipLibCheck": true,
         "downlevelIteration": true,
         "target": "esnext",
         "moduleResolution": "node",

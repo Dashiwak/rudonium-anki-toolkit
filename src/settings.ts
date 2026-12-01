@@ -28,7 +28,7 @@ import { installSyncProfileSettings } from './sync-profiles-ui'
 import { installDeckRoutingSettings } from './deck-routes-ui'
 import { openCacheOptimization } from './cache-optimization-ui'
 import type RudoniumAnkiPlugin from '../main'
-import type { App } from 'obsidian'
+import type { App, SettingDefinitionItem } from 'obsidian'
 import { PluginSettingTab, Setting, Notice } from 'obsidian'
 
 declare const RUDONIUM_BUILD_VERSION: string
@@ -268,7 +268,7 @@ export class SettingsTab extends PluginSettingTab {
         ]
     }
 
-    getSettingDefinitions() {
+    getSettingDefinitions(): SettingDefinitionItem[] {
         return this.sections().map(({ name, aliases, mount }) => ({
             name, aliases,
             render: (row: Setting) => {
@@ -280,16 +280,9 @@ export class SettingsTab extends PluginSettingTab {
         }))
     }
 
-    display(): void {
-        // The pinned declarations require display(). The host normally renders the definitions.
-        this.containerEl.empty()
-        for (const { render } of this.getSettingDefinitions()) render(new Setting(this.containerEl))
-    }
-
     private redraw(): void {
         saveSettingsLayout(this.containerEl, this.rudonium)
-        if ('update' in this && typeof this.update === 'function') this.update()
-        else this.display()
+        this.update()
     }
 
     hide(): void {

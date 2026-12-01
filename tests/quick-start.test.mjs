@@ -221,17 +221,19 @@ test('Quick Start offers a complete local AnkiConnect example and copies only th
     offline(t)
     let reject = false
     const copied = []
-    const clipboard = { async writeText(text) {
+    let clipboardAccesses = 0, clipboardReads = 0
+    const clipboard = { read() { clipboardReads++ }, readText() { clipboardReads++ }, async writeText(text) {
         if (reject) throw new Error('permission denied')
         copied.push(text)
     } }
     const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, get() { clipboardAccesses++; return clipboard } })
     t.after(() => original ? Object.defineProperty(navigator, 'clipboard', original) : delete navigator.clipboard)
     for (const [lang, title, check, copy, manual] of [
         ['en', 'Set up AnkiConnect', 'Check Connection', 'Copied.', 'Select the text above and copy it manually.'],
         ['ru', 'Как настроить AnkiConnect', 'Проверить соединение', 'Скопировано.', 'Выделите текст выше и скопируйте его вручную.'],
     ]) {
+        const accessesBeforeOpening = clipboardAccesses
         freshSetup({ INTERFACE_LANGUAGE: lang, Defaults: { Deck: 'Default' }, CUSTOM_REGEXPS: {} },
             () => assert.fail('Reading setup instructions must not change settings'))
         const modal = modals.at(-1)
@@ -255,6 +257,7 @@ test('Quick Start offers a complete local AnkiConnect example and copies only th
         assert.deepEqual(buttons.map(button => button.attr['aria-label']), labels)
         const statuses = elements.filter(el => el.attr.role === 'status')
         assert.equal(copied.length, 0)
+        assert.equal(clipboardAccesses, accessesBeforeOpening)
         for (const [index, button] of buttons.entries()) {
             assert.equal(button.text, undefined)
             assert.equal(button.icon, 'copy')
@@ -266,6 +269,7 @@ test('Quick Start offers a complete local AnkiConnect example and copies only th
             assert.equal(statuses[index].text, copy)
         }
         assert.deepEqual(copied.splice(0), [addon, origin, json])
+        assert.equal(clipboardReads, 0)
         reject = true
         buttons[2].onclick()
         await settle()

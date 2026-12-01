@@ -7,13 +7,14 @@
  * доступные локальные файлы и записи, для которых проверка чтения не удалась.
  */
 import { checkedCount } from './sync-outcome'
-import { MarkdownView, Modal, Notice, TFile, TFolder } from 'obsidian'
+import { MarkdownView, Modal, Notice, TFile, TFolder, Vault } from 'obsidian'
 import { openObsidianFile } from './obsidian-navigation'
 import type { App } from 'obsidian'
 import { Md5 } from 'ts-md5'
 import { englishUi } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { vaultFolderEntries } from './folder-tree'
 
 export interface CloudFolderIssue { path: string; reason: string }
 
@@ -66,10 +67,10 @@ function waitForRead<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
     }).finally(() => signal.removeEventListener('abort', abort))
 }
 
-function dirtyMarkdownPaths(app: App): Set<string> {
+function dirtyMarkdownPaths(app: App, selected: ReadonlySet<string>): Set<string> {
     const dirty = new Set<string>()
     for (const { view } of app.workspace.getLeavesOfType('markdown')) {
-        if (view instanceof MarkdownView && view.file && view.getMode() === 'source' &&
+        if (view instanceof MarkdownView && view.file && selected.has(view.file.path) && view.getMode() === 'source' &&
             view.getViewData().replace(/\r\n/g, '\n') !== view.data.replace(/\r\n/g, '\n')) dirty.add(view.file.path)
     }
     return dirty
@@ -87,18 +88,27 @@ export async function checkCloudFolder(app: App, folder: string, options: CloudF
     const directory = folder ? vault.getAbstractFileByPath(folder) : null
     if (folder && !(directory instanceof TFolder)) throw new Error(t(`Folder is unavailable: ${folder}`, `Папка недоступна: ${folder}`))
     const folderRevision = folder ? options.pathRevision(folder) : undefined
-    const prefix = folder ? `${folder}/` : ''
-    const inFolder = (file: TFile) => file.path.startsWith(prefix) && (options.include?.(file.path) ?? true)
+    const included = (file: TFile) => options.include?.(file.path) ?? true
+    const selectedFiles = (): TFile[] => {
+        if (!folder) return vault.getMarkdownFiles().filter(included)
+        const root = vault.getAbstractFileByPath(folder)
+        const files: TFile[] = []
+        if (root instanceof TFolder) Vault.recurseChildren(root, child => {
+            if (child instanceof TFile && child.extension === 'md' && included(child)) files.push(child)
+        })
+        return files
+    }
     const same = (snapshot: Snapshot) => {
         const { file, path, mtime, ctime, size, revision } = snapshot
         return file.path === path && options.pathRevision(path) === revision &&
             file.stat.mtime === mtime && file.stat.ctime === ctime && file.stat.size === size
     }
-    const snapshots = vault.getMarkdownFiles().filter(inFolder).map(file => {
+    const snapshots = selectedFiles().map(file => {
         const { path, stat: { mtime, ctime, size } } = file
         return { file, path, mtime, ctime, size, revision: options.pathRevision(path) }
     })
-    const initiallyDirty = dirtyMarkdownPaths(app)
+    const selectedPaths = new Set(snapshots.map(snapshot => snapshot.path))
+    const initiallyDirty = dirtyMarkdownPaths(app, selectedPaths)
     const statuses: EntryOutcome[] = []
     onProgress?.(0, snapshots.length)
 
@@ -126,9 +136,9 @@ export async function checkCloudFolder(app: App, folder: string, options: CloudF
 
     if (signal?.aborted) throw cancelled()
     const result: CloudFolderResult = { folder, checked: 0, unchanged: 0, changed: [], unindexed: [], unavailable: [], complete: true }
-    const finallyDirty = dirtyMarkdownPaths(app)
+    const finallyDirty = dirtyMarkdownPaths(app, selectedPaths)
     const live = new Map<string, TFile>()
-    for (const file of vault.getMarkdownFiles()) if (inFolder(file)) live.set(file.path, file)
+    for (const file of selectedFiles()) live.set(file.path, file)
     if (folder && (vault.getAbstractFileByPath(folder) !== directory || options.pathRevision(folder) !== folderRevision)) {
         result.unavailable.push({ path: folder, reason: t('The selected folder changed during the check. Pick the folder again.', 'Папка изменилась во время проверки. Выберите её заново.') })
     }
@@ -151,24 +161,7 @@ export async function checkCloudFolder(app: App, folder: string, options: CloudF
 }
 
 function folderChoices(app: App): string[] {
-    const folders = new Set([''])
-    const root = app.vault.getRoot?.()
-    if (root) {
-        const queue = [root]
-        while (queue.length) {
-            const parent = queue.pop()!
-            for (const item of parent.children) {
-                if (!(item instanceof TFolder)) continue
-                folders.add(item.path)
-                queue.push(item)
-            }
-        }
-    } else {
-        for (const { path } of app.vault.getMarkdownFiles()) {
-            for (let i = path.indexOf('/'); i !== -1; i = path.indexOf('/', i + 1)) folders.add(path.slice(0, i))
-        }
-    }
-    return Array.from(folders).sort((a, b) => a.localeCompare(b))
+    return ['', ...vaultFolderEntries(app.vault).map(folder => folder.path)].sort((a, b) => a.localeCompare(b))
 }
 
 class CloudFolderModal extends Modal {

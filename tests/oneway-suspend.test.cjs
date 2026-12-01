@@ -669,7 +669,9 @@ test('maintenance cleans confirmed obsolete paths, then resets each cache indepe
     plugin.file_hashes['missing.md'] = 'oldhash'
     plugin.added_media = ['sound.mp3']
     const vault = plugin.app.vault
-    vault.adapter.list = async () => ({files: vault.getMarkdownFiles().map(f => f.path), folders: []})
+    const listed = [h.plain.path, h.marked.path]
+    vault.getMarkdownFiles = () => assert.fail('Cleaning known cache paths must not enumerate the vault')
+    vault.adapter.list = async () => ({files: listed, folders: []})
     const plan = await h.maintenance.previewCacheOptimization(plugin)
     assert.deepEqual([...plan.paths], ['missing.md'])
     assert.equal(plan.summary.hashes, 1)

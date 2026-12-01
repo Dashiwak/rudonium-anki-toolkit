@@ -4,6 +4,22 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { isUpstreamTestState } = require('../Build/release-provenance.cjs');
+
+test('only the desktop test install pulls WebdriverIO and browser drivers', () => {
+    const build = require('../package-lock.json').packages;
+    const browser = require('./package-lock.json').packages;
+    for (const name of ['@wdio/cli', 'chromedriver', 'geckodriver', 'edgedriver']) {
+        assert.ok(browser['node_modules/' + name], name + ' is available to desktop tests');
+        assert.ok(!Object.keys(build).some(entry => entry.endsWith('node_modules/' + name)),
+            name + ' is excluded from source review and production builds');
+    }
+    for (const [peer, version] of Object.entries(build['node_modules/obsidian'].peerDependencies)) {
+        assert.equal(build['node_modules/' + peer].version, version, peer + ' matches the Obsidian SDK');
+    }
+    assert.ok(isUpstreamTestState('tests/node_modules/@wdio/cli/package.json'));
+    assert.ok(!isUpstreamTestState('tests/package-lock.json'));
+});
 
 test('desktop runner waits for generated specs, log directories and complete fixture replacement', async t => {
     const original = process.cwd();

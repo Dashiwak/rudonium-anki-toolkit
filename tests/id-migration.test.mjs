@@ -27,11 +27,21 @@ const hostFile = join(temporary, 'obsidian.mjs');
 const linkedFile = join(temporary, 'image-receipts.mjs');
 writeFileSync(linkedFile, 'export const setImageReceiptDirectory = (app, folder) => { app.receiptDirectory = folder };');
 writeFileSync(hostFile, `
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 const createClassList = ${createClassList}
 export const getLanguage = () => globalThis.testObsidianLanguage ?? 'en';
 export const modals = [];
 export const notices = [];
-export class FileSystemAdapter { constructor(root) { this.root = root } getBasePath() { return this.root } }
+export class FileSystemAdapter {
+    constructor(root) { this.root = root; this.reads = []; }
+    getBasePath() { return this.root; }
+    read(path) {
+        if (isAbsolute(path) || path.split('/').includes('..')) throw new Error('Expected a vault-relative path');
+        this.reads.push(path);
+        return readFile(join(this.root, path), 'utf8');
+    }
+}
 class Element {
     constructor(tag, attr = {}) { this.tag = tag; this.attr = attr; this.children = []; this.classList = createClassList(); this.text = attr.text ?? ''; }
     get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
@@ -76,9 +86,9 @@ const sourceState = {
 };
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-function fixture(withOld = true, onStart) {
+function fixture(withOld = true, onStart, configDir = '.obsidian') {
     const root = mkdtempSync(join(temporary, 'vault-'));
-    const config = join(root, '.obsidian');
+    const config = join(root, configDir);
     const target = join(config, 'plugins', id);
     const source = join(config, 'plugins', oldId);
     mkdirSync(target, { recursive: true });
@@ -86,7 +96,7 @@ function fixture(withOld = true, onStart) {
         mkdirSync(source);
         writeFileSync(join(source, 'data.json'), JSON.stringify(sourceState));
     }
-    const plugin = { manifest: { id, dir: '.obsidian/plugins/' + id }, app: { vault: { configDir: '.obsidian', adapter: new FileSystemAdapter(root) } },
+    const plugin = { manifest: { id, dir: configDir + '/plugins/' + id }, app: { vault: { configDir, adapter: new FileSystemAdapter(root) } },
         register(dispose) { this.disposeMigration = dispose }, addCommand() {},
         addRibbonIcon(icon, name, open) {
             this.migrationRibbon = { icon, name, open, removed: false, remove() { this.removed = true } };
@@ -131,7 +141,8 @@ try {
     }
     console.log('PASS unloading during initial asynchronous inspection suppresses normal initialization and migration UI for both fresh and upgraded vaults');
 
-    const regular = fixture();
+    const configDir = '.obsidian test';
+    const regular = fixture(true, undefined, configDir);
     const legacyDictionary = {
         ...sourceState,
         settings: { CUSTOM_REGEXPS: { Basic: '', Reversed: '', EnDic26: '' },
@@ -169,6 +180,10 @@ try {
     assert.deepEqual(readdirSync(regular.target), []);
     assert.equal(monitors.size, 0);
     assert.equal(current().titleEl.textContent, 'First launch of Rudonium');
+    assert.deepEqual(new Set(regular.plugin.app.vault.adapter.reads), new Set([
+        configDir + '/community-plugins.json', configDir + '/plugins/' + oldId + '/data.json',
+        configDir + '/plugins/' + oldId + '/fast-scan-index.json',
+    ]));
     assert.match(current().contentEl.textContent,/Copy settings from Obsidian to Anki to Rudonium\?/);
     assert.ok(current().contentEl.children.some(el => el.tag === 'details'));
     current().close();
@@ -463,7 +478,8 @@ try {
         assert.equal(await external.pause(), true);
         assert.match(notices.at(-1), /Could not verify plugin files/);
         assert.deepEqual(readdirSync(external.target), []);
-        console.log('PASS symbolic link in old state stops migration without writes');
+        assert.deepEqual(external.plugin.app.vault.adapter.reads, []);
+        console.log('PASS a symbolic link in old state stops migration before reading the external file or writing settings');
     }
 } finally {
     console.error = previousError;

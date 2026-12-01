@@ -88,7 +88,12 @@ The first capture group fills the first Anki field (the question), and the secon
 
 ## Data and access
 
-Rudonium sends the selected cards’ fields, tags, deck names, and associated media to AnkiConnect on the computer running Anki. The default connection uses local port `8765`. Vault backups and ZIP transfers use the locations you choose. Optional Anki backups read the local collection and its media. Rudonium has no telemetry and requires no Rudonium account.
+Rudonium sends card fields, tags, deck names and linked media to the configured AnkiConnect endpoint. By default this is on your own computer, on port `8765`. Local backup and ZIP files stay on disk. Rudonium has no telemetry and requires no Rudonium account.
+
+- **Vault and clipboard.** Rudonium lists Markdown notes through the Obsidian vault API. Before syncing a folder it can check IDs across the vault because the same Anki ID may also appear in another folder. The selected scope determines which notes are exported. Copy buttons write the displayed value to the clipboard when clicked. Rudonium never reads the clipboard.
+- **Migration and recovery.** On startup, Rudonium checks the enabled plugins and its own and former plugins’ folders under the vault’s configuration directory (normally `.obsidian/plugins/`). If you choose to import settings from Obsidian to Anki or a former Rudonium installation, it copies known settings and sync history files. Interrupted transfers resume from a saved checkpoint. Sync and ZIP import keep recovery records in Rudonium’s own plugin folder.
+- **Desktop backups.** A manual or enabled automatic backup writes a verified ZIP to `Obsidian Anki Backups/<vault name>/` beside the vault, or to the external directory you set. Full backups include vault configuration files. An optional Anki collection backup reads the active profile’s database and media. An optional deck backup uses AnkiConnect. Restoring a vault creates a new folder beside the current one.
+- **ZIP transfer and images.** ZIP transfer reads or writes the archive you select and uses temporary files while preparing or verifying it. The image optimization command backs up selected originals beside the vault before replacing them. During export, the image replacement settings let you keep originals in a folder you choose. These desktop operations use Node’s filesystem API for external paths, streaming archives, checking file identities and publishing verified files.
 
 ## Support and contributions
 

@@ -173,7 +173,7 @@ function inside(parent, child) {
 // This interactive FreeFileSync job is kept beside the checkout, outside of Git.
 function writeCompareProfile(directory, repository) {
     const left = repository.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    const excluded = ["/.git", "*/.git", "/node_modules/", "/.obsidian/", "*.ffs_db", "*.ffs_lock", "*.ffs_tmp"];
+    const excluded = ["/.git", "*/.git", "/node_modules/", "/tests/node_modules/", "/.obsidian/", "*.ffs_db", "*.ffs_lock", "*.ffs_tmp"];
     const items = excluded.map(name => "      <Item>" + name + "</Item>").join("\n");
     const xml = `<?xml version="1.0" encoding="utf-8"?>
 <FreeFileSync XmlType="GUI" XmlFormat="23">

@@ -41,14 +41,14 @@ function portablePath(path: string): string {
 
 export async function confirmMissingCachePaths(vault: Vault, candidates: Iterable<string>):
     Promise<{ missing: string[]; skipped: number }> {
-    const live = new Set(vault.getMarkdownFiles().map(file => file.path))
     const folders = new Map<string, Promise<Set<string> | undefined>>()
     let skipped = 0
     const suspects: string[] = []
     for (const path of new Set(candidates)) {
-        if (live.has(path)) continue
-        if (isMarkdownPath(path)) suspects.push(path)
-        else skipped++
+        if (!isMarkdownPath(path)) { skipped++; continue }
+        const live = vault.getAbstractFileByPath(path)
+        if (live?.path === path && 'extension' in live && live.extension === 'md') continue
+        suspects.push(path)
     }
     const listing = (parent: string) => {
         const known = folders.get(parent)

@@ -4,7 +4,7 @@
   "release": {
     "id": "rudonium-anki-toolkit",
     "name": "Rudonium Anki Toolkit",
-    "version": "0.14.3",
+    "version": "0.15.0",
     "license": "GPL-3.0-only"
   },
   "upstream": {
@@ -19,26 +19,26 @@
   "sourceFiles": [
     {
       "path": "main.ts",
-      "bytes": 15464,
-      "sha256": "865ccf81d7c72ff07c6feb43d89313d7efac595586dc86286ae51db9fb4c92e2",
+      "bytes": 15472,
+      "sha256": "01005f8268e93b1ec74f0313dd65bc604febbb34543a5a33432da4df888ddb49",
       "change": "modified"
     },
     {
       "path": "manifest.json",
       "bytes": 383,
-      "sha256": "ac2bab7eb4e5ae06693064499022dc99533d6b716742d3207716cec533064a43",
+      "sha256": "fcb652e0eab67593dd2377fb6589f28fbe71798dd60fb4f98b2616cce9e0f307",
       "change": "modified"
     },
     {
       "path": "package-lock.json",
-      "bytes": 282625,
-      "sha256": "9fc06575e93f1e5fc9ab0fc8ce0368b5d67b6fb232ffed8077d284bf0f49a0b8",
+      "bytes": 26765,
+      "sha256": "312da5a6dadec9db7296d5108a8095c08029b3e39db8fdf78489741cd1e8eef6",
       "change": "modified"
     },
     {
       "path": "package.json",
-      "bytes": 2642,
-      "sha256": "bdf198ef03af95b2c84d646743d4d9526cb4960d842e35ab948311b1375e5086",
+      "bytes": 2306,
+      "sha256": "82cd7308a975a2dedcc78da96fe7e4f7d74f9ebcd27af206d20d4b38a5bd742c",
       "change": "modified"
     },
     {
@@ -283,8 +283,8 @@
     },
     {
       "path": "src/cache-optimization.ts",
-      "bytes": 3785,
-      "sha256": "2a656118e12e97532a654ccd17815d84d179fe93c0983ec64c96acf71ad02926",
+      "bytes": 3831,
+      "sha256": "89e89a99f1c7e4340a1b41a580b14cae23f9e5bb690c891b2f8aa138e7276135",
       "change": "added"
     },
     {
@@ -349,8 +349,8 @@
     },
     {
       "path": "src/cloud-folder-check.ts",
-      "bytes": 16824,
-      "sha256": "a60321ff8d7067c4c113598f340e310eabbd811fb983906e535600ffbae7619d",
+      "bytes": 16787,
+      "sha256": "ee77cc1de9dd3fb0e697224636b395ed761462759b7f5925a3ec4b7c19e74a06",
       "change": "added"
     },
     {
@@ -895,8 +895,8 @@
     },
     {
       "path": "src/plugin-migration.ts",
-      "bytes": 30373,
-      "sha256": "6e99b8464846c02a7a4e3c035e1f65a0bface1e75101414efa257a7a895e3193",
+      "bytes": 30392,
+      "sha256": "ecc2192b30a8ba89f7959fbb399476a1d22eaf14eeb01ef1cea106db97f1b05b",
       "change": "added"
     },
     {
@@ -955,8 +955,8 @@
     },
     {
       "path": "src/settings.ts",
-      "bytes": 19822,
-      "sha256": "88db76970ff1a3391351f4c212f664a22c5c3ce3cd08e6402a91e23e93e1a2d8",
+      "bytes": 19523,
+      "sha256": "4df84cefa90120b31008575cffc840f38ad25d400b674a35d400540d9a2da3b1",
       "change": "modified"
     },
     {
@@ -1105,8 +1105,8 @@
     },
     {
       "path": "src/zip-transfer-package.ts",
-      "bytes": 21051,
-      "sha256": "4a55c9d42629552f468c0ad6664c109ebdbdae4f3a04cc1ec78ff06d2af828f3",
+      "bytes": 21161,
+      "sha256": "f221c796ce33e78197d03163a6a91536d1f1112fadb5dd72a534da6c810750b3",
       "change": "added"
     },
     {
@@ -1117,8 +1117,8 @@
     },
     {
       "path": "tsconfig.json",
-      "bytes": 308,
-      "sha256": "191f703b65f0bd740b3acd6f143e4ef361439a7292dd0dfa03a385fedcf789a2",
+      "bytes": 338,
+      "sha256": "d2ca5449616f3bd084f6088c64c4fb8ad43950c7bd4235c79763e1de2607cdfb",
       "change": "modified"
     }
   ],
@@ -1127,7 +1127,7 @@
     {
       "path": "manifest.json",
       "bytes": 383,
-      "sha256": "ac2bab7eb4e5ae06693064499022dc99533d6b716742d3207716cec533064a43"
+      "sha256": "fcb652e0eab67593dd2377fb6589f28fbe71798dd60fb4f98b2616cce9e0f307"
     },
     {
       "path": "styles.css",

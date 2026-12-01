@@ -70,7 +70,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
 
     readonly matchIgnoredPaths = multimatch
 
-	settings: PluginSettings
+	declare settings: PluginSettings
     checkSetupProfile?: (verified: string) => void
     openProfileSetup?: () => void
 	note_types: string[] = []

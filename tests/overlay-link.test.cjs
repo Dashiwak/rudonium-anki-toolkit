@@ -37,7 +37,7 @@ test("All desktop overlay modules link with their real local exports", async () 
         "./files-manager": ["FileManager", "frontmatterTags", "mergeTags"],
         "./setting-to-data": ["settingToData"],
         "obsidian": ["App", "FuzzySuggestModal", "ItemView", "MarkdownView", "Modal", "Notice",
-            "Setting", "TFile", "TFolder", "editorInfoField", "editorLivePreviewField",
+            "Setting", "TFile", "TFolder", "Vault", "getLanguage", "editorInfoField", "editorLivePreviewField",
             "parseLinktext", "parseYaml", "sanitizeHTMLToDom", "setIcon"],
         "@codemirror/language": ["syntaxTree", "syntaxTreeAvailable"],
         "@codemirror/state": ["Prec", "StateEffect"],

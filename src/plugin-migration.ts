@@ -8,7 +8,7 @@
  */
 import { files as fs, paths as path, hashes as crypto, fileErrorCode } from './desktop-io'
 import type { DesktopFiles as FileSystem, DesktopPaths as PathTools, DesktopHashes as Crypto } from './desktop-io'
-import * as obsidian from 'obsidian'
+import { getLanguage, Modal, Notice } from 'obsidian'
 import type { FileSystemAdapter, Plugin } from 'obsidian'
 import { uiFor } from './interface-language'
 import type { UiText } from './interface-language'
@@ -16,7 +16,6 @@ import { installModalLayout } from './modal-layout'
 import { setImageReceiptDirectory } from './export-image-replacement'
 import { activeLegacyPlugins, hasActiveLegacyPlugin, legacyPluginName, previousRudoniumId, rudoniumPluginId, upstreamPluginId } from './plugin-identity'
 
-const { Modal, Notice } = obsidian
 const sources = [previousRudoniumId, upstreamPluginId] as const
 type SourceId = typeof sources[number]
 const pendingName = 'rudonium-migration-pending.json'
@@ -34,6 +33,7 @@ type MigrationContext = {
     fs: FileSystem
     path: PathTools
     crypto: Crypto
+    root: string
     config: string
     plugin: Plugin
     isStopped: () => boolean
@@ -73,8 +73,10 @@ async function regularDirectory(fs: FileSystem, directory: string): Promise<bool
     }
 }
 
-async function readJson(fs: FileSystem, target: string): Promise<unknown> {
-    return await regularPath(fs, target) ? JSON.parse(await fs.promises.readFile(target, 'utf8')) : undefined
+async function readJson(context: MigrationContext, target: string): Promise<unknown> {
+    const relative = relativeChild(context.root, target, context.path).split(context.path.sep).join('/')
+    if (!await regularPath(context.fs, target)) return undefined
+    return JSON.parse(await context.plugin.app.vault.adapter.read(relative))
 }
 
 async function hashFile(context: MigrationContext, target: string): Promise<string> {
@@ -83,18 +85,23 @@ async function hashFile(context: MigrationContext, target: string): Promise<stri
     return digest.digest('hex')
 }
 
-function inside(base: string, relative: string, path: PathTools): string {
-    const target = path.resolve(base, relative)
+function relativeChild(base: string, target: string, path: PathTools): string {
     const child = path.relative(base, target)
     if (!child || path.isAbsolute(child) || child.split(path.sep)[0] === '..') {
-        throw new Error('A plugin directory was found outside this vault.')
+        throw new Error('A plugin path was found outside this vault.')
     }
+    return child
+}
+
+function inside(base: string, relative: string, path: PathTools): string {
+    const target = path.resolve(base, relative)
+    relativeChild(base, target, path)
     return target
 }
 
 async function enabledSources(context: MigrationContext): Promise<SourceId[]> {
     const live = activeLegacyPlugins(context.plugin.app)
-    const configured = await readJson(context.fs, context.path.join(context.config, 'community-plugins.json'))
+    const configured = await readJson(context, context.path.join(context.config, 'community-plugins.json'))
     if (configured === undefined) return live
     if (!Array.isArray(configured) || configured.some(id => typeof id !== 'string')) {
         throw new Error('The enabled community plugin list could not be verified.')
@@ -154,8 +161,8 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
         for (const id of enabled) context.observedSources.add(id)
         return { kind: 'legacy-enabled', plugins: enabled }
     }
-    const currentReady = await readJson(fs, path.join(destination, readyName))
-    const ready = currentReady === undefined ? await readJson(fs, path.join(destination, oldReadyName)) : currentReady
+    const currentReady = await readJson(context, path.join(destination, readyName))
+    const ready = currentReady === undefined ? await readJson(context, path.join(destination, oldReadyName)) : currentReady
     if (ready !== undefined) {
         if (!object(ready) || ready.version !== 1 || !['copied', 'fresh'].includes(String(ready.mode)) ||
             ready.mode === 'copied' && !await regularPath(fs, path.join(destination, 'data.json'))) {
@@ -166,8 +173,8 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
         return { kind: 'ready' }
     }
 
-    const currentPlan = readSavedPlan(await readJson(fs, path.join(destination, pendingName)))
-    const oldPlan = readSavedPlan(await readJson(fs, path.join(destination, oldPendingName)))
+    const currentPlan = readSavedPlan(await readJson(context, path.join(destination, pendingName)))
+    const oldPlan = readSavedPlan(await readJson(context, path.join(destination, oldPendingName)))
     if (currentPlan && oldPlan && JSON.stringify(currentPlan) !== JSON.stringify(oldPlan)) {
         throw new Error('The saved migration checkpoints describe different transfers.')
     }
@@ -183,7 +190,7 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
         if (!await regularDirectory(fs, folder)) continue
         const hasData = await regularPath(fs, path.join(folder, 'data.json'))
         if (id === previousRudoniumId) {
-            const previousReady = await readJson(fs, path.join(folder, oldReadyName))
+            const previousReady = await readJson(context, path.join(folder, oldReadyName))
             if (previousReady !== undefined && (!object(previousReady) || previousReady.version !== 1 ||
                 !['copied', 'fresh'].includes(String(previousReady.mode)) || previousReady.mode === 'copied' && !hasData)) {
                 throw new Error('The previous fork has an inconsistent migration checkpoint.')
@@ -205,7 +212,7 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
         return { kind: 'ready' }
     }
     const origin = path.join(context.plugins, sourceId)
-    const data = await readJson(fs, path.join(origin, 'data.json'))
+    const data = await readJson(context, path.join(origin, 'data.json'))
     if (!isLegacyData(data)) throw new Error('Could not read the previous plugin settings.')
     const language = (data.settings as JsonObject).INTERFACE_LANGUAGE
     if (language === 'ru' || language === 'en') context.t = uiFor({ INTERFACE_LANGUAGE: language })
@@ -225,7 +232,7 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
 
     let indexedIds: number | undefined
     try {
-        const index = await readJson(fs, path.join(origin, 'fast-scan-index.json'))
+        const index = await readJson(context, path.join(origin, 'fast-scan-index.json'))
         if (object(index) && Array.isArray(index.idsByPath)) {
             const ids = new Set<number>()
             for (const row of index.idsByPath) {
@@ -357,11 +364,8 @@ async function migrationContext(plugin: Plugin, isStopped: () => boolean): Promi
         throw new Error('The plugin directory cannot be verified for migration.')
     }
     setImageReceiptDirectory(app, relative)
-    // The pinned typings predate getLanguage(), which the supported Obsidian desktop host exposes.
-    const host = obsidian as typeof obsidian & { getLanguage?: () => string }
-    const locale = host.getLanguage?.() || globalThis.document?.documentElement?.lang || globalThis.navigator?.language || 'en'
-    const t = uiFor({ INTERFACE_LANGUAGE: /^ru(?:-|$)/i.test(locale) ? 'ru' : 'en' })
-    return { fs, path, crypto, config, plugins, plugin, isStopped, destination, observedSources: new Set(), t }
+    const t = uiFor({ INTERFACE_LANGUAGE: /^ru(?:-|$)/i.test(getLanguage()) ? 'ru' : 'en' })
+    return { fs, path, crypto, root, config, plugins, plugin, isStopped, destination, observedSources: new Set(), t }
 }
 
 class MigrationModal extends Modal {

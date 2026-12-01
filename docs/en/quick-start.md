@@ -61,6 +61,12 @@ Open **Sync settings**, enable **Bidirectional sync** and select **Sync now**. U
 
 From the command palette, choose **Sync Current File with Anki**. One-way export processes the recognised cards in the open Markdown file, including new cards. For a linked note with a confirmed previous sync, concurrent text edits take the Markdown value during one-way export. A change made only in Anki stays in Anki. Review ambiguous or potentially destructive changes in the export preview. Bidirectional mode applies verified changes to linked records and reports the result of a manual run. Turn on **Preview every sync** to review each run. Conflicting edits with equal or unavailable timestamps stay pending in the preview. Deletions also await confirmation there. Run **Preview Export to Anki** from the command palette when you want to review them. The same preference is available inside the preview. Use the cursor action for a new card. The preview shows the selected path, and switching tabs keeps the original target.
 
+## Which files does a check use?
+
+Your folder profile determines which notes are eligible for export. When Rudonium verifies that an Anki ID belongs to one Markdown card, it checks the vault-wide index. A copy of the same ID in a different folder could otherwise direct an edit to the wrong card.
+
+To check files downloaded by your cloud client, run **Check Folder after Cloud Sync** and choose a folder. The check reads Markdown in that folder and its subfolders. **Entire vault (/)** includes all folders. Cache cleanup checks the paths already recorded by Rudonium.
+
 ## Add another format
 
 To export a line with four fields separated by a colon, open the rule for the note type, expand **Rule tools**, choose **Regular expression wizard**, and enter a sample. The preview shows each value next to its Anki field. Choose **Use this format**, then save the setup. [Wizard example and supported direction](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md#build-a-rule-from-a-separator)

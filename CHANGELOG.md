@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0 · Community review fixes / Исправления по проверке каталога Obsidian
+
+- The plugin and the optional browser test suite now install from separate lockfiles. The settings tab uses Obsidian’s declarative API, and migration dialogs follow the language selected in Obsidian. The release workflow checks installability and attests the three installable assets individually.
+- У плагина и дополнительных браузерных тестов теперь отдельные наборы зависимостей. Вкладка настроек использует декларативный API Obsidian, а окна переноса — язык приложения. При подготовке выпуска проверяются установка зависимостей и происхождение каждого из трёх установочных файлов.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.15.0.md)
+
 ## 0.14.3 · Sync results with skips / Итоги синхронизации с пропусками
 
 - The completion notice shows what changed, counts skipped notes and fields, and opens an audit for the affected deck. The export summary explains why fields were left for review.

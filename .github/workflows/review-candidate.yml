@@ -17,6 +17,8 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
+    outputs:
+      subjects: ${{ steps.release-assets.outputs.subjects }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -47,6 +49,18 @@ jobs:
       - name: Build from lockfile and compare two clean rebuilds
         shell: pwsh
         run: node Build/prepare-gitflic.cjs - "$env:RUNNER_TEMP/review-candidate"
+      - name: Download the published assets for comparison
+        if: github.event_name == 'release' || inputs.check_published_assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$env:GITHUB_REF_NAME" --repo "$env:GITHUB_REPOSITORY" --dir "$env:RUNNER_TEMP/published" --pattern main.js --pattern manifest.json --pattern styles.css
+      - name: Check the release tag and the exact bytes of all three assets
+        id: release-assets
+        if: github.ref_type == 'tag'
+        env:
+          CHECK_PUBLISHED: ${{ github.event_name == 'release' || inputs.check_published_assets }}
+        run: node .github/scripts/check-release-assets.cjs
       - name: Retain verified candidate for review
         uses: actions/upload-artifact@v7
         with:
@@ -66,8 +80,13 @@ jobs:
         with:
           node-version: '22.18.0'
           cache: npm
-      - name: Install plugin dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check that the source dependencies install with standard npm settings
+        shell: bash
+        run: |
+          set -o pipefail
+          npm ci --no-audit --no-fund 2>&1 | tee "$RUNNER_TEMP/source-install.log"
+      - name: Type-check against the locked Obsidian API
+        run: node node_modules/typescript/bin/tsc --noEmit --project tsconfig.json
       - name: Verify installed Markdown and glob dependencies
         run: npm run test:dependencies
       - name: Install the official lint preset separately from the runtime lockfile
@@ -83,75 +102,55 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: obsidian-eslint-${{ github.sha }}
-          path: ${{ runner.temp }}/obsidian-eslint.json
-          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/source-install.log
+            ${{ runner.temp }}/obsidian-eslint.json
+          if-no-files-found: warn
 
 
   attest:
     if: github.ref_type == 'tag'
     needs: [verify, lint]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.verify.outputs.subjects) }}
     permissions:
       actions: read
       contents: read
       id-token: write
       attestations: write
+    env:
+      ASSET: ${{ matrix.asset }}
+      VERIFIED_DIGEST: ${{ matrix.digest }}
+      CHECK_PUBLISHED: ${{ github.event_name == 'release' || inputs.check_published_assets }}
     steps:
-      - uses: actions/download-artifact@v7
+      - name: Fetch the verified candidate
+        if: env.CHECK_PUBLISHED != 'true'
+        uses: actions/download-artifact@v7
         with:
           name: rudonium-candidate-${{ github.sha }}
           path: candidate
-      - name: Download the published assets for comparison
-        if: github.event_name == 'release' || inputs.check_published_assets
+      - name: Fetch the release file users download
+        if: env.CHECK_PUBLISHED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir published \
-            --pattern main.js --pattern manifest.json --pattern styles.css
-      - name: Compare downloaded assets with the verified build
-        working-directory: candidate
-        env:
-          CHECK_PUBLISHED: ${{ github.event_name == 'release' || inputs.check_published_assets }}
-        run: |
-          node <<'JS'
-          const assert = require('node:assert/strict');
-          const { readFileSync } = require('node:fs');
-          const { createHash } = require('node:crypto');
-          const { release, artifacts } = require('./notices/PROVENANCE.json');
-          const files = ['main.js', 'manifest.json', 'styles.css'];
-          assert.equal(release.version, process.env.GITHUB_REF_NAME);
-          assert.deepEqual(artifacts.map(item => item.path).sort(), files);
-          for (const file of files) {
-            const digest = createHash('sha256').update(readFileSync('install/' + file)).digest('hex');
-            assert.equal(digest, artifacts.find(item => item.path === file).sha256);
-            if (process.env.CHECK_PUBLISHED === 'true') {
-              assert.deepEqual(readFileSync('../published/' + file), readFileSync('install/' + file),
-                'Published release asset differs from the verified build: ' + file);
-            }
-            console.log(digest + '  ' + file);
-          }
-          JS
-      - name: Attest the verified Obsidian assets
+        run: gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir candidate/install --pattern "$ASSET"
+      - name: Check the file against the verified digest
+        working-directory: candidate/install
+        run: printf '%s  %s\n' "${VERIFIED_DIGEST#sha256:}" "$ASSET" | sha256sum --check
+      - name: Attest the named Obsidian release file
         uses: actions/attest@v4
         with:
           create-storage-record: false
-          subject-path: |
-            candidate/install/main.js
-            candidate/install/manifest.json
-            candidate/install/styles.css
-      - name: Verify each release file and record its digest
+          subject-name: ${{ matrix.asset }}
+          subject-digest: ${{ matrix.digest }}
+      - name: Verify the source tag, commit and workflow for the signed file
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for asset in main.js manifest.json styles.css; do
-            file="candidate/install/$asset"
-            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/review-candidate.yml"
-            (cd candidate/install && sha256sum "$asset") >> "$RUNNER_TEMP/attested-files.txt"
-          done
-          {
-            echo "### Verified files for $GITHUB_REF_NAME"
-            echo 'Download the candidate artifact from this run and attach the three files in its install folder to the release.'
-            echo '```'
-            cat "$RUNNER_TEMP/attested-files.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          gh attestation verify "candidate/install/$ASSET" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/review-candidate.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+          printf '%s  %s\n' "${VERIFIED_DIGEST#sha256:}" "$ASSET" >> "$GITHUB_STEP_SUMMARY"

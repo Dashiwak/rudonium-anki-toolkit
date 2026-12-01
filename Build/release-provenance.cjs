@@ -99,6 +99,7 @@ function requireGpl3(bytes, label) {
 function isUpstreamTestState(relative) {
     const parts = relative.toLowerCase().split(/[\\/]/u);
     if (parts[0] !== "tests") return false;
+    if (parts[1] === "node_modules") return true;
     const root = parts[1] === "defaults" ? 2 : 1;
     if (parts[root] === "test_config") return true;
     return ["test_vault", "test_vault_suites"].includes(parts[root]) &&

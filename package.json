@@ -1,6 +1,6 @@
 {
   "name": "rudonium-anki-toolkit",
-  "version": "0.14.3",
+  "version": "0.15.0",
   "description": "This is an Anki integration plugin! Designed for efficient bulk exporting.",
   "main": "main.js",
   "scripts": {
@@ -8,7 +8,7 @@
     "build": "rollup --config rollup.config.js",
     "copy": "rm -rf tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin && mkdir -p tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin && cp manifest.json styles.css main.js tests/defaults/test_vault/.obsidian/plugins/obsidian-to-anki-plugin/",
     "prep-wdio": "bash prepare-wdio.sh",
-    "test-wdio": "npm run prep-wdio && docker build -t anki-obsidian . && wdio run ./wdio.conf.ts",
+    "test-wdio": "npm ci --include=dev --prefix tests && npm run prep-wdio && docker build -t anki-obsidian . && npm --prefix tests run wdio",
     "test-py": "pip install pytest anki && pytest -vvvs tests/anki/ --junitxml logs/test-reports/pytest.xml",
     "test": "node --experimental-vm-modules --test \"tests/*.test.cjs\" \"tests/*.test.mjs\"",
     "test:upstream": "npm run test-wdio && npm run test-py",
@@ -23,20 +23,10 @@
     "@rollup/plugin-node-resolve": "9.0.0",
     "@rollup/plugin-typescript": "^11.1.5",
     "@types/node": "^20.8.2",
-    "@wdio/cli": "^8.6.9",
-    "@wdio/junit-reporter": "^8.12.2",
-    "@wdio/local-runner": "^8.6.9",
-    "@wdio/mocha-framework": "^8.16.17",
-    "@wdio/spec-reporter": "^8.12.2",
-    "obsidian": "^1.4.11",
+    "obsidian": "1.13.1",
     "rollup": "2.79.1",
-    "ts-node": "^10.9.1",
     "tslib": "^2.6.1",
-    "typescript": "^5.2.2",
-    "wdio-chromedriver-service": "^8.1.1",
-    "wdio-docker-service": "^3.2.1",
-    "wdio-wait-for": "^3.0.7",
-    "webdriver": "^8.5.5"
+    "typescript": "^5.2.2"
   },
   "dependencies": {
     "byte-base64": "^1.1.0",
@@ -54,11 +44,10 @@
   },
   "homepage": "https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit",
   "peerDependencies": {
-    "@codemirror/state": "^6.0.0",
-    "@codemirror/view": "^6.0.0"
+    "@codemirror/state": "6.5.0",
+    "@codemirror/view": "6.38.6"
   },
   "overrides": {
-    "minimatch@5.0.1": "5.1.9",
     "minimatch@~3.0.2": "3.1.5",
     "magic-string@0.25.9": {
       "sourcemap-codec": "npm:@jridgewell/sourcemap-codec@1.4.15"

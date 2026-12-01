@@ -158,7 +158,7 @@ function prepareRepository(source, directory) {
             const rootEntry = relative.split("/", 1)[0];
             return !["node_modules", ".git", ".github"].includes(rootEntry) && !isUpstreamTestState(relative) && !isFreeFileSyncState(relative);
         } });
-        for (const name of ["README.md", "README.ru.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ...legalFiles, "CHANGELOG.md", "PUBLISHING.md", "versions.json", ".gitignore", ".gitattributes",
+        for (const name of ["README.md", "README.ru.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ...legalFiles, "CHANGELOG.md", "PUBLISHING.md", "versions.json", ".gitignore", ".dockerignore", ".gitattributes",
             "Prepare-Release.cmd", "Prepare-GitFlic.cmd", "eslint.config.mjs"]) {
             fs.copyFileSync(path.join(kit, name), path.join(stage, name));
         }
@@ -168,6 +168,7 @@ function prepareRepository(source, directory) {
         fs.cpSync(path.join(kit, "tests"), path.join(stage, "tests"), {
             recursive: true,
             filter(from, to) {
+                if (path.basename(from) === "node_modules") return false;
                 const existing = fs.lstatSync(to, { throwIfNoEntry: false });
                 if (!existing) return true;
                 const entry = fs.lstatSync(from);

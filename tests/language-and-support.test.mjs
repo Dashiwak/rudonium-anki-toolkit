@@ -308,13 +308,13 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
     buttons[1].onclick()
     assert.ok(all.every(el => !el.open))
 
-    // The pinned declaration still requires the display() entry point.
-    fresh.update = undefined
-    fresh.display()
+    // A language change must refresh Obsidian's definitions for both rendering and search.
+    assert.equal(Object.hasOwn(SettingsTab.prototype, 'display'), false)
     const groups = fresh.containerEl.querySelectorAll('details[data-rudonium-settings-group]')
     assert.equal(groups.filter(el => el.getAttribute('data-rudonium-settings-group') === 'connection').length, 1)
     const info = groups.find(el => el.getAttribute('data-rudonium-settings-group') === 'plugin-info')
     await info.children[1].children[0].change('en')
+    assert.equal(fresh.getSettingDefinitions()[1].name, 'Anki Connection')
     const updated = fresh.containerEl.querySelectorAll('details[data-rudonium-settings-group]')
     assert.equal(updated.find(el => el.getAttribute('data-rudonium-settings-group') === 'connection').children[0].text, 'Anki Connection')
 })

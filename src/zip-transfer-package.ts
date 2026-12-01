@@ -107,7 +107,7 @@ function pluginStorage(plugin: MyPlugin, root: string, path: DesktopPaths): stri
     return result
 }
 
-async function checkedPath(root: string, target: string, createFolders = false): Promise<void> {
+async function checkedPath(root: string, target: string, createFolders = false): Promise<string> {
     if (!inside(path, root, target)) throw new Error('Path is outside the vault')
     let cursor = root
     const parts = path.relative(root, target).split(path.sep).filter(Boolean)
@@ -124,6 +124,7 @@ async function checkedPath(root: string, target: string, createFolders = false):
             throw new Error(`Linked or invalid path: ${cursor}`)
         }
     }
+    return parts.join('/')
 }
 
 export function preparePhonePackage(plugin: MyPlugin, options: TransferPackageOptions,
@@ -174,10 +175,10 @@ export function preparePhonePackage(plugin: MyPlugin, options: TransferPackageOp
                 return undefined
             })
             if (indexStat) {
-                await checkedPath(root, indexPath)
+                const relativeIndex = await checkedPath(root, indexPath)
                 if (!indexStat.isFile() || indexStat.size > maxBaselineBytes) throw new Error(t('Create a full archive to replace the invalid change index.',
                     'Создайте полный архив, чтобы заменить повреждённый индекс изменений.'))
-                const value = JSON.parse(await fs.readFile(indexPath, 'utf8')) as Partial<ArchiveChangeIndex>
+                const value = JSON.parse(await plugin.app.vault.adapter.read(relativeIndex)) as Partial<ArchiveChangeIndex>
                 if (value.kind !== 'rupos-archive-index' || value.version !== 1 || value.vaultRoot !== root || value.scope !== scope ||
                     typeof value.packageId !== 'string' || !tokenPattern.test(value.packageId) || !Array.isArray(value.files) ||
                     value.files.length > zipImportLimits.files || value.files.some(file => !file || typeof file.path !== 'string' ||
@@ -318,10 +319,10 @@ export async function readTransferBaseline(plugin: MyPlugin, archive: ZipImportA
             !tokenPattern.test(metadata.id)) return invalid()
         const root = await fs.realpath(base)
         const stored = path.join(pluginStorage(plugin, root, path), `${metadata.id}.json`)
-        await checkedPath(root, stored)
+        const relativeBaseline = await checkedPath(root, stored)
         const stat = await fs.stat(stored)
         if (!stat.isFile() || stat.size > maxBaselineBytes) return invalid(metadata.id)
-        const baseline = JSON.parse(await fs.readFile(stored, 'utf8')) as Partial<StoredBaseline>
+        const baseline = JSON.parse(await plugin.app.vault.adapter.read(relativeBaseline)) as Partial<StoredBaseline>
         const folder = safeRelative(target, t)
         if (baseline.kind !== 'rupos-transfer-baseline' || baseline.version !== 1 || baseline.id !== metadata.id ||
             baseline.folder !== folder || baseline.vaultRoot !== root || !Array.isArray(baseline.files) ||

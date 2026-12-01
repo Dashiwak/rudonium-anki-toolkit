@@ -53,8 +53,17 @@ test('new phone ZIPs use a Rudonium marker and read current and legacy markers a
     const text = '# Card'
     const file = {path: 'Card.md'}
     await fs.writeFile(path.join(root, file.path), text)
+    const reads = []
+    const adapter = {
+        getBasePath: () => root,
+        read(relative) {
+            assert.match(relative, /^\.obsidian\/plugins\/rudonium\/zip-transfer-packages\/(?:archive-[a-f0-9]{64}|[a-f0-9]{32})\.json$/)
+            reads.push(relative)
+            return fs.readFile(path.join(root, relative), 'utf8')
+        },
+    }
     const plugin = {manifest: {id: 'rudonium'}, settings: {}, app: {
-        vault: {adapter: {getBasePath: () => root}, configDir: '.obsidian', getAbstractFileByPath: () => file},
+        vault: {adapter, configDir: '.obsidian', getAbstractFileByPath: () => file},
         workspace: {getLeavesOfType: () => []},
     }}
     const mods = await load(['zip-transfer-package', 'mobile-zip-archive', 'zip-import-archive', 'vault-backup-zip'], {
@@ -77,6 +86,9 @@ test('new phone ZIPs use a Rudonium marker and read current and legacy markers a
     const hash = createHash('sha256').update(text).digest('hex')
     const base = await transfer.readTransferBaseline(plugin, desktopArchive, 'files', '')
     assert.equal(base.files.get(file.path).hash, hash)
+    assert.equal(reads.length, 2)
+    assert.match(path.basename(reads[0]), /^archive-/)
+    assert.equal(path.basename(reads[1]), base.id + '.json')
     for (const brand of ['rudonium','rupos']) {
         const markerPath = 'Inbox/' + brand + '-transfer.json'
         const mobileFile = await mobile.buildMobileZip([
