@@ -16,6 +16,40 @@ export function maskIdMarkerHtmlLiterals(text: string, hideComments = false): st
     return scanHtmlLiterals(text, hideComments)
 }
 
+/** Field punctuation inside a quoted example must not turn its enclosing sentence into an Anki record. */
+export function cardSeparatorVisible(text: string): (offset: number, token: string) => boolean {
+    let visible: string | undefined
+    return (offset, token) => {
+        visible ??= scanHtmlLiterals(text, true, undefined, undefined, undefined, true)
+        return visible.startsWith(token, offset) && !escaped(text, offset)
+    }
+}
+
+/** Presets and wizard rows forbid their separator inside captures. A custom expression may allow it there. */
+export function hasCardFieldSeparators(match: RegExpMatchArray, token: string, visible: (offset: number, token: string) => boolean,
+    custom = false): boolean {
+    const rowEnd = match[0].search(/[\r\n]/u)
+    const row = rowEnd < 0 ? match[0] : match[0].slice(0, rowEnd)
+    const start = match.index ?? 0
+    if (custom) {
+        // Only claim the join when the actual two captures are separated by this literal on one line.
+        const [front, back] = match.slice(1, 3)
+        if (!front || !back) return true
+        const at = row.indexOf(front)
+        if (at < 0) return true
+        const after = at + front.length
+        const join = row.indexOf(token, after)
+        if (join < 0 || !/^[ \t]*$/u.test(row.slice(after, join))) return true
+        const suffix = row.slice(join + token.length)
+        if (!suffix.startsWith(back) && !suffix.trimStart().startsWith(back)) return true
+        return visible(start + join, token)
+    }
+    for (let at = row.indexOf(token); at >= 0; at = row.indexOf(token, at + token.length)) {
+        if (!visible(start + at, token)) return false
+    }
+    return true
+}
+
 export function rawHtmlElementSpans(text: string): Array<[number, number]> {
     const ranges: Array<[number, number]> = []
     if (text.includes('<')) scanHtmlLiterals(text, false, { rawElement: (from, to) => ranges.push([from, to]) })
@@ -99,8 +133,8 @@ export function signedPageIdLines(text: string): Array<{ start: number; end: num
 
 function scanHtmlLiterals(text: string, hideComments: boolean,
     observer?: { comment?: (start: number, lineStart: number, end: number) => void; line?: (start: number, value: string) => void; rawElement?: (start: number, end: number) => void },
-    onPageId?: (start: number, end: number) => void, onPageTag?: (position: number) => void): string {
-    if (!onPageTag && !onPageId && !/[<`$]|\\\[/u.test(text) && !(hideComments && text.includes('%%'))) return text
+    onPageId?: (start: number, end: number) => void, onPageTag?: (position: number) => void, cardSeparators = false): string {
+    if (!cardSeparators && !onPageTag && !onPageId && !/[<`$]|\\\[/u.test(text) && !(hideComments && text.includes('%%'))) return text
     const ranges: Array<[number, number]> = []
     const serviceId = /<!--[ \t]*ID:/uy
     const maskAnnotation = (from: number, to: number) => {
@@ -123,16 +157,21 @@ function scanHtmlLiterals(text: string, hideComments: boolean,
             const line = text.slice(position, newline < 0 ? text.length : newline).replace(/\r$/u, '')
             if (position === 0 && /^\uFEFF?---[ \t]*$/u.test(line)) { frontmatter = true; advance(end); continue }
             if (frontmatter) {
+                if (cardSeparators) ranges.push([position, end])
                 if (/^---[ \t]*$/u.test(line)) frontmatter = false
                 advance(end); continue
             }
             const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line)
             if (delimiter) {
+                if (cardSeparators) ranges.push([position, end])
                 if (!fence) fence = delimiter[1]
                 else if (fence[0] === delimiter[1][0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) fence = ''
                 advance(end); continue
             }
-            if (fence || onPageTag && /^(?: {4}| {0,3}\t)/u.test(line)) { advance(end); continue }
+            if (fence || (onPageTag || cardSeparators) && /^(?: {4}| {0,3}\t)/u.test(line)) {
+                if (cardSeparators) ranges.push([position, end])
+                advance(end); continue
+            }
             if (!htmlParents?.length) observer?.line?.(position, line)
             if (signed && line.includes('@page') && pageSignature.test(line.trimStart())) {
                 if (htmlParents?.length || /^(?: {4}| {0,3}\t)/u.test(line)) {
@@ -214,10 +253,13 @@ function scanHtmlLiterals(text: string, hideComments: boolean,
             const end = text.indexOf('\\]', position + 2)
             if (end >= 0) { ranges.push([position, end + 2]); advance(end + 2); continue }
         }
-        if (onPageTag) {
+        if (onPageTag || cardSeparators) {
             if (text.startsWith('[[', position) && !escaped(text, position)) {
                 const link = /^\[\[[^[\]\r\n]*\]\]/u.exec(text.slice(position))
-                if (link) { advance(position + link[0].length); continue }
+                if (link) {
+                    if (cardSeparators) ranges.push([position, position + link[0].length])
+                    advance(position + link[0].length); continue
+                }
             }
             if (character === '[' && !escaped(text, position)) {
                 if (!linkPairs || position >= linkLineEnd) {
@@ -227,9 +269,12 @@ function scanHtmlLiterals(text: string, hideComments: boolean,
                 }
                 const labelEnd = linkPairs.get(position)
                 const destinationEnd = labelEnd === undefined ? undefined : linkPairs.get(labelEnd)
-                if (destinationEnd !== undefined) { advance(destinationEnd); continue }
+                if (destinationEnd !== undefined) {
+                    if (cardSeparators) ranges.push([position, destinationEnd])
+                    advance(destinationEnd); continue
+                }
             }
-            if (character === '#' && !htmlParents?.length && !escaped(text, position) &&
+            if (onPageTag && character === '#' && !htmlParents?.length && !escaped(text, position) &&
                 (!position || /[\s("'«“‘]/u.test(text[position - 1])) &&
                 text.slice(position, position + 10).toLowerCase() === '#anki-page' &&
                 !/^[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\u200d_/-]/u.test(text.slice(position + 10, position + 12))) onPageTag(position)

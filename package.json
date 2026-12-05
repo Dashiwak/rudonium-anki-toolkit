@@ -1,6 +1,6 @@
 {
   "name": "rudonium-anki-toolkit",
-  "version": "0.15.0",
+  "version": "0.17.0",
   "description": "This is an Anki integration plugin! Designed for efficient bulk exporting.",
   "main": "main.js",
   "scripts": {

@@ -84,7 +84,7 @@ interface Stored {
 }
 
 const plans = new WeakMap<PageMigrationPlan, Stored>()
-const pluginIds = { rudonium: 'rudonium-anki-toolkit', 'anki-forge': 'anki-forge', 'anki-bridge': 'anki-bridge', 'anki-ast-sync': 'anki-ast-sync', 'anki-exporter': 'anki-exporter', yanki: 'yanki', flashcards: 'flashcards-obsidian', 'obsidian-to-anki': 'obsidian-to-anki-plugin', 'deck-to-anki': 'deck-to-anki', 'spaced-repetition': 'obsidian-spaced-repetition' }
+const pluginIds = { obsidanki: 'obsidanki', rudonium: 'rudonium-anki-toolkit', 'anki-forge': 'anki-forge', 'anki-bridge': 'anki-bridge', 'anki-ast-sync': 'anki-ast-sync', 'anki-exporter': 'anki-exporter', yanki: 'yanki', flashcards: 'flashcards-obsidian', 'obsidian-to-anki': 'obsidian-to-anki-plugin', 'deck-to-anki': 'deck-to-anki', 'spaced-repetition': 'obsidian-spaced-repetition' }
 const batchSize = 500
 function cancelled(signal?: AbortSignal): void {
     if (signal?.aborted) throw new DOMException('Migration cancelled', 'AbortError')
@@ -538,10 +538,11 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
             if (range) {
                 const begin = plugin.settings.Syntax?.['Begin Note'] ?? 'START', end = plugin.settings.Syntax?.['End Note'] ?? 'END'
                 const backLines = candidate.back!.split(/\r?\n/u)
-                if (backLines.some(line => explicitNoteEndLine(line, end, begin) || line.trim() === begin || fields.some(f => line.startsWith(f + ':')) || /^Tags: |^(?:<!--)?ID:/u.test(line))) {
-                    throw new Error(t('An answer line conflicts with the block syntax.', 'Строка ответа совпадает со служебной разметкой блока.'))
+                const frontLines = candidate.front!.split(/\r?\n/u)
+                if ([...frontLines, ...backLines].some(line => explicitNoteEndLine(line, end, begin) || line.trim() === begin || fields.some(f => line.startsWith(f + ':')) || /^Tags: |^(?:<!--)?ID:/u.test(line))) {
+                    throw new Error(t('A field line conflicts with the block syntax.', 'Строка поля совпадает со служебной разметкой блока.'))
                 }
-                const block = [begin, actualModel, pair[0] + ': ' + candidate.front, pair[1] + ': ' + backLines.join(eol)]
+                const block = [begin, actualModel, pair[0] + ': ' + frontLines.join(eol), pair[1] + ': ' + backLines.join(eol)]
                 if (candidate.preservedTags?.length) block.push('Tags: ' + candidate.preservedTags.join(' '))
                 if (candidate.id) block.push(plugin.settings.Defaults?.['ID Comments'] === false ? 'ID: ' + candidate.id : '<!--ID: ' + candidate.id + '-->')
                 block.push(end)
@@ -561,9 +562,9 @@ export async function previewPageMigration(plugin: MyPlugin, options: PageMigrat
                     'При текущих правилах экспорта страница не даёт одну карточку с ожидаемыми полями.'))
             }
             const note = cards[0].note
-            if (linked) {
+            if (candidate.preservedTags?.length) {
                 const tags = new Set(note.tags.map(tag => tag.toLowerCase()))
-                if (linked.tags.some(tag => !tags.has(tag.toLowerCase()))) throw new Error(t(
+                if (candidate.preservedTags.some(tag => !tags.has(tag.toLowerCase()))) throw new Error(t(
                     'The active export rules would drop original Anki tags.', 'Текущие правила экспорта удалили бы исходные теги Anki.'))
             }
             if (linked && note.deckName !== inventory!.decks.get(linked.cards[0])) throw new Error(t('Match the Rudonium target deck to the source deck: ', 'Настройте в Rudonium исходную колоду: ') + inventory!.decks.get(linked.cards[0]))
@@ -872,7 +873,9 @@ export function applyPageMigration(plugin: MyPlugin, plan: PageMigrationPlan, se
                 throw error
             } finally { for (const ref of changes) vault.offref(ref) }
         } catch (error) {
-            result.stopped = String(error instanceof Error ? error.message : error)
+            result.stopped = signal?.aborted && error instanceof DOMException && error.name === 'AbortError'
+                ? t('Stopped at your request.', 'Перенос остановлен по вашему запросу.')
+                : String(error instanceof Error ? error.message : error)
         } finally { plans.delete(plan) }
         return result
     })

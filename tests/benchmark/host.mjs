@@ -10,6 +10,7 @@ export function previewCursorExport(source, target) {
 export function useHost(value) { host = value }
 export class MarkdownView {}
 export class TFolder {}
+export class TFile {}
 export class Notice { constructor(message) { host.notices.push(message) } hide() {} }
 export function parseYaml(text) {
     if (host.parseYaml) return host.parseYaml(text)
@@ -21,6 +22,12 @@ export function ensureScheduledBackup() { return undefined } // Backups disabled
 export function showAnkiProfileProblem(_plugin, error) { throw error }
 export function openCardPreview(_app, result, _language, sync) { host.cardDialog = { result, sync } }
 export function openBidirectionalPreview(_app, preview, apply) { host.dialog = { preview, apply } }
+export async function showSyncIssueDecision(_app, card, _t, actions) {
+    host.notices.push(card.issue.message)
+    host.issuePrompt = { card, actions }
+    return host.decideIssue ? host.decideIssue(card, actions) : 'cancel'
+}
+export function openSyncIssueRepair(_plugin, request) { return host.repairIssue(request) }
 export async function invoke(action, params = {}) { return host.request(action, params) }
 export const auditRead = invoke
 export async function checkAnkiNoteExistence(ids, errors) {

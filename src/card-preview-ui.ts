@@ -28,8 +28,8 @@ const staticMarkup = new Set([
     'msubsup', 'msup', 'mtable', 'mtd', 'mtext', 'mtr', 'munder', 'munderover', 'semantics',
 ])
 const staticAttributes = new Set([
-    'alt', 'aria-hidden', 'aria-label', 'class', 'colspan', 'dir', 'height', 'id', 'lang', 'open', 'rowspan',
-    'scope', 'start', 'style', 'title', 'width',
+    'alt', 'aria-description', 'aria-hidden', 'aria-label', 'class', 'colspan', 'dir', 'height', 'id', 'lang', 'open', 'rowspan',
+    'scope', 'start', 'style', 'width',
 ])
 const localImage = /^data:image\/(?:avif|gif|jpeg|png|webp);base64,[a-z\d+/=\s]+$/i
 
@@ -50,6 +50,9 @@ function parseStaticMarkup(owner: Document | undefined, html: string): HTMLTempl
             element.replaceWith(...Array.from(element.childNodes))
         } else {
             for (const attr of Array.from(element.attributes)) {
+                if (attr.name === 'title' && !element.hasAttribute('aria-description')) {
+                    element.setAttribute('aria-description', attr.value)
+                }
                 if (staticAttributes.has(attr.name)) continue
                 if (name === 'img' && attr.name === 'src' && localImage.test(attr.value)) continue
                 element.removeAttribute(attr.name)
@@ -88,6 +91,9 @@ function selectButton(button: HTMLButtonElement, selected: boolean): void {
 }
 
 class CardPreviewModal extends Modal {
+    private preparing = false
+    private closed = false
+
     constructor(app: App, private readonly result: CardPreviewResult, private readonly t: UiText,
         private readonly sync?: () => Promise<void>) {
         super(app)
@@ -156,20 +162,30 @@ class CardPreviewModal extends Modal {
         cardTab.onclick = () => select(true)
         select(false)
         if (this.sync) {
-            const actions = this.contentEl.createDiv({ cls: 'modal-button-container' })
+            const actions = this.contentEl.createDiv()
             const sync = actions.createEl('button', { text: t('Sync this card', 'Синхронизировать эту карточку'), cls: 'mod-cta' })
             sync.onclick = async () => {
-                sync.disabled = true
+                if (this.preparing || this.closed) return
+                this.preparing = sync.disabled = true
                 try { await this.sync!() }
                 catch (error) {
                     new Notice(error instanceof Error ? error.message : String(error))
-                } finally { sync.disabled = false }
+                } finally {
+                    this.preparing = sync.disabled = false
+                    if (this.closed && openPreviews.get(this.app) === this) openPreviews.delete(this.app)
+                }
             }
         }
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        footer.createEl('button', { text: t('Close', 'Закрыть'),
+            attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
+    get isPreparing(): boolean { return this.preparing }
+
     onClose(): void {
-        if (openPreviews.get(this.app) === this) openPreviews.delete(this.app)
+        this.closed = true
+        if (!this.preparing && openPreviews.get(this.app) === this) openPreviews.delete(this.app)
         this.contentEl.empty()
     }
 
@@ -197,7 +213,7 @@ class CardPreviewModal extends Modal {
                 variant.ordinal >= 0 ? variant.ordinal : selected
             choices.forEach((choice, index) => selectButton(choice, index === selected))
             flip.setText(back ? t('Show Front', 'Показать лицевую сторону') : t('Show Back', 'Показать оборот'))
-            frame.setAttribute('title', `${variant.name} · ${back ? t('Back', 'Оборот') : t('Front', 'Лицевая сторона')}`)
+            frame.setAttribute('aria-label', `${variant.name} · ${back ? t('Back', 'Оборот') : t('Front', 'Лицевая сторона')}`)
             frame.srcdoc = frameDocument(this.contentEl.ownerDocument, back ? variant.back : variant.front, variant.css, ordinal)
         }
         choices.forEach((choice, index) => { choice.onclick = () => {
@@ -211,7 +227,9 @@ class CardPreviewModal extends Modal {
 }
 
 export function openCardPreview(app: App, result: CardPreviewResult, t: UiText = englishUi, sync?: () => Promise<void>): void {
-    openPreviews.get(app)?.close()
+    const current = openPreviews.get(app)
+    if (current?.isPreparing) return
+    current?.close()
     const modal = new CardPreviewModal(app, result, t, sync)
     openPreviews.set(app, modal)
     modal.open()

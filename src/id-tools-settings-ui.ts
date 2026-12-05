@@ -8,6 +8,7 @@
  */
 import { Notice, Setting } from 'obsidian'
 import type MyPlugin from '../main'
+import { tutorialFields } from './card-format-presets'
 import { savePluginDataInOrder, withFastScanReadLock } from './fast-scan'
 import { uiDiagnostic, uiFor } from './interface-language'
 import { pageIdLocation, pageIdLocationLabel, pageIdLocations } from './page-id-location'
@@ -44,7 +45,7 @@ export function installIdMarkerSettings(container: HTMLElement, plugin: MyPlugin
     example.createEl('summary', { text: t('Page ID example', 'Пример расположения ID') })
     const sample = example.createEl('pre')
     const refreshExample = () => {
-        const question = t('Question', 'Вопрос'), answer = t('Answer', 'Ответ')
+        const [question, answer] = tutorialFields(t)
         const heading = '# ' + question + ' #anki-page'
         const id = 'ID: 123'
         const placement = pageLocation()

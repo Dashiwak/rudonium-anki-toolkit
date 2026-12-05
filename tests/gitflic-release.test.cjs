@@ -8,6 +8,9 @@ const crypto = require("node:crypto");
 const { stageRelease, checkRepository } = require("../Build/prepare-gitflic.cjs");
 const { bundleNotice } = require("../Build/release-rollup.cjs");
 
+// Exercise the exact stylesheet that must reach Obsidian’s install folder.
+const releaseStyles = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
+
 function fixture(dir) {
     const repository = path.join(dir, "repository");
     const manifest = require("../manifest.json");
@@ -33,7 +36,7 @@ function fixture(dir) {
         packages: { "": { name: manifest.id, version: manifest.version } } });
     put("versions.json", { [manifest.version]: manifest.minAppVersion });
     put("manifest.json", manifest);
-    put("styles.css", ".fixture {}");
+    put("styles.css", releaseStyles);
     const record = name => {
         const data = fs.readFileSync(path.join(repository, name));
         return { path: name, bytes: data.length, sha256: crypto.createHash("sha256").update(data).digest("hex") };
@@ -61,7 +64,7 @@ test("Flat install and rebuilt source agree; stale outputs, mixed versions and a
     assert.throws(() => checkRepository(repository, { ...manifest, version: "1.6.6" }), /Inconsistent/);
     fs.unlinkSync(css);
     assert.throws(() => checkRepository(repository, manifest), /declared provenance/);
-    fs.writeFileSync(css, ".fixture {}");
+    fs.writeFileSync(css, releaseStyles);
     fs.appendFileSync(path.join(repository, "src/content.ts"), " extra");
     assert.throws(() => checkRepository(repository, manifest), /hash mismatch/);
     fs.writeFileSync(path.join(repository, "src/content.ts"), "export {};");

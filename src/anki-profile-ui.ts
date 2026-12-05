@@ -6,14 +6,16 @@
  * Отображает состояние подключения и привязку к профилю. Проверка фактически открытой коллекции
  * перед операцией находится в anki-profile.
  */
-import { Modal, Notice, Setting } from 'obsidian'
+import { Modal, Setting } from 'obsidian'
 import type MyPlugin from '../main'
-import { AnkiProfileError, expectedAnkiProfile, isAnkiProfileLockEnabled, profileProblemText, readActiveAnkiProfile,
+import { activateAnkiProfile, AnkiProfileError, hasUnownedAnkiSetup, readAnkiProfiles, expectedAnkiProfile, isAnkiProfileLockEnabled, profileProblemText, readActiveAnkiProfile,
     requireExpectedAnkiProfile, savedAnkiProfile } from './anki-profile'
+import { hasPendingAnkiWrite, hasPendingBidirectionalWrite } from './anki-transport'
 import { savePluginDataInOrder, withFastScanReadLock } from './scan-state'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { addStatusIcon, showStatusNotice } from './status-notice'
 
 type ProblemStage = 'before-write' | 'in-progress'
 const problemDialogs = new WeakMap<MyPlugin, Modal>()
@@ -35,6 +37,10 @@ async function writeProfileSettings(plugin: MyPlugin, change: ProfileSettingsCha
 function errorText(error: unknown, t: UiText): string {
     if (error instanceof AnkiProfileError) return profileProblemText(error, t)
     return uiDiagnostic(error, t)
+}
+
+function waitingForAnki(error: unknown): boolean {
+    return error instanceof AnkiProfileError && (error.reason === 'unreachable' || error.reason === 'unavailable')
 }
 
 function addStatus(container: HTMLElement): HTMLElement {
@@ -75,37 +81,171 @@ function addProfileField(list: HTMLDListElement, label: string): HTMLElement {
     return value
 }
 
-export function openAnkiProfileSettings(plugin: MyPlugin): void {
-    if (settingsDialogs.has(plugin)) return
+export function dismissProfileDialogs(plugin: MyPlugin): void {
     problemDialogs.get(plugin)?.close()
-    const modal = new AnkiProfileSettingsModal(plugin)
+    settingsDialogs.get(plugin)?.close()
+}
+
+export function openAnkiProfileSettings(plugin: MyPlugin, onConnected?: () => void): void {
+    if (settingsDialogs.has(plugin)) return
+    if (!onConnected) problemDialogs.get(plugin)?.close()
+    const modal = new AnkiProfileSettingsModal(plugin, onConnected)
     settingsDialogs.set(plugin, modal)
     modal.open()
 }
 
+// A change of collection uses the same queue as export. Persist the binding only
+// after Anki confirms it and retain the outgoing rules until Quick Start saves.
+export async function connectAnkiProfileSelection(plugin: MyPlugin, name: string, signal?: AbortSignal, firstDefault = false): Promise<void> {
+    const t = uiFor(plugin.settings)
+    const locked = isAnkiProfileLockEnabled(plugin)
+    const expected = savedAnkiProfile(plugin)
+    const owner = plugin.settings.ACTIVE_SETUP_PROFILE
+    const newSetup = () => plugin.settings.QUICK_START_STATUS === 'pending' && !(locked && expected) && hasUnownedAnkiSetup(plugin)
+    const check = () => {
+        signal?.throwIfAborted()
+        if (firstDefault && (!newSetup() || expected)) throw new AnkiProfileError('changed', name)
+        if (locked !== isAnkiProfileLockEnabled(plugin) || expected !== savedAnkiProfile(plugin) ||
+            owner !== plugin.settings.ACTIVE_SETUP_PROFILE) throw new AnkiProfileError('changed', expected)
+    }
+    await withFastScanReadLock(plugin, async () => {
+        check()
+        if (hasPendingAnkiWrite(plugin.app) || hasPendingBidirectionalWrite(plugin.app)) {
+            throw new Error(t('Wait for the previous Anki write to finish, then choose the profile again.',
+                'Дождитесь завершения записи в Anki, затем выберите профиль ещё раз.'))
+        }
+        const previous = await activateAnkiProfile(name, signal)
+        await savePluginDataInOrder(plugin, async () => {
+            check()
+            if (await readActiveAnkiProfile(signal) !== name) throw new AnkiProfileError('changed', name)
+            check()
+            const change: ProfileSettingsChange = {}
+            const fresh = newSetup()
+            if ((locked || (fresh && !firstDefault)) && expected !== name) change.EXPECTED_ANKI_PROFILE = name
+            const outgoing = owner || (locked && expected) || (!fresh && previous)
+            if (!owner && outgoing && outgoing !== name) change.ACTIVE_SETUP_PROFILE = outgoing
+            if (Object.keys(change).length) await writeProfileSettings(plugin, change)
+        })
+    })
+}
+
+function installProfileSelector(container: HTMLElement, plugin: MyPlugin, onConnected: (name: string) => void,
+    signal?: AbortSignal, setWriting?: (value: boolean) => boolean): () => Promise<void> {
+    const t = uiFor(plugin.settings)
+    const row = new Setting(container).setName(t('Connect to Anki profile', 'Подключиться к профилю Anki'))
+        .setDesc(t('The selected profile opens immediately in desktop Anki.',
+            'Выбранный профиль сразу откроется в настольной Anki.'))
+    const status = addStatus(row.descEl)
+    const select = row.controlEl.createEl('select', { attr: { 'aria-label': t('Choose Anki profile', 'Выбрать профиль Anki') } })
+    const refresh = row.controlEl.createEl('button', { text: t('Refresh list', 'Обновить список') })
+    const empty = () => {
+        select.empty()
+        select.createEl('option', { value: '', text: t('Choose a profile…', 'Выберите профиль…') })
+        select.value = ''
+    }
+    empty()
+    let loading = false
+    let switching = false
+    let loaded = false
+    let generation = 0
+    const render = () => {
+        select.disabled = loading || switching
+        refresh.disabled = loading || switching
+    }
+    const load = async () => {
+        if (signal?.aborted || switching) return
+        const current = ++generation
+        const live = () => current === generation && !signal?.aborted
+        loading = true
+        loaded = false
+        render()
+        showStatus(status, t('Reading profiles from Anki…', 'Получаем список профилей Anki…'))
+        try {
+            let names: string[] = []
+            let listUnavailable = false
+            try { names = await readAnkiProfiles(signal) }
+            catch (error) {
+                if (!(error instanceof AnkiProfileError) || error.reason !== 'profileList') throw error
+                listUnavailable = true
+            }
+            if (!live()) return
+            let active: string | undefined
+            try { active = await readActiveAnkiProfile(signal) }
+            catch (error) {
+                if (!(error instanceof AnkiProfileError) || error.reason !== 'unavailable') throw error
+            }
+            if (!live()) return
+            empty()
+            if (active && !names.includes(active)) names.push(active)
+            for (const name of names) select.createEl('option', { value: name, text: name })
+            select.value = active ?? ''
+            loaded = names.length > 0
+            showStatus(status, listUnavailable ? profileProblemText(new AnkiProfileError('profileList'), t) : '')
+        } catch (error) {
+            if (!live()) return
+            empty()
+            if (waitingForAnki(error)) {
+                showStatus(status, t('Start Anki, open a profile and choose “Refresh list”.',
+                    'Запустите Anki, откройте профиль и нажмите «Обновить список».'))
+            } else showStatus(status, errorText(error, t), true)
+        } finally {
+            if (live()) { loading = false; render() }
+        }
+    }
+
+    select.onfocus = () => { if (!loaded) void load() }
+    refresh.onclick = () => { void load() }
+    select.onchange = async () => {
+        const name = select.value
+        if (!name || loading || switching || signal?.aborted) return
+        if (setWriting && !setWriting(true)) { void load(); return }
+        switching = true
+        render()
+        showStatus(status, t(`Opening “${name}” in Anki…`, `Открываем профиль «${name}» в Anki…`))
+        try {
+            await connectAnkiProfileSelection(plugin, name, signal)
+            if (signal?.aborted) return
+            showStatus(status, t(`Connected to “${name}”.`, `Соединение с профилем «${name}» установлено.`))
+            onConnected(name)
+        } catch (error) {
+            if (!signal?.aborted) {
+                select.value = ''
+                loaded = false
+                showStatus(status, errorText(error, t), true)
+            }
+        } finally { switching = false; render(); setWriting?.(false) }
+    }
+    void load()
+    return load
+}
+
 class AnkiProfileSettingsModal extends Modal {
+    private writing = false
     private readonly abort = new AbortController()
 
-    constructor(private readonly plugin: MyPlugin) {
+    constructor(private readonly plugin: MyPlugin, private readonly onConnected?: () => void) {
         super(plugin.app)
     }
+
+    close(): void { if (!this.writing) super.close() }
 
     onOpen(): void {
         const t = uiFor(this.plugin.settings)
         this.titleEl.setText(t('Anki Profile Settings', 'Настройки профиля Anki'))
-        this.modalEl.classList.add('rudonium-modal-38rem')
+        this.modalEl.classList.add('rudonium-modal-38rem', 'rudonium-profile-window')
         installModalLayout(this, t)
-        this.contentEl.createEl('p', { text: t('Open the profile for this vault in Anki. Its name appears here once AnkiConnect verifies it.',
-            'Откройте в Anki профиль для этого хранилища. Его имя появится здесь после проверки через AnkiConnect.') })
+        const picker = this.contentEl.createDiv()
         const profileList = this.contentEl.createEl('dl')
         profileList.classList.add('rudonium-anki-profile-profile-list')
         const savedName = addProfileField(profileList, t('Saved for This Vault', 'Привязан к хранилищу'))
         const activeName = addProfileField(profileList, t('Active in Anki', 'Открыт в Anki'))
         const status = addStatus(this.contentEl)
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        const recheck = footer.createEl('button', { text: t('Check Again', 'Проверить ещё раз') })
-        const confirm = footer.createEl('button', { cls: 'mod-cta' })
+        const profileActions = this.contentEl.createDiv({ cls: 'rudonium-wrap-controls' })
+        const recheck = profileActions.createEl('button', { text: t('Check Again', 'Проверить ещё раз') })
+        const confirm = profileActions.createEl('button')
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const close = footer.createEl('button', { text: t('Close', 'Закрыть'), attr: { 'data-rudonium-close-action': 'true' } })
+        close.onclick = () => this.close()
 
         const signal = this.abort.signal
         let locked = isAnkiProfileLockEnabled(this.plugin)
@@ -120,8 +260,10 @@ class AnkiProfileSettingsModal extends Modal {
             activeName.setText(active ?? t('Unconfirmed', 'Не подтверждён'))
             confirm.setText(saved ? t('Confirm Profile Change', 'Подтвердить смену профиля')
                 : t('Confirm Profile', 'Подтвердить профиль'))
-            recheck.disabled = busy
-            confirm.disabled = busy || !locked || !active || active === saved || !selectionStillCurrent()
+            close.disabled = this.writing
+            recheck.disabled = busy || this.writing
+            confirm.hidden = !locked || !active || active === saved
+            confirm.disabled = busy || this.writing || confirm.hidden || !selectionStillCurrent()
         }
         const check = async () => {
             if (busy || signal.aborted) return
@@ -146,16 +288,27 @@ class AnkiProfileSettingsModal extends Modal {
                 else showStatus(status, t('Confirm the active profile to enable export from this vault.',
                     'Подтвердите открытый профиль, чтобы включить экспорт из этого хранилища.'))
             } catch (error) {
-                if (!signal.aborted) showStatus(status, errorText(error, t), true)
+                if (!signal.aborted) showStatus(status, errorText(error, t), !waitingForAnki(error))
             } finally {
                 busy = false
                 if (!signal.aborted) render()
             }
         }
+        const refreshList = installProfileSelector(picker, this.plugin, name => {
+            refreshSettingsProfile.get(this.plugin)?.(name)
+            super.close()
+            if (this.onConnected) this.onConnected()
+            else this.plugin.openProfileSetup?.()
+        }, signal, value => {
+            if (value && this.writing) return false
+            this.writing = value
+            if (!signal.aborted) render()
+            return true
+        })
         confirm.onclick = async () => {
             const selected = active
             if (confirm.disabled || !selected || signal.aborted) return
-            busy = true
+            busy = this.writing = true
             render()
             showStatus(status, t('Confirming and saving the profile…', 'Проверяем и сохраняем профиль…'))
             try {
@@ -178,20 +331,23 @@ class AnkiProfileSettingsModal extends Modal {
                 }))
                 if (saved) {
                     refreshSettingsProfile.get(this.plugin)?.(selected)
-                    new Notice(t(`Anki profile “${selected}” saved. Review its deck and note types in Quick Start.`,
-                        `Профиль Anki «${selected}» сохранён. Проверьте колоду и типы записей в быстром старте.`))
-                    if (!signal.aborted) this.close()
-                    this.plugin.openProfileSetup?.()
+                    showStatusNotice(t(`Anki profile “${selected}” saved. Review its deck and note types in Quick Start.`,
+                        `Профиль Anki «${selected}» сохранён. Проверьте колоду и типы записей в быстром старте.`), t, 'success')
+                    if (!signal.aborted) {
+                        super.close()
+                        if (this.onConnected) this.onConnected()
+                        else this.plugin.openProfileSetup?.()
+                    }
                 }
             } catch (error) {
                 active = undefined
                 if (!signal.aborted) showStatus(status, errorText(error, t), true)
             } finally {
-                busy = false
+                busy = this.writing = false
                 if (!signal.aborted) render()
             }
         }
-        recheck.onclick = () => { void check() }
+        recheck.onclick = () => { void check(); void refreshList() }
         void check()
     }
 
@@ -245,6 +401,7 @@ export function installAnkiProfileSettings(container: HTMLElement, plugin: MyPlu
         updateBindingButton()
         refreshSettingsProfile.set(plugin, profile => {
             updateBindingButton()
+            if (!isAnkiProfileLockEnabled(plugin)) { showStatus(status, automaticProfileText(plugin, t, profile)); return }
             showStatus(status, `${profileNames(t, profile, profile)}\n${t('Profile saved.', 'Профиль сохранён.')}`)
         })
         button.onClick(() => openAnkiProfileSettings(plugin))
@@ -276,79 +433,105 @@ export function installAnkiProfileSettings(container: HTMLElement, plugin: MyPlu
                 showMode()
                 return
             }
-            if (error instanceof AnkiProfileError && error.reason === 'unreachable') {
-                showStatus(status, errorText(error, t), true)
+            if (waitingForAnki(error)) {
+                showStatus(status, errorText(error, t))
                 return
             }
             const active = error instanceof AnkiProfileError ? error.actual : undefined
             const names = locked ? profileNames(t, expected, active) : profileModeText(plugin, t)
             showStatus(status, `${names}\n${errorText(error, t)}`, true)
         } finally {
+            void refreshList()
             button.setDisabled(false)
         }
     }))
+    const refreshList = installProfileSelector(container, plugin, name => {
+        refreshSettingsProfile.get(plugin)?.(name)
+        plugin.openProfileSetup?.()
+    })
+
 }
 
 export function showAnkiProfileProblem(plugin: MyPlugin, error: AnkiProfileError, stage?: ProblemStage, details?: string): void {
-    // The change-of-collection guard already opened Quick Start. Keep a single dialog.
-    if (error.reason === 'setup' || problemDialogs.has(plugin) || settingsDialogs.has(plugin)) return
+    if (plugin.isProfileSetupOpen?.() || problemDialogs.has(plugin) || settingsDialogs.has(plugin)) return
     const t = uiFor(plugin.settings)
     class ProfileProblemModal extends Modal {
         private readonly abort = new AbortController()
 
         onOpen(): void {
+            this.modalEl.classList.add('rudonium-profile-problem')
             installModalLayout(this, t)
+            const alert = this.contentEl.createDiv({ cls: 'rudonium-connection-status' })
+            const icon = alert.createDiv({ cls: 'rudonium-connection-glyph' })
+            const status = addStatus(alert)
             const names = this.contentEl.createDiv({ cls: 'rudonium-anki-profile-names' })
-            const status = addStatus(this.contentEl)
             if (details) this.contentEl.createEl('p', { text: details })
-            const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
+            const profileActions = this.contentEl.createDiv({ cls: 'rudonium-wrap-controls' })
+            const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
             footer.classList.add('rudonium-wrap-controls')
             const signal = this.abort.signal
+            const indicate = (state: 'checking' | 'offline' | 'problem' | 'connected') => {
+                for (const name of ['checking', 'offline', 'problem', 'connected']) alert.classList.toggle('is-' + name, name === state)
+                icon.empty()
+                const kind = { checking: 'info', offline: 'error', problem: 'warning', connected: 'success' } as const
+                addStatusIcon(icon, kind[state])
+            }
             const show = (problem: AnkiProfileError) => {
                 const offline = problem.reason === 'unreachable'
+                indicate(offline ? 'offline' : 'problem')
                 const needsSelection = problem.reason === 'unconfigured'
                 this.titleEl.setText(offline ? t('Cannot Connect to Anki', 'Нет соединения с Anki')
-                    : needsSelection ? t('Set Up Anki Profile', 'Настройте профиль Anki')
+                    : problem.reason === 'setup' && problem.expected ? t('Different Anki Profile', 'Открыт другой профиль Anki')
+                    : needsSelection || problem.reason === 'setup' ? t('Set Up Anki Profile', 'Настройте профиль Anki')
                     : stage === 'before-write' ? t('Export Stopped Before Writing', 'Экспорт остановлен до записи')
                     : t('Anki Profile Check Stopped the Operation', 'Операция остановлена при проверке профиля Anki'))
                 names.empty()
                 if (!offline && problem.actual) {
                     names.createEl('p', { text: profileNames(t, problem.expected ?? expectedAnkiProfile(plugin), problem.actual) })
                 }
-                showStatus(status, profileProblemText(problem, t), !needsSelection)
+                showStatus(status, profileProblemText(problem, t))
                 footer.empty()
-                if (!needsSelection) {
-                    const check = footer.createEl('button', { cls: 'mod-cta', text: offline
-                        ? t('Check Connection', 'Проверить соединение') : t('Check Again', 'Проверить ещё раз') })
-                    check.onclick = async () => {
-                        if (check.disabled || signal.aborted) return
-                        check.disabled = true
-                        showStatus(status, t('Connecting to Anki…', 'Проверяем соединение с Anki…'))
-                        try {
-                            const profile = await requireExpectedAnkiProfile(plugin, undefined, signal)
-                            if (signal.aborted) return
-                            this.titleEl.setText(t('Connected to Anki', 'Соединение с Anki установлено'))
-                            names.empty()
-                            names.createEl('p', { text: t(`Active in Anki · ${profile}`, `Открыт в Anki · ${profile}`) })
-                            showStatus(status, t('Close this window and run the operation again.',
-                                'Закройте окно и запустите операцию ещё раз.'))
-                            footer.empty()
-                            footer.createEl('button', { cls: 'mod-cta', text: t('Close', 'Закрыть') }).onclick = () => this.close()
-                        } catch (cause) {
-                            if (signal.aborted) return
-                            if (cause instanceof AnkiProfileError) show(cause)
-                            else {
-                                showStatus(status, errorText(cause, t), true)
-                                check.disabled = false
-                            }
+                profileActions.empty()
+                const check = footer.createEl('button', { cls: 'mod-cta', text: t('Check Connection', 'Проверить соединение') })
+                const retry = async () => {
+                    if (check.disabled || signal.aborted) return
+                    check.disabled = true
+                    indicate('checking')
+                    showStatus(status, t('Connecting to Anki…', 'Проверяем соединение с Anki…'))
+                    try {
+                        const profile = await requireExpectedAnkiProfile(plugin, undefined, signal)
+                        if (signal.aborted) return
+                        this.titleEl.setText(t('Connected to Anki', 'Соединение с Anki установлено'))
+                        indicate('connected')
+                        names.empty()
+                        names.createEl('p', { text: t(`Active in Anki · ${profile}`, `Открыт в Anki · ${profile}`) })
+                        showStatus(status, t('Close this window and run the operation again.',
+                            'Закройте окно и запустите операцию ещё раз.'))
+                        profileActions.empty()
+                        footer.empty()
+                        const close = footer.createEl('button', { cls: 'mod-cta', text: t('Close', 'Закрыть'), attr: { 'data-rudonium-close-action': 'true' } })
+                        close.onclick = () => this.close()
+                        close.focus()
+                    } catch (cause) {
+                        if (signal.aborted) return
+                        if (cause instanceof AnkiProfileError) show(cause)
+                        else {
+                            indicate('offline')
+                            showStatus(status, errorText(cause, t))
+                            check.disabled = false
                         }
                     }
                 }
-                if (needsSelection || (problem.reason === 'mismatch' && isAnkiProfileLockEnabled(plugin))) {
-                    const settings = footer.createEl('button', { text: t('Open Profile Settings', 'Открыть настройки профиля'),
-                        cls: needsSelection ? 'mod-cta' : undefined })
-                    settings.onclick = () => openAnkiProfileSettings(plugin)
+                check.onclick = retry
+                if (problem.reason === 'setup') {
+                    const setup = profileActions.createEl('button', { text: t('Set Up Open Profile', 'Настроить открытый профиль') })
+                    setup.onclick = () => { this.close(); plugin.openProfileSetup?.() }
                 }
+                if (needsSelection || (problem.reason === 'mismatch' && isAnkiProfileLockEnabled(plugin))) {
+                    const settings = profileActions.createEl('button', { text: t('Open Profile Settings', 'Открыть настройки профиля') })
+                    settings.onclick = () => openAnkiProfileSettings(plugin, () => { void retry() })
+                }
+                footer.createEl('button', { text: t('Close', 'Закрыть'), attr: { 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
             }
             show(error)
         }

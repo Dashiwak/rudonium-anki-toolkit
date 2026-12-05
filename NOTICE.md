@@ -4,8 +4,14 @@ This is an independently maintained, modified derivative of **Obsidian_to_Anki /
 
 - Upstream repository: https://github.com/ObsidianToAnki/Obsidian_to_Anki
 - Build base: release 3.6.0; expected commit `2dd39fefd26f3141a4e02105b1172a5a3eb2611f`.
-- The fork builds on the earlier v16–v17 modifications to Export to Anki. The project adopted the Rudonium Anki Toolkit name in version 1.6.0. Version **0.15.0** was prepared on **2026-12-01**.
+- The fork builds on the earlier v16–v17 modifications to Export to Anki. The project adopted the Rudonium Anki Toolkit name in version 1.6.0. Version **0.17.0** was prepared on **2026-12-05**.
 - Rudonium additions copyright © 2026 **dashiwak**. [Project support](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue)
+
+## Rudonium contributions and reuse
+
+The Rudonium fork includes the synchronization planner and change history, deck audits, error classification and repair interface, backup and recovery workflows, and the documentation for these features. The maintained sources and their hashes are listed in `PROVENANCE.json`. Original upstream code and third-party components retain their own attribution.
+
+You may use, modify and redistribute the covered code, including excerpts, under the applicable license. When distributing a modified version, preserve applicable notices, identify your changes and their dates, and provide corresponding source as required by the GPL. For an alternative license to material controlled by dashiwak, or permission to present a product as officially endorsed by Rudonium, contact the maintainer. The Anki and Obsidian names and marks belong to their respective owners. [Contact and project identification](TRADEMARKS.md)
 
 ## License chosen for this distribution
 

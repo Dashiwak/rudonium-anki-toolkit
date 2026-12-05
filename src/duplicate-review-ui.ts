@@ -7,11 +7,11 @@
  * помогают открыть нужное вхождение среди нескольких заметок.
  */
 import { checkedCount } from './sync-outcome'
-import { Modal } from 'obsidian'
 import type { App, Editor } from 'obsidian'
-import { openObsidianFile } from './obsidian-navigation'
+import { openObsidianFile, ReviewModal } from './obsidian-navigation'
 import { englishUi } from './interface-language'
 import type { UiText } from './interface-language'
+import { renderIssueHeading } from './issue-badge'
 import { installModalLayout } from './modal-layout'
 
 export interface DuplicateOccurrence {
@@ -39,6 +39,7 @@ export interface DuplicateReviewResult {
 interface ReviewOptions {
     load: () => Promise<DuplicateReviewResult>
     initialId?: number
+    parent?: ReviewModal
     scopeLabel: string
     t?: UiText
 }
@@ -97,11 +98,12 @@ function selectMarker(editor: Editor, occurrence: DuplicateOccurrence, t: UiText
     editor.scrollIntoView({ from, to }, true)
 }
 
-class DuplicateReviewModal extends Modal {
+class DuplicateReviewModal extends ReviewModal {
     private readonly options: ReviewOptions
     private readonly t: UiText
     private closed = false
     private opening = false
+    private checking = false
     private selected: number | undefined
 
     constructor(app: App, options: ReviewOptions) {
@@ -112,24 +114,28 @@ class DuplicateReviewModal extends Modal {
     }
 
     onOpen(): void {
-        this.titleEl.setText(this.t('Duplicate Anki IDs', 'Повторяющиеся ID Anki'))
+        if (this.resumingReview) return
+        renderIssueHeading(this.titleEl, 'duplicateId', this.t, this.t('Duplicate Anki IDs', 'Повторяющиеся ID Anki'))
         this.modalEl.classList.add('rudonium-modal-54rem')
         installModalLayout(this, this.t)
         void this.recheck()
     }
 
-    onClose(): void {
+    protected releaseReview(): void {
         this.closed = true
         if (reviews.get(this.app) === this) reviews.delete(this.app)
         this.contentEl.empty()
     }
 
     private footer(container: HTMLElement, checking: boolean): void {
-        const actions = container.createDiv({ cls: 'modal-button-container' })
+        const actions = container.createDiv()
         actions.classList.add('rudonium-wrap-controls')
         const recheck = actions.createEl('button', { text: this.t('Recheck', 'Проверить повторно'), cls: 'mod-cta', attr: { type: 'button' } })
         recheck.disabled = checking
         recheck.onclick = () => { if (!this.opening) void this.recheck() }
+        const footer = container.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        footer.createEl('button', { text: this.t('Close', 'Закрыть'),
+            attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
     private renderScope(): void {
@@ -138,6 +144,8 @@ class DuplicateReviewModal extends Modal {
     }
 
     private async recheck(): Promise<void> {
+        if (this.checking || this.closed) return
+        this.checking = true
         const previous = this.selected
         this.renderScope()
         statusLine(this.contentEl, this.t('Checking saved Markdown for duplicate IDs…', 'Ищу повторяющиеся ID в сохранённых файлах Markdown…'))
@@ -151,7 +159,7 @@ class DuplicateReviewModal extends Modal {
             const reason = errorMessage(error)
             statusLine(this.contentEl, this.t(`The check could not finish. ${reason}`, `Проверку не удалось завершить. ${reason}`))
             this.footer(this.contentEl, false)
-        }
+        } finally { this.checking = false }
     }
 
     private renderResult(result: DuplicateReviewResult, previous?: number): void {
@@ -253,7 +261,7 @@ class DuplicateReviewModal extends Modal {
                         description.createSpan({ text: diff.prefix })
                         const noText = t('No text at this position', 'Здесь нет текста')
                         description.createEl('mark', changedText ? { text: changedText } : {
-                            text: '∅', title: noText, attr: { 'aria-label': noText },
+                            text: '∅', attr: { 'aria-label': noText },
                         })
                         description.createSpan({ text: diff.suffix })
                     } else {
@@ -281,6 +289,7 @@ class DuplicateReviewModal extends Modal {
                 try {
                     await openObsidianFile(this.app, occurrence.path, { modal: this, isClosed: () => this.closed },
                         editor => selectMarker(editor, occurrence, t))
+                    if (!this.closed) navigationStatus.setText('')
                 } catch (error) {
                     if (!this.closed) navigationStatus.setText(errorMessage(error))
                 } finally {
@@ -302,6 +311,7 @@ class DuplicateReviewModal extends Modal {
 export function openDuplicateReview(app: App, options: ReviewOptions): void {
     reviews.get(app)?.close()
     const review = new DuplicateReviewModal(app, options)
+    review.parentReview = options.parent
     reviews.set(app, review)
     review.open()
 }

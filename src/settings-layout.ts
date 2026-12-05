@@ -7,12 +7,16 @@
  * группы позволяет восстановить выбор между открытиями окна.
  */
 import type MyPlugin from '../main'
+import type { UiText } from './interface-language'
 
 type LayoutSettings = Pick<MyPlugin, 'settings'> & { app?: LayoutStorage }
 export type LayoutStorage = MyPlugin['app'] & {
     loadLocalStorage?(key: string): unknown
     saveLocalStorage?(key: string, value: unknown): void
 }
+// Temporary search expansions must never be written to the user's section preferences.
+const searchExpansions = new WeakSet<HTMLDetailsElement>()
+const filters = new WeakMap<HTMLElement, { input: HTMLInputElement; restore: () => void }>()
 const layoutKey = 'rudonium-anki-toolkit:settings-sections-v1'
 const openGroups = new WeakMap<LayoutSettings, Map<string, boolean>>()
 
@@ -44,7 +48,7 @@ export function rememberGroup(details: HTMLDetailsElement, plugin: LayoutSetting
     const previous = details.ontoggle
     details.ontoggle = event => {
         previous?.call(details, event)
-        if (details.isConnected === false || (groups.get(key) ?? initial) === details.open) return
+        if (searchExpansions.has(details) || details.isConnected === false || (groups.get(key) ?? initial) === details.open) return
         groups.set(key, details.open)
         persist(plugin, groups)
     }
@@ -78,6 +82,7 @@ export function saveSettingsLayout(container: HTMLElement, plugin: LayoutSetting
     const groups = remembered(plugin)
     let changed = false
     for (const details of Array.from(container.querySelectorAll<HTMLDetailsElement>('details[data-rudonium-settings-group]'))) {
+        if (searchExpansions.has(details)) continue
         const key = details.getAttribute('data-rudonium-settings-group')
         if (key && (groups.get(key) ?? false) !== details.open) {
             groups.set(key, details.open)
@@ -108,4 +113,116 @@ export function redrawSettingsPreservingLayout(container: HTMLElement, plugin: L
         input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     for (const { element, top, left } of scroll) { element.scrollTop = top; element.scrollLeft = left }
+}
+
+export function clearSettingsFilter(pane: HTMLElement): void {
+    const current = filters.get(pane)
+    if (current) {
+        current.input.value = ''
+        current.restore()
+        filters.delete(pane)
+    }
+}
+
+export function installSettingsFilter(header: HTMLElement, pane: HTMLElement, plugin: LayoutSettings, t: UiText): void {
+    const tools = header.createDiv({ cls: 'rudonium-pane-search-tools' })
+    const label = t('Search Rudonium settings', 'Поиск по настройкам Rudonium')
+    const input = tools.createEl('input', { cls: 'rudonium-pane-search', attr: {
+        type: 'search', placeholder: label, 'aria-label': label, autocomplete: 'off', spellcheck: 'false',
+    } })
+    const message = tools.createEl('div', { cls: 'rudonium-search-result', attr: { role: 'status' } })
+    const original = new Map<HTMLDetailsElement, boolean>()
+    const hidden = new Set<HTMLElement>()
+    let observer: MutationObserver | undefined
+    const revealRows = () => {
+        for (const element of hidden) element.removeAttribute('data-rudonium-search-hidden')
+        hidden.clear()
+    }
+    const restore = () => {
+        observer?.disconnect()
+        observer = undefined
+        revealRows()
+        for (const [details, wasOpen] of original) {
+            details.open = wasOpen
+            searchExpansions.delete(details)
+        }
+        original.clear()
+        message.textContent = ''
+    }
+    const hide = (element: HTMLElement) => {
+        element.setAttribute('data-rudonium-search-hidden', '')
+        hidden.add(element)
+    }
+    const normalize = (text: string) => text.toLocaleLowerCase().replace(/ё/g, 'е')
+    const filter = () => {
+        const words = normalize(input.value.trim()).split(/\s+/u).filter(Boolean)
+        if (!words.length) { restore(); return }
+        const matches = (text: string) => {
+            const haystack = normalize(text)
+            return words.every(word => haystack.includes(word))
+        }
+        if (!original.size) saveSettingsLayout(pane, plugin)
+        revealRows()
+        let found = false
+        for (const section of Array.from(pane.querySelectorAll<HTMLElement>('[data-rudonium-search-title]'))) {
+            const title = section.getAttribute('data-rudonium-search-title') ?? ''
+            const details = Array.from(section.querySelectorAll<HTMLDetailsElement>('details'))
+            for (const group of details) if (!original.has(group)) {
+                original.set(group, group.open)
+                searchExpansions.add(group)
+            }
+            const namedGroups = details.filter(group => matches(group.querySelector(':scope > summary')?.textContent ?? ''))
+            const rows = Array.from(section.querySelectorAll<HTMLElement>('.setting-item:not(.rudonium-errors-master)'))
+            const matching = new Set(rows.filter(row => {
+                const controls = Array.from(row.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+                    'input[type="text"], input:not([type]), textarea, select'))
+                const values = controls.map(control => control.value).join(' ')
+                return matches(title + ' ' + (row.textContent ?? '') + ' ' + values) ||
+                    namedGroups.some(group => group.contains(row))
+            }))
+            const whole = matches(title) || (!matching.size && (
+                matches(title + ' ' + (section.getAttribute('data-rudonium-search-aliases') ?? '')) ||
+                matches(section.textContent ?? '')))
+            if (!whole && !matching.size) { hide(section); continue }
+            found = true
+            for (const row of rows) if (!whole && !matching.has(row)) hide(row)
+            for (const group of details) {
+                const nested = group.parentElement?.closest('details')
+                const hasMatch = namedGroups.some(named => group.contains(named)) || Array.from(matching).some(row => group.contains(row))
+                if (!nested || hasMatch || (!rows.length && matches(group.textContent ?? ''))) group.open = true
+                else {
+                    group.open = original.get(group) ?? false
+                    if (!whole) hide(group)
+                }
+            }
+        }
+        const result = found ? '' : t('No matching settings.', 'Подходящие настройки не найдены.')
+        if (message.textContent !== result) message.textContent = result
+        const Observer = pane.ownerDocument?.defaultView?.MutationObserver
+        if (!observer && Observer) {
+            observer = new Observer(filter)
+            observer.observe(pane, { childList: true, subtree: true })
+        }
+    }
+    const own = () => {
+        if (!pane.contains(input)) return false
+        const previous = filters.get(pane)
+        if (previous?.input !== input) {
+            const saved = previous?.input.value
+            previous?.restore()
+            if (saved && !input.value) input.value = saved
+            filters.set(pane, { input, restore })
+        }
+        return true
+    }
+    input.oninput = () => { if (own()) filter() }
+    input.onkeydown = event => {
+        if (event.key !== 'Escape' || event.isComposing || !input.value) return
+        event.preventDefault()
+        event.stopPropagation()
+        input.value = ''
+        restore()
+    }
+    // Definitions may initially render off-tab (Obsidian's global search), or remount together on a language change.
+    Promise.resolve().then(() => { if (pane.contains(input) && own() && input.value) filter() })
 }

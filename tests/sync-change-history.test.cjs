@@ -113,50 +113,110 @@ test('caps retained rows, bytes and field text; clears corrupt files and never t
 
 test('history viewer filters modes, directions and IDs, renders field content as text, and confirms clearing', async () => {
     class El {
-        constructor(tag = 'div', opts = {}) { this.tag = tag; this.text = opts.text; this.nodes = []; this.value = opts.value ?? ''; this.attrs = opts.attr ?? {} }
-        empty() { this.nodes = [] }
+        constructor(tag = 'div', opts = {}) { this.tag = tag; this.text = opts.text; this.nodes = []; this.value = opts.value ?? ''; this.attrs = opts.attr ?? {}; this.isConnected = true }
+        empty() { for (const child of this.nodes.flatMap(node => node.descendants())) child.isConnected = false; this.nodes = [] }
         setText(text) { this.text = text }
-        focus() {}
-        createEl(tag, opts) { const child = new El(tag, opts); this.nodes.push(child); return child }
+        focus() { focused = this }
+        setAttribute(name, value) { this.attrs[name] = value }
+        createEl(tag, opts) { const child = new El(tag, opts); child.parent = this; this.nodes.push(child); return child }
         createDiv(opts) { return this.createEl('div', opts) }
         descendants() { return [this, ...this.nodes.flatMap(child => child.descendants())] }
     }
-    let dialog
+    const stack = []
+    let dialog, focused
     class Modal {
-        constructor() { this.titleEl = new El(); this.contentEl = new El(); dialog = this }
-        open() { this.onOpen() }
+        constructor(app) { this.app = app; this.modalEl = { classList: require('./dom-class-list.cjs')() }; this.titleEl = new El(); this.contentEl = new El() }
+        open() { stack.push(this); dialog = this; this.onOpen() }
+        close() { stack.pop(); dialog = stack.at(-1); this.onClose() }
     }
     const { plugin } = host()
     plugin.settings.SYNC_CHANGE_HISTORY = true
-    const modules = await load(['sync-change-history', 'sync-change-history-ui', 'sync-history-undo'], {
+    const modules = await load(['sync-change-history', 'sync-change-history-ui', 'issue-badge', 'sync-history-undo', 'dialog-confirmation', 'dialog-confirmation-core'], {
         uiFor: () => (_en, ru) => ru, installModalLayout() {}, Modal,
     })
     const history = modules['sync-change-history']
-    await history.recordSyncChanges(plugin, [change(11), change(12, { mode: 'two-way', direction: 'to-obsidian' })])
+    await history.recordSyncChanges(plugin, [change(11), change(12, { mode: 'two-way', direction: 'to-obsidian', action: 'skip', issueKind: 'marker' })])
     modules['sync-change-history-ui'].openSyncChangeHistory(plugin)
     const tick = () => new Promise(resolve => setImmediate(resolve))
     await tick()
     const all = () => dialog.contentEl.descendants()
     const find = (tag, text) => all().find(node => node.tag === tag && node.text === text)
-    const count = () => all().filter(node => node.tag === 'summary').length
+    const count = () => all().filter(node => node.attrs['aria-controls']).length
+    assert.deepEqual(all().filter(node => node.tag === 'th').map(node => node.text), ['Время', 'Результат', 'Файл'])
+    const toggle = all().find(node => node.attrs['aria-controls'])
+    const panel = all().find(node => node.attrs.id === toggle.attrs['aria-controls'])
+    assert.equal(panel.hidden, true)
+    assert.equal(toggle.text, 'История/Крепости.md')
+    toggle.onclick()
+    assert.equal(panel.hidden, false)
+    assert.equal(toggle.attrs['aria-expanded'], 'true')
+    toggle.onclick()
+    assert.equal(panel.hidden, true)
     assert.equal(count(), 2)
     assert.ok(find('pre', '<img src=x>'))
     assert.ok(find('pre', '(Пусто)'))
     const search = all().find(node => node.attrs.type === 'search')
-    const [mode, direction] = all().filter(node => node.tag === 'select')
-    mode.value = 'two-way'; mode.onchange()
+    assert.equal(search.parent.parent.parent.tag, 'details')
+    assert.equal(search.parent.parent.parent.open, false)
+    const retention = all().find(node => node.attrs.type === 'number')
+    assert.equal(retention.parent.parent.tag, 'fieldset')
+    assert.notEqual(retention.parent.parent, search.parent.parent)
+    const [outcome, issue, mode, direction] = all().filter(node => node.tag === 'select')
+    assert.equal(find('button', 'Обновить').parent, outcome.parent.parent)
+    assert.equal(outcome.parent.parent, issue.parent.parent)
+    outcome.value = 'problems'; outcome.onchange()
+    assert.equal(count(), 1)
+    assert.equal(find('b', '7').parent, find('span', 'Код ошибки: '))
+    assert.ok(all().some(node => node.tag === 'strong' && node.text.includes('Непривязанный или повреждённый маркер ID (Код ошибки: 7)')))
+    issue.value = 'duplicateId'; issue.onchange()
+    assert.equal(count(), 0)
+    issue.value = ''; outcome.value = 'success'; outcome.onchange()
+    assert.equal(count(), 1)
+    outcome.value = ''; mode.value = 'two-way'; mode.onchange()
     assert.equal(count(), 1)
     direction.value = 'to-anki'; direction.onchange()
     assert.equal(count(), 0)
     direction.value = ''; mode.value = ''; search.value = '11'; search.oninput()
     assert.equal(count(), 1)
-    assert.ok(all().some(node => node.tag === 'summary' && node.text.includes('ID 11')))
+    assert.ok(all().some(node => node.tag === 'p' && node.text.includes('ID 11')))
+    const viewer = dialog
+    viewer.contentEl.scrollTop = 320
+    find('button', 'Очистить журнал').onclick()
+    assert.equal(focused, find('button', 'Отмена'))
+    dialog.close()
+    await tick()
+    assert.equal(dialog, viewer)
+    assert.equal(viewer.contentEl.scrollTop, 320)
+    assert.equal(focused, find('button', 'Очистить журнал'))
+    assert.equal(search.value, '11')
+    retention.value = '1'
+    const reducing = retention.onchange()
+    await tick()
+    assert.equal(focused, find('button', 'Отмена'))
+    assert.ok(find('p', 'Сохранить последние 1 операций? Будет удалено старых записей: 1.'))
+    find('button', 'Отмена').onclick()
+    await reducing
+    assert.equal(focused, retention)
     find('button', 'Очистить журнал').onclick()
     find('button', 'Отмена').onclick()
     await tick()
     assert.equal((await history.readSyncChanges(plugin)).length, 2)
-    find('button', 'Очистить журнал').onclick()
-    await find('button', 'Удалить журнал').onclick()
+    assert.equal(search.value, '11')
+    const adapter = plugin.app.vault.adapter
+    const remove = adapter.remove
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    adapter.remove = async path => { await pending; return remove(path) }
+    const clearing = find('button', 'Очистить журнал').onclick()
+    find('button', 'Удалить журнал').onclick()
+    await tick()
+    assert.equal(find('button', 'Закрыть').disabled, true)
+    dialog.close()
+    assert.equal(dialog, viewer)
+    release()
+    await clearing
+    assert.equal(find('button', 'Закрыть').disabled, false)
+    assert.equal(focused, find('button', 'Обновить'))
     assert.equal((await history.readSyncChanges(plugin)).length, 0)
 })
 
@@ -173,6 +233,20 @@ test('choosing a new retention takes effect immediately, independently of histor
     plugin.saveAllData = async () => { throw Error('disk full') }
     await assert.rejects(api.setHistoryRetention(plugin, 1), /disk full/)
     assert.equal(api.historyRetention(plugin), 2)
+})
+
+test('reducing history rechecks the approved deletion count in the same queue as concurrent appends', async () => {
+    const history = (await ready)['sync-change-history']
+    const { plugin } = host()
+    plugin.settings.SYNC_CHANGE_HISTORY = true
+    plugin.saveAllData = async () => {}
+    await history.recordSyncChanges(plugin, [change(10), change(11)])
+    assert.equal(await history.setHistoryRetention(plugin, 1, 0), 1)
+    await history.recordSyncChanges(plugin, [change(12)])
+    assert.equal(await history.setHistoryRetention(plugin, 1, 1), 2)
+    assert.equal((await history.readSyncChanges(plugin)).length, 3)
+    assert.equal(await history.setHistoryRetention(plugin, 1, 2), 0)
+    assert.deepEqual(Array.from(await history.readSyncChanges(plugin), row => row.noteId), [12])
 })
 
 test('increasing retention after an interrupted trim never restores discarded rows', async () => {
@@ -363,4 +437,48 @@ test('an expired history row cannot be undone from an old dialog after a trim wr
     h.adapter.write = write
     await assert.rejects(h.undo.undoSyncChange(h.plugin, obsolete.operationId), /Undo unavailable/)
     assert.equal(h.writes(), 0)
+})
+
+test('all seven error types and separate conflicts survive reopening, and success, skipped checks and unnumbered legacy problems filter independently', async () => {
+    const {plugin} = host(), lib = (await ready)['sync-change-history'];
+    plugin.settings.SYNC_CHANGE_HISTORY = true;
+    const kinds = ['ankiOnly','obsidianOnly','duplicateFirstField','duplicateId','format','ankiRead','marker','collision'];
+    await lib.recordSyncChanges(plugin, [
+        ...kinds.map((issueKind, i) => change(88, {issueKind, action: i === 5 ? 'error' : 'skip'})),
+        change(89), change(90, {action:'unknown'}), change(91, {action:'skip'}), change(92, {action:'check'}),
+    ]);
+    const saved = await lib.readSyncChanges({...plugin});
+    const select = (outcome, kind) => Array.from(saved).filter(row => lib.matchesHistoryResult(row,outcome,kind));
+    assert.deepEqual(select('success','').map(row=>row.noteId),[89]);
+    assert.equal(select('problems','').length,8);
+    assert.deepEqual(select('check','').map(row=>row.noteId),[92]);
+    assert.deepEqual(select('','unnumbered').map(row=>row.noteId),[91,90]);
+    assert.deepEqual(select('conflicts','').map(row=>row.issueKind), ['collision']);
+    for (const kind of kinds.filter(kind=>kind !== 'collision')) assert.deepEqual(select('problems',kind).map(row=>row.issueKind),[kind]);
+});
+
+test('0.16.5 history uses current labels and semantic filters without rewriting old receipts or free text', async () => {
+    const { plugin, files } = host(), lib = (await ready)['sync-change-history']
+    const previous = [
+        ['collision', 'География · 8. Коллизия двусторонней синхронизации', 'География · Конфликт правок'],
+        ['obsidianOnly', '2. Note exists only in Obsidian', '2. Note only in Obsidian'],
+        ['duplicateId', '4. Duplicate ID in custom analysis', '4. Duplicate ID in custom analysis'],
+        ['marker', 'Deck · 8. Unmatched or damaged ID marker', 'Deck · 7. Unmatched or damaged ID marker'],
+        ['ankiOnly', '2. Note only in Anki', '1. Note only in Anki'],
+        ['collision', '1. Conflicting edits · Applied the later edit', 'Conflicting edits · Applied the later edit'],
+        [undefined, '8. Two-way sync collision', '8. Two-way sync collision'],
+    ]
+    const rows = previous.map(([issueKind, detail], i) => change(i + 1, {
+        issueKind, detail, action: issueKind ? 'skip' : 'unknown', at: '2026-03-01T10:00:00Z',
+    }))
+    const path = '.my-config/plugins/plugin/sync-change-history.json.1'
+    const receipt = JSON.stringify({version: 1, revision: 1, rows})
+    files.set(path, receipt)
+    const result = await lib.readSyncChanges(plugin)
+    for (const [index, [kind,, detail]] of previous.entries()) {
+        const row = result.find(row => row.noteId === index + 1 && lib.matchesHistoryResult(row, kind === 'collision' ? 'conflicts' : 'problems', kind ?? 'unnumbered'))
+        assert.equal(row.noteId, index + 1)
+        assert.equal(row.detail, detail)
+    }
+    assert.equal(files.get(path), receipt)
 })

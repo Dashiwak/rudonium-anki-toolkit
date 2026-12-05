@@ -6,7 +6,7 @@
  * Находит текстовые блоки и диапазоны их полей. Смещения относятся к исходному тексту файла и
  * нужны при обратной записи отдельного поля из Anki.
  */
-import { explicitNoteEndLine } from './card-format-presets'
+import { explicitNoteEndLine, explicitNoteStartLine } from './card-format-presets'
 import { hasBlockFieldTags, readBlockFieldTags } from './block-field-tags'
 import { activeCardMarkdown } from './archived-card'
 import { explicitFieldLabel as fieldLabel, isBidirectionalFieldName } from './bidirectional-fields'
@@ -220,8 +220,7 @@ export function findBidirectionalBlocks(content: string, syntax: DuplicateMarker
             }
         }
         // Keep START/END ownership identical to explicitNotePattern in the export pass.
-        const delimiter = text.replace(/^ {0,3}/u, '').replace(/[ \t]+$/u, '')
-        if (delimiter === begin) {
+        if (explicitNoteStartLine(text, begin)) {
             opening = index
             continue
         }

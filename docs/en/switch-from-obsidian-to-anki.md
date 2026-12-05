@@ -6,8 +6,9 @@ If you already study cards written with Obsidian_to_Anki, you can keep their Mar
 
 1. Save your open notes and enable **Rudonium Anki Toolkit** in the vault you used with Obsidian_to_Anki. Leave the old plugin installed so its saved settings are available.
 2. If the old plugin is still enabled, choose **Open Obsidian to Anki** in the transfer window. Turn off the old plugin under **Settings → Community plugins**. Rudonium detects the change. If you closed the window, use **Switch to Rudonium** in the left ribbon or **Review migration** in the command palette.
-3. In **First launch of Rudonium**, check that the source folder is `obsidian-to-anki-plugin`. Choose **Copy settings**. If a previous transfer stopped partway through, choose **Resume migration**. The transfer copies plugin settings and available sync data. Your Markdown files and Anki collection stay in place.
-4. Open the Anki profile you used before and leave AnkiConnect running. One-way export keeps your previous settings. Bidirectional sync, automatic backups and the change log start off. If you had scheduled exports, the old **Auto-scan interval (minutes)** still applies. Set it to `0` if you want to check a card manually before the next scheduled export.
+3. Check the source plugin name in the transfer window. Rudonium displays the version when it can read it from the installed plugin. Choose **Copy settings**. If a previous transfer stopped partway through, choose **Resume migration**. The transfer copies the saved settings and available sync data. Your Markdown files and Anki collection stay in place.
+4. When the transfer finishes, choose **Done**. To create a vault backup separately, open **Archives, Backup and Transfer** in Settings.
+5. Open the Anki profile you used before and leave AnkiConnect running. One-way export keeps your previous settings. Bidirectional sync, automatic backups and the change log start off. If you had scheduled exports, the old **Auto-scan interval (minutes)** still applies. Set it to `0` if you want to check a card manually before the next scheduled export.
 
 After the transfer, the ![Anki ribbon icon](../../Images/anki-ribbon-sync.png) button in the left ribbon runs **Rudonium — Sync vault with Anki** for the imported folder scope. Use the single-card preview below to check your first linked block.
 
@@ -15,7 +16,7 @@ If Rudonium already has saved settings, it keeps that configuration. You can com
 
 ## Check one note type
 
-In Rudonium’s settings, open **Note type rules**. With Anki running, click **Refresh** if you need to reload the note types and their fields. Find a type you used and click **Edit**.
+In Rudonium’s settings, open **Note type rules**. If you added, removed or changed fields in Anki, keep Anki running and click **Refresh note types**. Find the type you used and click **Edit**.
 
 | What you used in Obsidian_to_Anki | What to check in Rudonium |
 | --- | --- |

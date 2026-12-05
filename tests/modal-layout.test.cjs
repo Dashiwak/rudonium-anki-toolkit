@@ -17,7 +17,7 @@ test('expanding and restoring a modal keeps its normal width class, scroll and t
             createEl() { created = true; return button },
         }
         const titleEl = { classList: createClassList() }
-        const contentEl = { scrollTop: 177, scrollLeft: 3 }
+        const contentEl = { classList: createClassList(), scrollTop: 177, scrollLeft: 3 }
         modalEl.classList.add('rudonium-modal-48rem')
         const ui = (en, ru) => lang === 'ru' ? ru : en
         const modal = { modalEl, contentEl, titleEl }
@@ -33,6 +33,9 @@ test('expanding and restoring a modal keeps its normal width class, scroll and t
         assert.ok(modalEl.classList.contains('rudonium-modal-48rem'))
         assert.equal(button['aria-label'], ui('Expand Window', 'Развернуть окно'))
         assert.equal(button['aria-pressed'], 'false')
-        assert.deepEqual(contentEl, { scrollTop: 177, scrollLeft: 3 })
+        assert.ok(modalEl.classList.contains('rudonium-managed-window'))
+        assert.ok(contentEl.classList.contains('rudonium-window-body'))
+        assert.equal(contentEl.scrollTop, 177)
+        assert.equal(contentEl.scrollLeft, 3)
     }
 })

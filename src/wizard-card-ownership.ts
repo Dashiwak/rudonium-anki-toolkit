@@ -3,6 +3,7 @@
  * Проверяет, какой тип записи владеет фрагментом Markdown в мастере форматов. Пересекающиеся
  * многострочные выражения могут претендовать на одну и ту же карточку.
  */
+import { cardSeparatorVisible, hasCardFieldSeparators } from './id-marker-literals'
 import { readDelimitedRule } from './delimited-rule'
 import { presetStartGuard } from './card-export-diagnostics'
 import { findMarkdownSyntaxSpans } from './markdown-pipeline'
@@ -84,10 +85,13 @@ export function checkWizardRowModels(text: string, rules: Record<string, string>
     if (generated.length < 2) return
     const blocked = excluded()
     const owners = new Map<number, string>()
+    const visible = cardSeparatorVisible(text)
     for (const [model, expression] of generated) {
+        const separator = readDelimitedRule(expression)!.separator
         for (const match of matches(model, expression)) {
             const start = match.index
             if (start === undefined || blocked(start, start + match[0].length)) continue
+            if (!hasCardFieldSeparators(match, separator, visible)) continue
             const other = owners.get(start)
             if (other !== undefined && other !== model) {
                 const line = 1 + (text.slice(0, start).match(/\n/g)?.length ?? 0)

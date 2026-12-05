@@ -263,10 +263,10 @@ export function copyMatchForRegexNote(match: RegExpMatchArray): RegExpMatchArray
 }
 
 export function* checkedCustomAnkiMatches(matches: Iterable<RegExpMatchArray>, content: string, hasId: boolean,
-    warnings: AnkiIdDateWarning[], excluded: (start: number, end: number) => boolean): IterableIterator<RegExpMatchArray> {
+    warnings: AnkiIdDateWarning[], excluded: (start: number, end: number, match: RegExpMatchArray) => boolean): IterableIterator<RegExpMatchArray> {
     for (const match of matches) {
         if (match.index === undefined) throw new Error('Missing Custom Regexp match position.')
-        if (excluded(match.index, match.index + match[0].length)) continue
+        if (excluded(match.index, match.index + match[0].length, match)) continue
         const warning = assertCustomAnkiIdMatch(content, match, hasId)
         if (warning) warnings.push(warning)
         yield match

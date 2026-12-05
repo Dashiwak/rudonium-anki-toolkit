@@ -36,11 +36,16 @@ For cards already in Rudonium format, you can run **Check cards without an ID** 
 | Anki Bridge by Aaron Ade | Basic lines and complete multiline Dump blocks with `%%oab:…:v1%%` boundaries. | With a previous registry, verify the link in the expected deck. Reverse, list, cloze and image occlusion require review. |
 | Anki AST Sync | Basic heading sections in a file with `AnkiSync: on` or `true`. The default is a fourth-level heading followed by a `:::` separator and an answer. | A stored AST UUID identifies a source card. Check its Anki link. Custom models, transclusions and non-basic directions require review. |
 | Anki Exporter by Erik Mielke | Individual `Question :: Answer` lines with a space on each side. The original numeric `<!-- anki-note-id:123456789 -->` may appear immediately above a line. | Choose this source explicitly to include unmarked lines. Check the original note type and any malformed ID. |
-| Spaced Repetition | Choose the source explicitly for basic `Q::A` lines. A recognized inline `<!--SR:!…-->` schedule comment stays in Markdown. | Anki requires its own note ID and review schedule. Reverse and cloze syntax requires review. |
+| Obsidanki | One Basic page per file with `deck`. The question comes from `anki-front`, `front` or the filename. The answer starts after the leading H1. Nested decks, tags and a verified numeric `anki-id` are carried over. | Select the source explicitly for unlinked pages. Standalone inline Basic lines without a page deck are imported as separate blocks. Files mixing page and inline cards, custom inline fields, clozes and deletion suffixes appear for review. |
+| Spaced Repetition | Select this source for one-way `Q::A` lines and multiline paragraphs with `?` on a separate line. Each card becomes a block at its original position. A recognized local scheduling comment stays in Markdown. | Reversed forms (`:::`, `??`) and clozes require their source template. Anki manages the schedule of new cards. |
 
 If a file stops converting after the ZIP is created, keep the archive and run the preview again. Rudonium recognizes pages already marked `#anki-page`.
 
-The table covers the layouts recognized by Rudonium. Source format details are maintained by the respective projects. [Yanki](https://github.com/kitschpatrol/yanki-obsidian) · [Flashcards](https://github.com/reuseman/flashcards-obsidian) · [Obsidian_to_Anki](https://github.com/ObsidianToAnki/Obsidian_to_Anki/wiki/Note-formatting) · [Deck To Anki](https://github.com/PandaNocturne/obsidian-deck-to-anki#parse-modes) · [Anki Forge](https://github.com/keptan/obsidian-anki#your-first-cards) · [Anki Bridge](https://github.com/aaronade0/obsidian-anki-bridge#card-formats) · [Anki AST Sync](https://community.obsidian.md/plugins/anki-ast-sync) · [Anki Exporter](https://github.com/erikmielke/Obsidian2Anki#smart-sync) · [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition)
+The table covers the layouts recognized by Rudonium. Source format details are maintained by the respective projects. [Yanki](https://github.com/kitschpatrol/yanki-obsidian) · [Flashcards](https://github.com/reuseman/flashcards-obsidian) · [Obsidian_to_Anki](https://github.com/ObsidianToAnki/Obsidian_to_Anki/wiki/Note-formatting) · [Deck To Anki](https://github.com/PandaNocturne/obsidian-deck-to-anki#parse-modes) · [Anki Forge](https://github.com/keptan/obsidian-anki#your-first-cards) · [Anki Bridge](https://github.com/aaronade0/obsidian-anki-bridge#card-formats) · [Anki AST Sync](https://community.obsidian.md/plugins/anki-ast-sync) · [Anki Exporter](https://github.com/erikmielke/Obsidian2Anki#smart-sync) · [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) · [Obsidanki](https://github.com/zavanton123/obsidanki)
+
+Anki AST Sync cards inherit their nearest section type. The wizard checks it before converting a Basic block. It carries simple hierarchical tags such as `Biology::Genetics` into the block.
+
+Obsidanki uses customizable property names. The wizard recognises the documented defaults.
 
 **Better Flashcards.** This is a fork of Flashcards. For a file using their shared syntax, choose **Flashcards** and inspect the preview. The wizard checks that Better Flashcards is disabled before writing. Formats specific to the fork have not been tested separately. [Better Flashcards project](https://github.com/mihirpatel1112/better-flashcards#attribution)
 
@@ -53,10 +58,10 @@ A card extracted from a larger file becomes a native named-field block at its or
 ```markdown
 START
 Basic
-Front: Capital of Austria?
-Back: Vienna
+Front: Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?
+Back: Khokhloma
 END
-Capital of Hungary? :: Budapest
+Which letter forms the outline of the Rudonium logo? :: R
 ```
 
 The existing YAML, surrounding text and unselected cards stay in place. Selected cards in the same file are written together after one backup. If the file has changed since the preview, review it again before applying. You can reopen the wizard later to select the remaining cards.
@@ -64,11 +69,11 @@ The existing YAML, surrounding text and unselected cards stay in place. Selected
 A compatible linked file becomes an `@page` card with the question in its first H1. **ID location for card pages** controls where the verified Anki ID is written. By default the wizard stores it in the YAML property `anki-page-ID`. If a marked Rudonium page still uses `rudonium-id`, verify its Anki note number and rename the property to `anki-page-ID` before resuming the migration. You can instead choose **Under the heading** or **After the answer**. The latter puts a hidden HTML comment with the `@page` suffix at the end of the public answer. For example, **Under the heading** produces this layout for a verified link.
 
 ```markdown
-# What is the capital of Austria? #anki-page
+# Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? #anki-page
 <!--ID: 1700000000001-->
 <!--rudonium-page-route: ["Yanki - Basic","Geography"]-->
 
-Vienna.
+Khokhloma.
 ```
 
 The hidden line below the marked heading records the verified model and deck. Rudonium can also preserve the linked note’s Anki tags in a hidden comment. Leave these comments with the page. The wizard keeps unrelated YAML properties and recognized Flashcards block anchors. A Deck To Anki basic note can use the named `ob-deck-front` and `ob-deck-back` fields. An unlinked page has no saved ID. The normal export writes an ID after Anki creates the note. Migrating a page and exporting it to Anki are separate actions. [Whole-page card format](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md)

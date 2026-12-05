@@ -20,7 +20,7 @@ export async function loadSync(directory, pageParser) {
     const hostName = fileURLToPath(new URL('./host.mjs', import.meta.url))
     const hostUrl = pathToFileURL(hostName).href
     const replaced = new Set(['anki', 'bidirectional-ui', 'anki-profile-ui', 'sync-audit', 'vault-backup',
-        'setting-to-data', 'files-manager', 'file', 'constants', 'media-sync', 'card-preview-ui'])
+        'export-review-ui', 'sync-issue-repair', 'setting-to-data', 'files-manager', 'file', 'constants', 'media-sync', 'card-preview-ui'])
     // The bidirectional branch of the command never executes one-way export or its dialogs.
     const fastUnused = new Set(['duplicate-review', 'duplicate-review-ui', 'export-review-ui', 'cloud-folder-check',
         'image-optimizer', 'cache-optimization', 'recovery-lookup', 'duplicate-preflight', 'export-batch',

@@ -1,7 +1,7 @@
 /*! SPDX-License-Identifier: GPL-3.0-only */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { SyncOutcome, completedSyncSummary, onlySkippedExportIssues, skipsIssue, setIssuePreference, checkedCount, deferredNotes, skippedExportNotes, unconfirmedNotes } = require('../src/sync-outcome.ts')
+const { issueKinds, issueCode, exportIssueKind, SyncOutcome, completedSyncSummary, onlySkippedExportIssues, skipsIssue, setIssuePreference, checkedCount, deferredNotes, skippedNotes, skippedExportNotes, unconfirmedNotes } = require('../src/sync-outcome.ts')
 const ru = (_en, ru) => ru
 const en = en => en
 
@@ -49,12 +49,12 @@ test('skipped export summary counts distinct linked IDs and unlinked sources, ex
             { ...bad, code: 'unconfirmed-response', line: 21 }]],
         ['two.md', [duplicate, at(3)]],
     ])
-    assert.equal(skippedExportNotes(new Set([id]), issues, 2, en), 'Skipped 4 notes. Check 2 files.')
-    assert.equal(skippedExportNotes(new Set([id]), issues, 2, ru), 'Пропущены 4 записи. Проверьте 2 файла.')
+    assert.equal(skippedExportNotes(new Set([id]), issues, 2, en), 'Skipped 4 notes.\nCheck 2 files.')
+    assert.equal(skippedExportNotes(new Set([id]), issues, 2, ru), 'Пропущены 4 записи.\nПроверьте 2 файла.')
     for (const [count, sentence] of [[1, 'Пропущена 1 запись.'], [5, 'Пропущено 5 записей.'],
         [11, 'Пропущено 11 записей.'], [21, 'Пропущена 21 запись.'], [22, 'Пропущены 22 записи.']]) {
         assert.equal(skippedExportNotes(new Set(Array.from({length:count}, (_, i) => id + i)), new Map(), 151, ru),
-            sentence + ' Проверьте 151 файл.')
+            sentence + '\nПроверьте 151 файл.')
     }
     assert.equal(skippedExportNotes(new Set([id]), new Map(), 0, en), 'Skipped 1 note.')
     const warnings = new Map([['math.md', [
@@ -73,29 +73,52 @@ test('malformed linked blocks and repeated inline cards on one line have distinc
     const { issues } = modules['card-export-diagnostics'].inspectCardSources({ text: source, ranges: [],
         noteTypes: new Set(), existingIds: new Set([id]), duplicateIds: new Map() })
     assert.equal(issues.filter(issue => issue.id === id).length, 2)
-    assert.equal(skippedExportNotes(new Set(), new Map([['one.md', issues]]), 1, en), 'Skipped 3 notes. Check 1 file.')
+    assert.equal(skippedExportNotes(new Set(), new Map([['one.md', issues]]), 1, en), 'Skipped 3 notes.\nCheck 1 file.')
 })
 
 test('new skip options inherit the five effective previous switches even when the old master is stale', async () => {
     const oldKeys = ['ankiOnly', 'obsidianOnly', 'duplicate', 'format', 'marker']
     for (const value of [false, true]) {
         const settings = { SKIP_SYNC_ERRORS: !value, SKIP_SYNC_ISSUES: Object.fromEntries(oldKeys.map(key => [key, value])) }
-        for (const key of ['ankiRead', 'fieldConflict']) assert.equal(skipsIssue(settings, key), value)
-        await setIssuePreference(settings, 'duplicate', !value, async () => {})
-        for (const key of ['ankiRead', 'fieldConflict']) assert.equal(skipsIssue(settings, key), value)
+        for (const key of ['ankiRead', 'duplicateId', 'duplicateFirstField']) assert.equal(skipsIssue(settings, key), value)
+        assert.equal(skipsIssue(settings, 'collision'), false)
+        await setIssuePreference(settings, 'duplicateId', !value, async () => {})
+        assert.equal(skipsIssue(settings, 'duplicateFirstField'), value)
+        assert.equal(skipsIssue(settings, 'duplicateId'), !value)
+        assert.equal(skipsIssue(settings, 'collision'), false)
         const mixed = { SKIP_SYNC_ERRORS: value, SKIP_SYNC_ISSUES: { duplicate: !value, marker: value } }
         assert.equal(skipsIssue(mixed, 'ankiRead'), value)
     }
 })
 
+test('0.16.5 skip selections keep their semantic type under every new number', async () => {
+    const expected = [
+        ['collision', 'bidi-collision'], ['ankiOnly', 'anki-only'], ['obsidianOnly', 'missing-id'],
+        ['duplicateFirstField', 'duplicate-first-field'], ['duplicateId', 'duplicate-id'],
+        ['format', 'unknown-note-type'], ['ankiRead', 'anki-note-read'], ['marker', 'unmatched-id'],
+    ]
+    assert.deepEqual(Object.keys(issueKinds), expected.map(([kind]) => kind))
+    for (const [i, [kind, code]] of expected.entries()) {
+        assert.equal(exportIssueKind({code}), kind)
+        assert.equal(issueCode(kind), i || undefined)
+        assert.ok(issueKinds[kind].every(title => i ? title.startsWith(i + '. ') : !/^\d/u.test(title)))
+        const settings = { SKIP_SYNC_ERRORS: true, SKIP_SYNC_ISSUES: Object.fromEntries(expected.map(([key]) => [key, key === kind])) }
+        for (const [key] of expected) assert.equal(skipsIssue(settings, key), key === kind)
+        await setIssuePreference(settings, 'recordErrors', true, async () => {})
+        assert.equal(skipsIssue(settings, 'collision'), kind === 'collision')
+        for (const [key] of expected.slice(1)) assert.equal(skipsIssue(settings, key), true)
+    }
+    assert.equal(exportIssueKind({code: 'unconfirmed-response'}), undefined)
+})
+
 test('only structured authorized skips permit completion with pending files', () => {
-    const conflict = { code: 'field-conflict', message: 'Anki ID 123: conflicting front', id: 123, line: 2 }
+    const conflict = { code: 'anki-note-read', message: 'Anki ID 123: conflicting front', id: 123, line: 2 }
     const issues = new Map([['Cards.md', [conflict]]])
     const settings = { SKIP_SYNC_ERRORS: true }
     const messages = ['Cards.md: ' + conflict.message]
     const pending = ['Cards.md']
     const reviewed = new Set()
-    assert.equal(skippedExportNotes(new Set(), issues, 0, ru), 'Пропущено 1 поле.')
+    assert.equal(skippedExportNotes(new Set(), issues, 0, ru), 'Пропущена 1 запись.')
     assert.ok(onlySkippedExportIssues(settings, messages, issues, pending, reviewed))
     assert.ok(!onlySkippedExportIssues({ SKIP_SYNC_ERRORS: false }, messages, issues, pending, reviewed))
     assert.ok(onlySkippedExportIssues({ SKIP_SYNC_ERRORS: false }, messages, issues, pending, new Set(messages)))
@@ -115,17 +138,12 @@ test('completed skips show distinct fields, their actual causes and the verified
         issue(7, 'Front', first), issue(7, 'Front', first), issue(7, '-NW', both),
         issue(8, 'Front', first), issue(8, 'Cloze', cards),
     ]]])
-    assert.equal(completedSyncSummary('', ru), 'Синхронизация завершена.\nИзменений не внесено.')
-    assert.equal(completedSyncSummary('Updated 1 note in Anki.', en), 'Synchronization completed.\nUpdated 1 note in Anki.')
-    const summary = skippedExportNotes(new Set([101]), issues, 0, ru, true)
-    assert.match(summary, /^Пропущена 1 запись\. Пропущено 4 поля\./)
-    assert.match(summary, /общего значения.*2 \(Front\)/)
-    assert.match(summary, /и в Obsidian, и в Anki.*1 \(-NW\)/)
-    assert.match(summary, /карточки для повторения.*1 \(Cloze\)/)
-    // A recheck can report a different reason for the same note field.
+    assert.equal(completedSyncSummary('', ru), 'Изменений нет.')
+    assert.equal(completedSyncSummary('Updated 1 note in Anki.', en), 'Updated 1 note in Anki.')
+    assert.equal(skippedExportNotes(new Set([101]), issues, 0, ru), 'Пропущена 1 запись.\nПропущено 4 поля.')
     issues.get('words.md').push(issue(7, 'Front', both))
-    assert.match(skippedExportNotes(new Set(), issues, 0, en, true), /^Skipped 4 fields\./)
-    assert.match(skippedExportNotes(new Set(), issues, 0, en, true), /no confirmed shared value — 1 \(Front\)/)
+    assert.equal(skippedExportNotes(new Set(), issues, 0, en), 'Skipped 4 fields.')
+
 })
 
 test('duplicate diagnostics repeated by inventory and Anki are accounted for only at their reported source', () => {
@@ -144,4 +162,11 @@ test('duplicate diagnostics repeated by inventory and Anki are accounted for onl
     assert.ok(!check(['A.md: ' + rejection]))
     assert.ok(!check([raw.replace('12', '124')]))
     assert.ok(!check(['B.md: Import action 1 / multi[0] / addNote[1]: lost write confirmation']))
+})
+
+test('skipped error records use the Russian count forms, separate from skipped fields', () => {
+    for (const [n, phrase] of [[1, 'Пропущена 1 запись'], [2, 'Пропущены 2 записи'], [5, 'Пропущено 5 записей'],
+        [11, 'Пропущено 11 записей'], [21, 'Пропущена 21 запись']]) {
+        assert.equal(skippedNotes(n, ru, true), phrase + ' из-за ошибок.')
+    }
 })

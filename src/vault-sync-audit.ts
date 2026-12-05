@@ -7,14 +7,15 @@
  * могут измениться, поэтому сведения о снимке сопровождают результаты.
  */
 import { mayHavePageTag } from './page-frontmatter'
-import { inspectCardSources, tableIdAdvice } from './card-export-diagnostics'
+import { inspectCardSources, inspectLinkedSeparators, tableIdAdvice } from './card-export-diagnostics'
 import { activeCardMarkdown } from './archived-card'
 import { ankiIdNumberTokens } from './anki-id-marker'
 import { MarkdownView } from 'obsidian'
 import type { TFile } from 'obsidian'
 import type MyPlugin from '../main'
 import { expectedAnkiProfile, isAnkiProfileLockEnabled, readActiveAnkiProfile } from './anki-profile'
-import { findIdMarkers } from './duplicate-markers'
+import { indexVaultIds } from './vault-id-index'
+import { archivedIdMarkers, findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax, IdMarker } from './duplicate-markers'
 import { FileManager, frontmatterTags, mergeTags } from './files-manager'
 import { cachedImageAliases, settingsWithoutAuditMode, withFastScanReadLock } from './fast-scan'
@@ -24,7 +25,7 @@ import { readRecoveryMarker } from './export-recovery'
 import type { LinkedBullet, LinkedBulletModel } from './linked-bullets'
 import { reconcileCardTags } from './bidirectional-markdown'
 import { settingToData } from './setting-to-data'
-import { AuditNoteSnapshots, auditRead, checkAnkiNoteExistence, markObsidianInventoryIncomplete, runSyncAudit, syncAuditDeckKey } from './sync-audit'
+import { AuditNoteSnapshots, auditRead, checkAnkiNoteExistence, markObsidianInventoryIncomplete, readAnkiOnlyCandidates, runSyncAudit, syncAuditDeckKey } from './sync-audit'
 import type { SyncAuditAnkiProfile, SyncAuditDeckReference, SyncAuditFileError, SyncAuditGroup, SyncAuditProgress, SyncAuditResult,
     SyncAuditSource, SyncAuditUnlinked } from './sync-audit'
 import { resolveSyncScope, scanProfileFreeSettings, syncScopeSignature } from './sync-profiles'
@@ -189,7 +190,7 @@ async function collectFileAudit(
     manager: FileManager, data: Awaited<ReturnType<typeof settingToData>>,
     snapshot: MarkdownSnapshot, markers: readonly IdMarker[], linkedModels: ReadonlyMap<number, LinkedBulletModel>,
     usesCustomSyntax: boolean, retainedCandidates: { bytes: number; count: number }, syntax: DuplicateMarkerSyntax,
-    signal?: AbortSignal,
+    signal?: AbortSignal, ownerNames?: ReadonlyMap<number, string>,
 ): Promise<FileAuditData> {
     const { file, path, content } = snapshot
     const bullets = snapshot.bullets ?? findLinkedBullets(content, false, syntax)
@@ -244,6 +245,8 @@ async function collectFileAudit(
         const supported = [...imageFieldMediaKeys(note.fields)].flatMap(key => attachmentLinks.get(key) ?? [])
         if (supported.length) (result.attachments ??= []).push({ id, deck: note.deckName, links: supported })
     }
+    const malformed = await inspectLinkedSeparators(content, syntax, data.custom_regexps, id => ownerNames?.get(id) ?? linkedModels.get(id)?.name, {signal})
+    const malformedIds = new Set(malformed.map(link => link.id))
     const covered = parsed.auditNoteRanges ?? []
     const assignedDeck = parsed.target_deck || undefined
     const deckRoute = assignedDeck ? manager.deckRouteFor(path, content, parsed) : undefined
@@ -274,7 +277,10 @@ async function collectFileAudit(
     }
     const fileTags = parsed.global_tags.split(/\s+/u)
     const overrides = authoredCardTagOverrides(content, bullets, syntax)
+    for (const {id, issue} of malformed) unparsedIds.push({id, path, assignedDeck, deckRoute, line: issue.line,
+        endLine: issue.source.endLine, markerLine: issue.source.endLine, formatIssue: issue})
     parsed.notes_to_edit.forEach(({ identifier, note }, index) => {
+        if (malformedIds.has(identifier)) return
         rememberAttachments(note, identifier)
         const first = data.fields_dict[note.modelName]?.[0]
         sources.push({
@@ -295,7 +301,7 @@ async function collectFileAudit(
     })
 
     const isParsed = orderedCoverage(covered.sort((left, right) => left[0] - right[0]))
-    const unresolvedBullets = bullets.filter(bullet => !isParsed(bullet.end - 1))
+    const unresolvedBullets = bullets.filter(bullet => !malformedIds.has(bullet.id) && !isParsed(bullet.end - 1))
     for (const { id, start, end } of unresolvedBullets) {
         sources.push({ id, path, ...sourceLines(id, [start, end]), assignedDeck, deckRoute })
         covered.push([start, end])
@@ -307,6 +313,7 @@ async function collectFileAudit(
         parsed.all_notes_to_add.forEach((note, index) => {
             const position = positions[index]
             const offset = position === undefined ? undefined : Math.max(0, position - 1)
+            if (offset !== undefined && malformed.some(link => link.start <= offset && offset < link.end)) return
             if (offset !== undefined && unresolvedStarts.length) {
                 const previous = unresolvedBullets[firstOffsetAtLeast(unresolvedStarts, offset + 1) - 1]
                 if (previous && offset < previous.end) return
@@ -343,7 +350,7 @@ async function collectFileAudit(
 
     const isCovered = orderedCoverage(covered.sort((left, right) => left[0] - right[0]))
     for (const { id, offset: start } of idMarkers) {
-        if (!isCovered(start)) {
+        if (!malformedIds.has(id) && !isCovered(start)) {
             const line = lineAt(start)
             unparsedIds.push({ id, path, line, endLine: line, markerLine: line, assignedDeck, deckRoute })
         }
@@ -362,12 +369,45 @@ async function collectFileAudit(
     return result
 }
 
+export function readSyncSourceCandidates(plugin: MyPlugin) {
+    return withFastScanReadLock(plugin, async (currentRevision, pathRevision) => {
+        const { app, settings } = plugin
+        const revision = currentRevision()
+        const scope = resolveSyncScope(plugin)
+        const syntax = settings.Syntax
+        const deck = settings.Defaults.Deck
+        const tag = settings.Defaults.Tag ?? ''
+        const vaultName = app.vault.getName()
+        const configuration = JSON.stringify([syntax, deck, tag, vaultName, scope.signature])
+        const index = await indexVaultIds(plugin, scope.allFiles, syntax, pathRevision, {includeArchivedOwners: true})
+        const known = new Set(index.first.keys())
+        const includeOpenEditors = () => {
+            for (const {view} of app.workspace.getLeavesOfType('markdown')) {
+                if (!(view instanceof MarkdownView) || !view.file || view.getMode() !== 'source') continue
+                const content = view.getViewData()
+                if (content === view.data) continue
+                for (const {id} of findIdMarkers(content, syntax)) known.add(id)
+                for (const {id} of archivedIdMarkers(content)) known.add(id)
+            }
+        }
+        includeOpenEditors()
+        const read: Awaited<ReturnType<typeof readAnkiOnlyCandidates>> = index.complete ? await readAnkiOnlyCandidates(deck, known, vaultName, tag) :
+            { ankiInventoryComplete: false, ankiOnly: [], ankiErrors: [] }
+        includeOpenEditors()
+        const current = plugin.settings
+        const stable = revision === currentRevision() && configuration === JSON.stringify([current.Syntax,
+            current.Defaults.Deck, current.Defaults.Tag ?? '', app.vault.getName(), syncScopeSignature(current)])
+        return { ...read, deck, vaultInventoryComplete: index.complete && stable,
+            localReadError: index.errors[0]?.path, ankiOnly: read.ankiOnly.filter(note => !known.has(note.id)) }
+    })
+}
+
 export function auditPluginSync(
     plugin: MyPlugin, onProgress?: (progress: VaultSyncAuditProgress) => void, signal?: AbortSignal,
     scope: VaultSyncAuditScope = 'default-deck', expectedFolderScopeSignature?: string,
-    exportTarget?: { profile: string },
+    exportTarget?: { profile: string }, read = withFastScanReadLock,
 ): Promise<SyncAuditResult> {
-    return withFastScanReadLock(plugin, async (currentRevision, pathRevision, metadataRevision) => {
+    return read(plugin, async (currentRevision, pathRevision, metadataRevision) => {
         checkAbort(signal)
         const startedAt = new Date().toISOString()
         const { app } = plugin
@@ -451,6 +491,7 @@ export function auditPluginSync(
         const fileErrors: SyncAuditFileError[] = []
         const markdownWarnings: NonNullable<SyncAuditResult['markdownWarnings']> = []
         const linkedModels = new Map<number, LinkedBulletModel>()
+        const ownerNames = new Map<number, string>()
         const linkedSchemas = new Map<number, string>()
         const modelErrors = new Map<number, string>()
         const queriedIds = new Set<number>()
@@ -497,8 +538,9 @@ export function auditPluginSync(
                 if (cached?.content === content) snapshot = cached
                 else {
                     const pendingCreation = !!readRecoveryMarker(content)
-                    const bullets = pendingCreation ? [] : findLinkedBullets(content, false, settings.Syntax)
-                    const linkedIds = bullets.length ? [...new Set(bullets.map(bullet => bullet.id))] : []
+                    const inspected = pendingCreation ? [] : findLinkedBullets(content, false, settings.Syntax, true)
+                    const bullets = inspected.filter(bullet => !bullet.requiresExportMatch)
+                    const linkedIds = [...new Set(inspected.filter(bullet => !bullet.requiresExportMatch || bullet.separatorRepair).map(bullet => bullet.id))]
                     const markers = findIdMarkers(content, settings.Syntax)
                     snapshot = { file, path, stamp, content, markers, bullets, linkedIds, pendingCreation }
                 }
@@ -575,7 +617,7 @@ export function auditPluginSync(
                 checkAbort(signal)
                 const ids = new Set(linkedIds.slice(index, index + idsPerModelRequest))
                 const readModels = (requested: ReadonlySet<number>) => {
-                    return readLinkedBulletModels(requested, undefined, readModelNotes)
+                    return readLinkedBulletModels(requested, undefined, readModelNotes, ownerNames)
                 }
                 try {
                     let models: Awaited<ReturnType<typeof readModels>>
@@ -591,6 +633,7 @@ export function auditPluginSync(
                         if (found.size === ids.size) throw error
                         models = found.size ? await readModels(found) : new Map<number, LinkedBulletModel>()
                     }
+                    for (const id of ids) if (ownerNames.has(id)) linkedSchemas.set(id, JSON.stringify(ownerNames.get(id)))
                     for (const [id, model] of models) {
                         linkedModels.set(id, model)
                         linkedSchemas.set(id, JSON.stringify([model.name, [...model.fieldNames].sort()]))
@@ -628,7 +671,7 @@ export function auditPluginSync(
                         continue
                     }
                     const local = cached?.data ?? await collectFileAudit(manager, data, entry, markers, linkedModels,
-                        usesCustomSyntax, retainedCandidates, settings.Syntax, signal)
+                        usesCustomSyntax, retainedCandidates, settings.Syntax, signal, ownerNames)
 
                     const imageAliases = imageAliasesByPath.get(path)
                     for (const source of local.sources) {

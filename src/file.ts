@@ -9,10 +9,11 @@ import type { MultilineOwnership } from './wizard-card-ownership'
 import { readDelimitedRule } from './delimited-rule'
 import { insertPageFooterId, validatePageYamlPlacement, readPageCard, writePageId, isLinkedPageSchema, needsLinkedPageLayout, pageSourceContext, pageExportFieldNames, pageContentTags } from './page-card'
 import type { PageCard } from './page-card'
-import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, namedCardExpressions, isHeadingFormat } from './card-format-presets'
+import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, regexpTemplates, namedCardExpressions, isHeadingFormat } from './card-format-presets'
 import { presetStartGuard, wizardStartGuard, tableIdConflicts } from './card-export-diagnostics'
 import { checkedCustomAnkiMatches, copyMatchForRegexNote } from './anki-id-marker'
 import type { AnkiIdDateWarning } from './anki-id-marker'
+import { cardSeparatorVisible, hasCardFieldSeparators } from './id-marker-literals'
 import { customRegexpKey, matchCustomRegexps } from './custom-regexp-worker'
 import type { CustomRegexpOptions, CustomRegexpPattern } from './custom-regexp-worker'
 import { makeSpanLookup, makeSpanOverlap } from './markdown-pipeline'
@@ -511,6 +512,16 @@ export class AllFile extends AbstractFile {
     }
 
     search(note_type: string, regexp_str: string, matchesByPattern: ReadonlyMap<string, readonly RegExpMatchArray[]>) {
+        const spacingRule = isKnowledgeRule(regexp_str) || currentCardExpression(regexp_str) === remNoteExpression
+        const wizard = readDelimitedRule(regexp_str)
+        const template = regexpTemplates.find(preset => preset.expression === regexp_str)?.template
+        const customColon = !spacingRule && !wizard && !template && regexp_str.includes('::')
+        const token = template ? template.separators[0] : spacingRule || customColon ? '::' : wizard && !wizard.multiline ? wizard.separator : undefined
+        const excluded = (start: number, end: number, match: RegExpMatchArray) => {
+            if (token && !hasCardFieldSeparators(match, token, this.visibleSeparator, customColon)) return true
+            return this.tableOwnsRange?.(start, end) || this.multilineOwnsRange?.(start, end, note_type) ||
+                this.presetStartBlocked?.(start) || this.linkedBulletOverlap(start, end)
+        }
         //Search the file for regex matches
         //ignoring matches inside ignore_spans,
         //and adding any matches to ignore_spans.
@@ -518,8 +529,9 @@ export class AllFile extends AbstractFile {
             for (let search_tags of [true, false]) {
                 const pattern = this.customRegexpPattern(regexp_str, search_id, search_tags);
                 const matches = matchesByPattern.get(customRegexpKey(pattern));
-                if (!matches) throw new Error("Missing Custom Regexp worker result.");for (let match of checkedCustomAnkiMatches(matchesOutsideSpans(matches, this.file, this.ignore_spans), this.file, search_id, this.idDateWarnings, (start, end) => this.tableOwnsRange?.(start, end) || this.multilineOwnsRange?.(start, end, note_type) || this.presetStartBlocked?.(start) || this.linkedBulletOverlap(start, end))) {
-                    const spacingRule = isKnowledgeRule(regexp_str) || currentCardExpression(regexp_str) === remNoteExpression
+                if (!matches) throw new Error("Missing Custom Regexp worker result.");
+                const candidates = matchesOutsideSpans(matches, this.file, this.ignore_spans)
+                for (const match of checkedCustomAnkiMatches(candidates, this.file, search_id, this.idDateWarnings, excluded)) {
                     const line = spacingRule ? match[0].split(/[\r\n]/u, 1)[0] : ''
                     if (isKnowledgeRule(regexp_str) && !knowledgeMatchAllowed(line, search_id)) continue
                     this.ignore_spans.push([match.index, match.index + match[0].length])
@@ -563,6 +575,7 @@ export class AllFile extends AbstractFile {
     }
 
     private async scanBlockFormats(options?: CustomRegexpOptions, pageOnly = false) {
+        this.visibleSeparator = cardSeparatorVisible(this.file)
         this.setupScan()
         this.scanNotes()
         this.scanInlineNotes()
@@ -590,7 +603,7 @@ export class AllFile extends AbstractFile {
             });
         for (let note_type in this.custom_regexps) {
             if (pageOnly || isHeadingFormat(this.custom_regexps[note_type])) continue;
-            this.presetStartBlocked = readDelimitedRule(this.custom_regexps[note_type])
+            this.presetStartBlocked = readDelimitedRule(this.custom_regexps[note_type]) || regexpTemplates.some(preset => preset.expression === this.custom_regexps[note_type])
                 ? (wizardGuard ??= wizardStartGuard(this.file, this.ignore_spans, [this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]))
                 : (isKnowledgeRule(this.custom_regexps[note_type]) || namedCardExpressions.has(currentCardExpression(this.custom_regexps[note_type])))
                 ? (guard ??= presetStartGuard(this.file, this.ignore_spans)) : undefined;
@@ -610,6 +623,7 @@ export class AllFile extends AbstractFile {
     }
     tableIdWarnings?: Array<{ line: number; id: number }>
     private tableOwnsRange?: (start: number, end: number) => boolean
+    private visibleSeparator: (offset: number, token: string) => boolean
     private presetStartBlocked?: (start: number) => boolean
     private multilineOwnsRange?: MultilineOwnership
     pageCard?: PageCard | null

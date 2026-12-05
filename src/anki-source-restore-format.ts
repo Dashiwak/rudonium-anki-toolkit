@@ -252,7 +252,7 @@ export function formatAnkiSourceRestore(input: RestoreFormatInput): RestoreForma
     const rows = [begin, modelName]
     const wikiLinks: RestoreFormatResult['wikiLinks'] = []
     const manualFields: string[] = []
-    const markdownFields: Record<string, string> = Object.create(null)
+    const markdownFields = Object.create(null) as Record<string, string>
     for (const name of fieldNames) {
         if (!usableLabel(name) || /:|^(?:ID|Tags|__proto__|constructor|prototype)$/iu.test(name) ||
             !Object.prototype.hasOwnProperty.call(fields, name) || typeof fields[name] !== 'string') {

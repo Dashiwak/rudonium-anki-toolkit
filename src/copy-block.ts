@@ -26,7 +26,7 @@ export async function copyDisplayedText(value: string): Promise<void> {
 
 export function addCopyButton(container: HTMLElement, value: () => string, label: string, t: UiText, status: HTMLElement): void {
     const button = container.createEl('button', { cls: 'clickable-icon',
-        attr: { type: 'button', title: label, 'aria-label': label } })
+        attr: { type: 'button', 'aria-label': label } })
     setIcon(button, 'copy')
     const copy = async (): Promise<void> => {
         status.setText('')

@@ -50,7 +50,7 @@ test('new vaults use YAML and the saved choice, examples and bulk action follow 
     const saved = { journal: 'keep', settings: { extra: 42 } }
     const ui = await screen(saved)
     assert.equal(ui.row.dropdown.value, 'yaml')
-    assert.match(ui.sample.text, /^---\nanki-page-ID: '123'\n---\n# Question #anki-page/)
+    assert.ok(ui.sample.text.startsWith("---\nanki-page-ID: '123'\n---\n# Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? #anki-page"))
     assert.deepEqual(Object.keys(saved.settings), ['extra'])
     ui.bulk.click()
     assert.equal(ui.opened(), 1)
@@ -58,11 +58,11 @@ test('new vaults use YAML and the saved choice, examples and bulk action follow 
     assert.equal(saved.settings.PAGE_ID_LOCATION, 'after-answer')
     assert.equal(saved.settings.extra, 42)
     assert.equal(saved.journal, 'keep')
-    assert.equal(ui.sample.text, '# Question #anki-page\n\nAnswer\n<!--ID: 123 @page-->')
+    assert.equal(ui.sample.text, '# Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? #anki-page\n\nKhokhloma\n<!--ID: 123 @page-->')
     const reopened = await screen(saved, true)
     assert.equal(reopened.row.dropdown.value, 'after-answer')
     assert.deepEqual(Object.values(reopened.row.dropdown.options), ['В свойствах (YAML)', 'Под заголовком', 'После ответа'])
-    assert.equal(reopened.sample.text, '# Вопрос #anki-page\n\nОтвет\n<!--ID: 123 @page-->')
+    assert.equal(reopened.sample.text, '# Какую русскую народную роспись напоминают красные ягоды и золотые листья на логотипе плагина Rudonium Anki Toolkit? #anki-page\n\nХохлома\n<!--ID: 123 @page-->')
     reopened.bulk.click()
     assert.equal(reopened.opened(), 1)
     reopened.plugin.offline = true
@@ -74,7 +74,7 @@ test('new vaults use YAML and the saved choice, examples and bulk action follow 
     reopened.plugin.offline = false
     await reopened.row.dropdown.change('heading')
     assert.equal(saved.settings.PAGE_ID_LOCATION, 'heading')
-    assert.match(reopened.sample.text, /# Вопрос #anki-page\n<!--ID: 123-->/)
+    assert.match(reopened.sample.text, /Rudonium Anki Toolkit\? #anki-page\n<!--ID: 123-->/)
     assert.equal((await screen(saved)).row.dropdown.value, 'heading')
 })
 

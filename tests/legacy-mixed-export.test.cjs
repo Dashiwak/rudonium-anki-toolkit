@@ -45,10 +45,8 @@ test('a malformed dated card does not suppress adjacent valid vocabulary and inl
     assert.deepEqual(Array.from(issues, x => x.code), ['unknown-note-type','unmatched-id'])
     assert.ok(issues.every(issue => issue.id === bad))
     const history = modules['sync-change-history'].exportIssueHistory(path, issues, issue => issue.message)
-    assert.equal(history.length, 1)
-    assert.equal(history[0].noteId, bad)
-    assert.equal(history[0].action, 'skip')
-    for (const issue of issues) assert.ok(history[0].detail.includes(issue.message))
+    assert.deepEqual(Array.from(history, r => [r.noteId, r.action, r.issueKind]), [[bad, 'skip', 'format'], [bad, 'skip', 'marker']])
+    for (const [i, issue] of issues.entries()) assert.equal(history[i].detail, issue.message)
     const audit = await manager.parseMarkdown(file, text, [bad,word,other], true)
     assert.deepEqual(Array.from(audit.notes_to_edit, x => x.identifier).sort(), [word,other])
     for (const id of [bad, word, other]) {

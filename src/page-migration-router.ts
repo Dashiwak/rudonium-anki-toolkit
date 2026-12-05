@@ -12,6 +12,7 @@ import type { ExistingPage } from './migrate-rudonium-page'
 export type { ExistingPage } from './migrate-rudonium-page'
 import { detectDeckToAnki } from './migrate-deck'
 import { detectFlashcards } from './migrate-flashcards'
+import { detectObsidanki } from './migrate-obsidanki'
 import { detectYanki } from './migrate-yanki'
 import { splitMigrationMarkdown } from './migration-markdown'
 import { deckPageLayoutMarker, insertPageFooterId, linkedPageRouteMarker, readPageCard, sourcePageLayoutMarker } from './page-card'
@@ -29,7 +30,7 @@ const detectLocalSchedule: MigrationAdapter = (_path, text, context) => {
         'This file contains a local Spaced Repetition schedule. It has no verified Anki note link.',
         'В файле есть локальное расписание Spaced Repetition. Подтверждённой связи с записью Anki нет.') }
 }
-const adapters = { 'yanki': detectYanki, 'flashcards': detectFlashcards,
+const adapters = { obsidanki: detectObsidanki, 'yanki': detectYanki, 'flashcards': detectFlashcards,
     'deck-to-anki': detectDeckToAnki, 'spaced-repetition': detectLocalSchedule, 'anki-forge': detectAnkiForge,
     'anki-bridge': detectAnkiBridge, 'anki-ast-sync': detectAnkiAstSync, 'anki-exporter': detectAnkiExporter }
 const auto = Object.values(adapters)
@@ -120,6 +121,7 @@ export function foreignMigrationIds(text: string): number[] {
         if (Number.isSafeInteger(id) && id > 0) ids.add(id)
     }
     for (const match of yaml.matchAll(/(?:^|[\s,{])["']?(?:noteId|deckID|nid)["']?\s*:\s*["']?([1-9]\d*)["']?(?=\s|[,}\]]|$)/gmu)) integer(match[1])
+    for (const match of yaml.matchAll(/^(?:anki-id|'anki-id'|"anki-id")[ \t]*:[ \t]*["']?([1-9]\d*)(?:-[\w-]+)?["']?[ \t]*(?:#[^\r\n]*)?\r?$/gmu)) integer(match[1])
     for (const match of text.matchAll(/(?:^|[ \t])\^(\d{13})[ \t]*\r?$/gmu)) integer(match[1])
     for (const match of text.matchAll(/<!--[ \t]*anki-note-id:[ \t]*([1-9]\d*)[ \t]*-->/giu)) integer(match[1])
     return [...ids]

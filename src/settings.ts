@@ -4,8 +4,9 @@
  */
 import { uiDiagnostic, uiFor } from './interface-language'
 import { bindSyntaxEdit, installCardLifecycleSettings, isLifecycleSyntax } from './card-lifecycle-settings'
-import { createSettingsGroup, finalizeSettingsLayout, saveSettingsLayout, renderSettingsGroup } from './settings-layout'
+import { clearSettingsFilter, createSettingsGroup, finalizeSettingsLayout, saveSettingsLayout, renderSettingsGroup } from './settings-layout'
 import { installSettingsHelp, installInterfaceLanguage, installProjectInfo, legacySettingLabel, legacySettingDescription } from './interface-settings-ui'
+import { installSyncResultSettings } from './sync-result-settings'
 import { installNoteTypeRules } from './note-type-rule-ui'
 import { installFolderTagSettings, installIgnoredFilesSetting } from './settings-search'
 import { installNoteTypeRefresh } from './note-type-refresh'
@@ -15,9 +16,10 @@ import { openIdMarkerConversion } from './id-marker-conversion-ui'
 import { openPageIdBulk } from './page-id-bulk-ui'
 import { refreshEditorCardWarnings } from './editor-card-warnings'
 import { refreshEditorIdFolding } from './editor-id-folding'
-import { installBidirectionalSettings } from './bidirectional-field-settings'
+import { bulkSkipLabel, conflictSettingLabel, issueSettingLabel, recordIssueKinds } from './sync-outcome'
+import { installBidirectionalSettings, installSkipIssueSettings } from './bidirectional-field-settings'
 import { installFirstRunSetting, openSetup } from './first-connection'
-import { needsFormatSetup } from './first-run-formats'
+import { needsFormatSetup } from './note-type-rules'
 import { installPageMigrationSetting } from './page-migration-ui'
 import { installZipImportSettings } from './zip-import-ui'
 import { installImageOptimizationSettings } from './image-optimization-ui'
@@ -42,7 +44,6 @@ const defaultDescs: Readonly<Record<string, string>> = {
 	"CurlyCloze": "Convert {cloze deletions} -> {{c1::cloze deletions}} on note types that have a 'Cloze' in their name.",
 	"CurlyCloze - Highlights to Clozes": "Convert ==highlights== -> {highlights} to be processed by CurlyCloze.",
 	"ID Comments": "Wrap note IDs in a HTML comment.",
-	"Add Date to Anki IDs": "Place the local date after each confirmed Anki ID and before your annotations. Existing dates are kept.",
 	"Add Obsidian Tags": "Interpret #tags in the fields of a note as Anki tags, removing them from the note text in Anki."
 }
 
@@ -59,6 +60,8 @@ export class SettingsTab extends PluginSettingTab {
     private unloaded = false
     private offeredQuickStart = false
     private settingsVisit = 0
+    private unmountModeSettings?: () => void
+    private unmountIssueSettings?: () => void
 
     constructor(app: App, plugin: RudoniumAnkiPlugin) {
         super(app, plugin)
@@ -102,11 +105,10 @@ export class SettingsTab extends PluginSettingTab {
         defaults['Scheduling Interval'] ??= 0
         defaults['CurlyCloze - Highlights to Clozes'] ??= false
         defaults['Add Obsidian Tags'] ??= false
-        defaults['Add Date to Anki IDs'] ??= false
         const body = createSettingsGroup(containerEl, plugin, 'defaults', t('Defaults', 'Параметры по умолчанию'))
         installDefaultDeckSetting(body, plugin)
         for (const [key, value] of Object.entries(defaults)) {
-            if (key === 'Deck' || key === 'Regex') continue
+            if (key === 'Deck' || key === 'Regex' || key === 'Add Date to Anki IDs') continue
             const row = new Setting(body).setName(legacySettingLabel(key, t))
                 .setDesc(legacySettingDescription(key, defaultDescs[key] ?? '', t))
             let edit = 0
@@ -127,12 +129,25 @@ export class SettingsTab extends PluginSettingTab {
                     new Notice(uiDiagnostic(error, t))
                 }
             }
-            if (typeof value === 'string') row.addText(text => text.setValue(value)
-                .onChange(next => save(next, () => text.setValue(plugin.settings.Defaults[key]))))
-            else if (typeof value === 'boolean') row.addToggle(toggle => toggle.setValue(value)
-                .onChange(next => save(next, () => toggle.setValue(plugin.settings.Defaults[key]))))
-            else if (typeof value === 'number') row.addSlider(slider => slider.setLimits(0, 360, 5)
-                .setValue(value).setDynamicTooltip().onChange(next => save(next, () => slider.setValue(plugin.settings.Defaults[key]))))
+            const currentValue = (): unknown => plugin.settings.Defaults[key]
+            if (typeof value === 'string') row.addText(text => text.setValue(value).onChange(next => {
+                void save(next, () => {
+                    const stored = currentValue()
+                    text.setValue(typeof stored === 'string' ? stored : value)
+                })
+            }))
+            else if (typeof value === 'boolean') row.addToggle(toggle => toggle.setValue(value).onChange(next => {
+                void save(next, () => {
+                    const stored = currentValue()
+                    toggle.setValue(typeof stored === 'boolean' ? stored : value)
+                })
+            }))
+            else if (typeof value === 'number') row.addSlider(slider => slider.setLimits(0, 360, 5).setValue(value).onChange(next => {
+                void save(next, () => {
+                    const stored = currentValue()
+                    slider.setValue(typeof stored === 'number' ? stored : value)
+                })
+            }))
         }
     }
 
@@ -163,15 +178,22 @@ export class SettingsTab extends PluginSettingTab {
         installAnkiProfileSettings(profileBody, plugin)
     }
 
-    private setupReview(containerEl: HTMLElement): void {
+    private setupSyncActions(containerEl: HTMLElement): void {
         const plugin = this.rudonium
         const t = uiFor(plugin.settings)
-        const syncBody = createSettingsGroup(containerEl, plugin, 'sync-review', t('Sync and Review', 'Синхронизация и проверка'))
+        const syncBody = createSettingsGroup(containerEl, plugin, 'sync-actions', t('Synchronization', 'Синхронизация'), undefined, true)
+        new Setting(syncBody)
+            .setName(t('Sync now', 'Запуск синхронизации'))
+            .setDesc(t('Process Markdown files in the selected folder profile using the current sync settings.',
+                'Обработать Markdown-файлы выбранного профиля папок с текущими настройками синхронизации.'))
+            .addButton(button => button.setButtonText(t('Synchronize', 'Синхронизировать')).setClass('mod-cta').onClick(() => {
+                void plugin.scanVault().catch((error: unknown) => { new Notice(uiDiagnostic(error, t)) })
+            }))
         new Setting(syncBody)
             .setName(t("Preview Export", "Предпросмотр экспорта"))
             .setDesc(t("Check what the export would add, update, move, or delete.",
                 "Проверьте, какие записи экспорт добавит, изменит, перенесёт или удалит."))
-            .addButton(button => button.setButtonText(t("Preview", "Открыть предпросмотр")).setClass('mod-cta')
+            .addButton(button => button.setButtonText(t("Preview", "Открыть предпросмотр"))
                 .onClick(() => previewVaultExport(plugin)))
         new Setting(syncBody)
             .setName(t("Sync Audit", "Сверка с Anki"))
@@ -231,18 +253,33 @@ export class SettingsTab extends PluginSettingTab {
             section('Anki Connection', 'Подключение к Anki',
                 ['AnkiConnect', t('Quick Start', 'Быстрый старт'), t('Card file migration', 'Перенос карточек из файлов')],
                 el => this.setup_connection(el)),
-            section('Defaults', 'Параметры по умолчанию', Object.keys(defaultDescs).map(key => legacySettingLabel(key, t)),
-                el => this.setup_defaults(el)),
-            section('Sync settings', 'Настройки синхронизации',
-                [t('Bidirectional sync', 'Двусторонняя синхронизация'), t('Skip all sync errors', 'Пропускать все ошибки синхронизации'), t('Change history', 'Журнал изменений'), t('Folder profile', 'Профиль папок'), t('Deck assignments', 'Назначение колод')],
-                el => installBidirectionalSettings(el, plugin, body => {
-                    installSyncProfileSettings(body, plugin)
-                    installDeckRoutingSettings(body, plugin)
-                })),
             section('Note type rules', 'Правила типов записей', [t('Regular expressions', 'Регулярные выражения'), t('Refresh note types', 'Обновить типы записей')], el => {
                 installNoteTypeRules(el, plugin)
                 installNoteTypeRefresh(el, el, plugin, () => this.redraw())
             }),
+            section('Defaults', 'Параметры по умолчанию', Object.keys(defaultDescs).map(key => legacySettingLabel(key, t)),
+                el => this.setup_defaults(el)),
+            section('Synchronization', 'Синхронизация',
+                [t('Sync now', 'Синхронизировать'), t('Sync audit', 'Сверка с Anki'), t('Choose Deck', 'Выбрать колоду'),
+                    t('Preview export', 'Предпросмотр экспорта')], el => this.setupSyncActions(el)),
+            section('Sync settings', 'Настройки синхронизации',
+                [t('Bidirectional sync', 'Двусторонняя синхронизация'), t('Preview every sync', 'Предпросмотр при каждом запуске'),
+                    t('Change history', 'Журнал изменений'), conflictSettingLabel(t)], el => {
+                    this.unmountModeSettings?.()
+                    this.unmountModeSettings = installBidirectionalSettings(el, plugin)
+                }),
+            section('Sync errors', 'Ошибки синхронизации',
+                [bulkSkipLabel(t), ...recordIssueKinds.map(kind => issueSettingLabel(kind, t))], el => {
+                    this.unmountIssueSettings?.()
+                    this.unmountIssueSettings = installSkipIssueSettings(el, plugin)
+                }),
+            section('Sync scope', 'Область синхронизации',
+                [t('Folder profile', 'Профиль папок'), t('File exclusion patterns', 'Шаблоны исключения файлов'),
+                    t('Deck assignments', 'Назначение колод')], (el, title) => renderSettingsGroup(el, plugin, 'sync-scope', title, body => {
+                    installSyncProfileSettings(body, plugin)
+                    installIgnoredFilesSetting(body, plugin)
+                    installDeckRoutingSettings(body, plugin)
+                })),
             section('Folder tags', 'Теги папок', [], el => installFolderTagSettings(el, plugin, 'FOLDER_TAGS')),
             section('Syntax Settings', 'Синтаксис карточек',
                 Object.keys(plugin.settings.Syntax ?? {}).filter(key => !isLifecycleSyntax(key)).map(key => legacySettingLabel(key, t)),
@@ -251,30 +288,33 @@ export class SettingsTab extends PluginSettingTab {
                 ['SUSPEND', 'DELETE', 'FROZEN'], el => installCardLifecycleSettings(el, plugin)),
             section('Actions', 'Обслуживание', [t('File hash cache', 'Кеш проверки файлов'), t('Media', 'Вложения')],
                 el => this.setup_buttons(el)),
-            section('Ignored files', 'Исключённые файлы', [], el => installIgnoredFilesSetting(el, plugin)),
             section('Anki profile', 'Профиль Anki', [], el => this.setupProfiles(el)),
-            section('Sync and Review', 'Синхронизация и проверка',
-                [t('Sync audit', 'Сверка с Anki'), t('Preview export', 'Предпросмотр экспорта')], el => this.setupReview(el)),
             section('Archives, Backup and Transfer', 'Архивы, резервные копии и перенос', ['ZIP'],
                 (el, title) => renderSettingsGroup(el, plugin, 'archives-transfer', title, body => installZipImportSettings(body, plugin))),
             section('Image Optimization', 'Оптимизация изображений', [],
                 (el, title) => renderSettingsGroup(el, plugin, 'image-optimization', title, body => installImageOptimizationSettings(body, plugin))),
             section('Anki ID Markers', 'Маркеры ID Anki', [], el => this.setupIdMarkers(el)),
-            section('Interface and plugin information', 'Интерфейс и сведения о плагине', [t('Language', 'Язык')], (el, title) => {
+            section('Interface and plugin information', 'Интерфейс и сведения о плагине', [t('Language', 'Язык'),
+                t('Automatically close sync results', 'Закрывать итог синхронизации автоматически'), t('Display time (seconds)', 'Время показа (секунды)')], (el, title) => {
                 const info = createSettingsGroup(el, plugin, 'plugin-info', title)
                 installInterfaceLanguage(info, plugin, () => this.redraw(), this.containerEl)
+                installSyncResultSettings(info, plugin)
                 installProjectInfo(info, plugin, RUDONIUM_BUILD_VERSION)
             }),
         ]
     }
 
     getSettingDefinitions(): SettingDefinitionItem[] {
-        return this.sections().map(({ name, aliases, mount }) => ({
+        return this.sections().map(({ name, aliases, mount }, index) => ({
             name, aliases,
             render: (row: Setting) => {
                 finalizeSettingsLayout(this.containerEl, this.rudonium)
                 row.settingEl.empty()
                 row.settingEl.classList.add('rudonium-settings-section')
+                if (index > 0) {
+                    row.settingEl.setAttribute('data-rudonium-search-title', name)
+                    row.settingEl.setAttribute('data-rudonium-search-aliases', aliases.join(' '))
+                }
                 mount(row.settingEl, name)
             },
         }))
@@ -286,6 +326,11 @@ export class SettingsTab extends PluginSettingTab {
     }
 
     hide(): void {
+        clearSettingsFilter(this.containerEl)
+        this.unmountModeSettings?.()
+        this.unmountModeSettings = undefined
+        this.unmountIssueSettings?.()
+        this.unmountIssueSettings = undefined
         this.settingsVisit++
         this.offeredQuickStart = false
         saveSettingsLayout(this.containerEl, this.rudonium)

@@ -7,6 +7,7 @@ Configure a format for an Anki note type in **Note type rules**. The first two c
 | Format | Use it for |
 | --- | --- |
 | START / END | A named note type and fields explicitly labeled with their Anki field names |
+| Previously saved Knowledge rule | A line starting with a dash and a space, with spaces around the two colons between the question and answer |
 | RemNote · single line | A short question and answer separated by two colons |
 | Neuracache · #flashcard | A tagged question followed by one answer line |
 | Question and answer · Q: / A: | Questions and answers with visible labels |
@@ -15,20 +16,79 @@ Configure a format for an Anki note type in **Note type rules**. The first two c
 | Heading and section · #anki-section | Several independent question headings with Markdown answers in one note |
 | Whole page · #anki-page | A dedicated page with the title as the question and the body as the answer |
 
+## Standard regular expressions
+
+Open **Card format** and choose a template that matches your notes. Captures fill the Anki fields in their configured order. Knowledge requires a question and answer. If the note type has extra fields, the third takes `R`, the fourth takes the question language after `F=`, and the fifth takes the answer language after `B=`. You can omit any of those markers in Markdown. Both three-field templates require at least three Anki fields. Each tab-separated sample uses a literal Tab between fields.
+
+**Knowledge · R, F=, B=**
+
+```markdown
+- Which style is painted on the spoon? :: Khokhloma :: R :: F=en_US :: B=de_DE
+```
+
+**RemNote · question >> answer**
+
+```markdown
+Which style is painted on the spoon? >> Khokhloma
+```
+
+**Obsidian · question callout**
+
+```markdown
+> [!question] Which style is painted on the spoon?
+> Khokhloma
+```
+
+**Glossary · term and definition**
+
+```markdown
+lacquer
+: a protective coating
+```
+
+**List · #card and nested answer**
+
+```markdown
+- #card Which style is painted on the spoon?
+  - Khokhloma
+```
+
+**Tab-separated · two fields**
+
+```markdown
+lacquer	a protective coating
+```
+
+**Tab-separated · three fields**
+
+```markdown
+lacquer	a protective coating	The spoon is coated with lacquer.
+```
+
+**Vocabulary · word, meaning, example**
+
+```markdown
+Word: lacquer
+Meaning: a protective coating
+Example: The spoon is coated with lacquer.
+```
+
+[RemNote basic cards](https://help.remnote.com/en/articles/6025481-creating-flashcards) · [Obsidian callouts](https://obsidian.md/help/callouts) · [Pandoc definition lists](https://pandoc.org/MANUAL.html#definition-lists) · [Anki text imports](https://docs.ankiweb.net/importing/text-files.html)
+
 ## Cards from headings and sections
 
 In **Note type rules**, choose **Heading and section · #anki-section** for the Anki note type. End each question heading with `#anki-section`. The heading supplies the first Anki field and the text below it supplies the second. For example, this note creates two records when you synchronize it.
 
 ```markdown
-# Spaceflight
+# Rudonium Anki Toolkit
 
-## Which spacecraft carried Yuri Gagarin? #anki-section
+## Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? #anki-section
 
-Vostok 1.
+Khokhloma.
 
-## When was the flight? #anki-section
+## Which letter forms the outline of the Rudonium logo? #anki-section
 
-12 April 1961.
+R.
 
 ## Further reading
 
@@ -41,15 +101,25 @@ After the first export, Rudonium writes a separate `ID: …` line under each que
 
 ## Build a rule from a separator
 
-In **Quick Start** or **Note type rules**, choose **Add note type** or **Edit** beside a configured type. Expand **Rule tools**, open **Regular expression wizard**, choose the number of fields, enter a literal separator and try one Markdown line. For example, a four-field vocabulary note can use a colon:
+In **Quick Start** or **Note type rules**, choose **Add note type** or **Edit** beside a configured type. In the footer, open **Regular expression wizard**, choose the number of fields, enter a literal separator and try one Markdown line. For example, a four-field vocabulary note can use a colon:
 
 ```markdown
-Wirtshaus : inn : ein altes Wirtshaus : de_DE
+Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? : Khokhloma : Russian folk art : en_US
 ```
 
-Check the four values beside the actual Anki field names. **Use this format** puts the expression in the current form. **Save Setup** or **Save rule** activates it. An existing rule opens with its saved field count and separator.
+Check the four values beside the actual Anki field names. Expand **Generated regular expression** and choose **Copy expression**. If the clipboard is unavailable, the wizard selects the text for manual copying. **Use this format** puts the expression in the current form. A manually configured format can be applied even when the example does not match. With automatic detection, correct the sample until its fields appear. **Save Setup** or **Save rule** activates it. An existing rule opens with its saved field count and separator.
 
 The fields must be nonempty and in the order used by the note type. Use a separator such as `||` if your field text contains colons. If one line matches two wizard rules, export reports its line number and both note types. Change one delimiter or rewrite that line. After a successful first export, keep the ID on the following line. With one-way export, editing this line updates the same Anki note. If the field order changes in Anki, refresh note types, open the wizard and confirm the new order.
+
+### Detect a format from a sample
+
+In the wizard, turn on **Detect format from sample** and paste the complete line.
+
+```markdown
+- Which painting style does the Rudonium logo resemble? :: Khokhloma
+```
+
+The first field receives “Which painting style does the Rudonium logo resemble?” and the second receives “Khokhloma”. The inferred rule requires the same leading dash and space and spacing around `::`. A sentence without the leading dash will not match this rule. Review the fields and choose **Use this format**. If the example has more than one plausible delimiter, specify it manually.
 
 ### Multiline answers in the wizard
 
@@ -57,33 +127,45 @@ Choose **Answer layout → Multiple paragraphs**. For a two-field note, put the 
 
 ```markdown
 :::anki
-How do you recognize a Viennese inn?
-The sign may say Wirtshaus.
+Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?
+Khokhloma.
 
-Local dishes often appear on the menu.
+Look for red berries and golden leaves against the dark letter R.
 :::
 ```
 
-For three or more fields, put every field except the last on the first content line using your separator. A four-field header could be `Wirtshaus : inn : de_DE`, followed by the paragraphs of the fourth field. An incomplete block, a misplaced ID, a nested directive or a match for two competing note types produces an error with the affected line.
+For three or more fields, put every field except the last on the first content line using your separator. A four-field header could be `Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? : Khokhloma : en_US`, followed by the paragraphs of the fourth field. An incomplete block, a misplaced ID, a nested directive or a match for two competing note types produces an error with the affected line.
 
 ### START / END
+
+A standalone opening marker such as `!--` can have trailing spaces, tabs or nonbreaking spaces. Markdown indentation and field contents are preserved. A closing marker can include a date, for example `!--- 2026_04_12`.
 
 Use the block markers from your settings and the exact names of your Anki type and fields.
 
 ```markdown
 START
 Basic
-Front: Capital of Austria?
-Back: Vienna
+Front: Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?
+Back: Khokhloma
 END
 ```
 
 On a linked block the extra fields use these names to sync with Anki. [How changes to named fields sync](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md#how-changes-to-named-fields-sync)
 
+### Previously saved Knowledge rules
+
+Existing Knowledge rules from 0.16.7 continue to work. They open as **Custom regular expression** in the editor. The Anki model name and existing linked IDs are preserved. Write each card on its own line. Ordinary instruction text and examples in Markdown code are skipped. The new rule applies to files in the selected scope on the next export or sync.
+
+```markdown
+- When did the Rax cable car open? :: In 1926.
+```
+
+If the rule requires spaces around `::`, a linked line such as `- Question:: Answer :: R` with its ID on the next line produces format error 5. Choose **Correct card format…**, insert the missing space so the line reads `- Question :: Answer :: R`, and keep the ID line and date. The next check recognizes the record by its existing ID.
+
 ### RemNote
 
 ```markdown
-Capital of Austria? :: Vienna
+Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? :: Khokhloma
 ```
 
 Add language markers after the answer, for example `- Question?+++ :: Answer :: F=ru_RU :: B=de_DE`. The plugin fills `FrontLang` and `BackLang` when those fields exist in Anki. A two-field model receives the question and answer, and the language markers stay in Markdown. The `:: R` marker requires an `Add Reverse` field. Existing custom expressions keep their own capture rules.
@@ -91,23 +173,23 @@ Add language markers after the answer, for example `- Question?+++ :: Answer :: 
 ### Neuracache
 
 ```markdown
-Capital of Austria? #flashcard
-Vienna
+Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? #flashcard
+Khokhloma
 ```
 
 ### Q: / A:
 
 ```markdown
-Q: Capital of Austria?
-A: Vienna
+Q: Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?
+A: Khokhloma
 ```
 
 ### Spaced Repetition
 
 ```markdown
-Capital of Austria?
+Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?
 ?
-Vienna
+Khokhloma
 ```
 
 ### Two-column table
@@ -117,7 +199,7 @@ Use a separate table per card. The table contains its own headings, delimiter li
 ```markdown
 | Question | Answer |
 | --- | --- |
-| Capital of Austria? | Vienna |
+| Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? | Khokhloma |
 ```
 
 ### Whole page
@@ -136,7 +218,7 @@ Rudonium writes the ID when a page is linked to Anki. It recognizes `anki-page-I
 
 #### Additional Anki fields
 
-To add a field in the editor, open the command palette and run **Add Anki page field…**. Choose a field from the saved definition of this page’s Anki note type, enter its value and confirm. For example, select `Example` and enter `Wir essen im Wirtshaus.` The command inserts the field and creates the section if needed. To enter several values, choose **Insert and add another** after each one and **Insert field** for the last. You can fill it while Anki is closed. Run your usual sync to send the change.
+To add a field in the editor, open the command palette and run **Add Anki page field…**. Choose a field from the saved definition of this page’s Anki note type, enter its value and confirm. For example, select `Example` and enter `Die Beeren sind rot.` The command inserts the field and creates the section if needed. To enter several values, choose **Insert and add another** after each one and **Insert field** for the last. You can fill it while Anki is closed. Run your usual sync to send the change.
 
 To write extra fields by hand, put `<!--anki-fields-->` on its own line after the main answer. Start each field on a new line with its exact Anki name and a colon. If a name is unknown, Rudonium shows the eligible names from this note type with the closest spellings first. Edit the name and sync again. Its value can continue on the following lines. The example uses the extra fields `Example` and `Translation`.
 
@@ -145,15 +227,15 @@ To write extra fields by hand, put `<!--anki-fields-->` on its own line after th
 tags: [anki-page, vocabulary]
 anki-page-ID: '1700000000001'
 ---
-# What does Wirtshaus mean?
+# Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?
 
-An inn or tavern.
+Khokhloma.
 
 <!--anki-fields-->
-Example: Wir essen im Wirtshaus.
-Das Wirtshaus liegt am Marktplatz.
-Translation: We are eating at the inn.
-The inn is on the market square.
+Example: Die Beeren sind rot.
+Die Blätter sind golden.
+Translation: The berries are red.
+The leaves are golden.
 
 <!--rudonium-answer-end-->
 My source: [[Field notebook]]
@@ -181,7 +263,11 @@ Yanki stores a page's Anki number in its properties. Deck To Anki also uses YAML
 
 ### Editing linked cards from Anki
 
-A linked card made with the format wizard can receive plain-text edits from Anki, including paragraph breaks in the last field of a multiline card. Run bidirectional sync for its file. Expand the field, then **Preview this field in Markdown** to see the original block and the result of accepting that Anki field. When the same field changed on both sides, sync uses the later version if the timestamps establish an order. The preview shows the available directions. The comparison uses the Markdown file modification time and the Anki note modification time, at one-second resolution. On the first bidirectional sync, Rudonium first checks values confirmed by one-way export. Where those values do not establish a direction, it compares the Markdown file modification time with each linked Anki note’s modification time, including multiple note IDs in one file. If several mapped text fields on a note differ, the same first-sync comparison applies to those conflicts. After this first sync, Rudonium also checks for edits to neighbouring cards or other text in the file. Edits in the same second, missing timestamps or ambiguous later edits stay available for manual review. If the Anki value contains a field delimiter that would break Markdown, the preview can still offer a verified Obsidian → Anki edit or a skip.
+A linked card made with the format wizard can receive plain-text edits from Anki, including paragraph breaks in the last field of a multiline card. Run bidirectional sync for its file. Expand the field, then **Preview this field in Markdown** to see the original block and the result of accepting that Anki field.
+
+If the same field changed on both sides after the last comparison, Rudonium reports conflicting edits. Under **Conflicting edits** choose **Ask on conflict**, **Apply the newer edit** or **Skip the conflicting field**. The newer-edit policy asks for a decision when the timestamps cannot establish the order. Skipping keeps both versions of that field and allows independent fields to sync. [Sync errors and repairs](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/sync-errors.md)
+
+The comparison uses the Markdown file modification time and the Anki note modification time, at one-second resolution. On the first bidirectional sync, Rudonium first checks values confirmed by one-way export. Where those values do not establish a direction, it compares the Markdown file modification time with each linked Anki note’s modification time, including multiple note IDs in one file. If several mapped text fields on a note differ, the same first-sync comparison applies to those conflicts. After this first sync, Rudonium also checks for edits to neighbouring cards or other text in the file. Edits in the same second, missing timestamps or ambiguous later edits stay available for manual review. If the Anki value contains a field delimiter that would break Markdown, the preview can still offer a verified Obsidian → Anki edit or a skip.
 
 Basic bold text is supported. For example, Markdown `**Marian Column**` corresponds to `<b>Marian Column</b>` or `<strong>Marian Column</strong>` in Anki. Tags with attributes, overlapping markup and ambiguous field mapping require manual review.
 
@@ -199,23 +285,21 @@ Use capture groups in the order of the Anki fields. For example, this expression
 ```
 
 ```markdown
-Prompt: Capital of Austria?
-Reply: Vienna
+Prompt: Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?
+Reply: Khokhloma
 ```
 
-To test a custom expression before saving, expand **Rule tools**, enter the example in **Sample Markdown** and click **Test sample**. You can also save a valid rule directly. Preview a real saved note before exporting. Changing its format can change which text matches. Keep any existing Anki IDs alongside the matching records.
+The rule editor displays **Sample Markdown** for reading and copying. The preview panel stays in place when you select a custom expression and its fields stay empty until the expression matches a card. Saving with an empty required field highlights that field. Open the wizard to enter your own example. After a short pause, the editor shows the captured values alongside their fields. If the expression finds no card, open the wizard to try another example. The logo belongs to the editor preview.
 
 #### Clearing a linked answer
 
-Clear the answer of an already linked note in Anki, then run bidirectional sync. After you clear `Bahnhof`, Markdown looks like this. The empty answer keeps its place between the separators. The question, language option and note ID stay in place.
+In bidirectional mode, clear the answer of a linked note in Anki and sync its file. If the Markdown answer still has its last synced value, Rudonium clears it too. The question, language marker and ID stay in place. For example, clearing `Khokhloma` leaves the answer empty between the delimiters.
 
 ```markdown
-- Как по-немецки «вокзал»? ::  :: B=de_DE
+- Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? ::  :: B=en_US
 ```
 
-If you also edited the Markdown answer, open the preview and choose which edit to keep. One-way export uses Markdown as its source. Additional Anki fields outside the captures are not appended below the ID.
-
-In one-way mode, editing a previously confirmed plain-text field in Markdown updates the same Anki note, even when someone also edited the text in Anki. An edit made only in Anki is kept. For a first-time difference, a concurrent edit and clear, competing edits to formatted content, formulas or cloze text, or a change that affects study cards, choose **Preview file export** in the notice and compare the values.
+If you edited the same answer on both sides, review the bidirectional collision and the proposed direction. In one-way mode, Obsidian supplies the value of every mapped, editable source field, including on the first export of an already linked note. For example, if Markdown says `Khokhloma` and Anki says `Gzhel`, exporting the card writes `Khokhloma` to Anki. You can preview the edit and its effect on study cards before exporting. The note type’s configured file-link and context fields are generated separately.
 
 ## How changes to named fields sync
 
@@ -223,12 +307,12 @@ These rules apply to editable additional fields on linked cards in `START` / `EN
 
 | What changed | One-way export | Bidirectional sync (both directions enabled) |
 | --- | --- | --- |
-| You deleted the entire line `Example: Vienna` after Rudonium synced it. | Clears `Example` in the same Anki note. If the Anki value also changed, export requests a review. | Clears it in Anki if its value there is unchanged. If someone also edited it in Anki, choose which change to keep. |
+| You deleted the entire line `Example: Golden leaves` after Rudonium synced it. | Clears `Example` in the same Anki note, including when its value changed there. | Clears it in Anki if its value there is unchanged. If someone also edited it in Anki, the bidirectional collision rule applies. |
 | You filled in `Example` in Anki. This card has never included that field in Markdown. | Keeps the value in Anki. | Adds `Example: …` inside the block or in the page’s fields section. |
-| You cleared the value in Anki. Markdown still has the synced label and its previous value. | One-way export reads values from Markdown. | Clears the value in Markdown and keeps the label. |
+| You cleared the value in Anki. Markdown still has the synced label and its previous value. | Writes the Markdown value back to Anki. | Clears the value in Markdown and keeps the label. |
 | The field is absent in Markdown and empty in Anki. | Leaves it empty. | Leaves it empty on both sides. |
 
-Rudonium needs a record of the field on this note from a successful sync to recognize a deleted line. Tracking starts in 0.9.6 for blocks and pages. If you remove the last field from a page, you can also remove the empty `<!--anki-fields-->` section. On a first export, it preserves Anki values for fields that are already absent from the source. To deliberately clear one that Rudonium has never seen here, write `Example:`, review the proposed change and confirm it. Clearing a field that affects which study cards Anki generates can also require confirmation.
+Rudonium needs a record of the field on this note from a successful sync to recognize a deleted line. Tracking starts in 0.9.6 for blocks and pages. If you remove the last field from a page, you can also remove the empty `<!--anki-fields-->` section. On a first export, it preserves Anki values for fields that are already absent from the source. To deliberately clear one that Rudonium has never seen here, write `Example:` with an empty value and export the card. Use the export preview to see whether the edit affects the study cards Anki generates.
 
 ## File links and heading context
 
@@ -237,11 +321,11 @@ For a whole-page card you can enable either or both of these options. Under **No
 | Option | What the Anki field receives |
 | --- | --- |
 | **Add File Link** | An **Obsidian** link that opens the source. For a linked page the link includes its Anki note ID. |
-| **Add Context** | The vault-relative file path and question heading, for example `Vocabulary/Food.md > What does Wirtshaus mean?`. The page tag is omitted. |
+| **Add Context** | The vault-relative file path and question heading, for example `Art/Rudonium.md > Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?`. The page tag is omitted. |
 
 Run sync after moving the note or editing the question to refresh these values on the same Anki note. Leave the corresponding option off when you only need one of them.
 
-After renaming or removing Anki fields, open **Note type rules** and click **Refresh**. Rudonium lists each missing file-link or context destination and switches that assignment to **None**. To resume adding that information, edit the rule for the named note type and select the replacement field.
+After renaming or removing Anki fields, open **Note type rules** and choose **Refresh note types**. Rudonium lists each missing file-link or context destination and switches that assignment to **None**. To resume adding that information, edit the rule for the named note type and select the replacement field.
 
 ## Further reading
 
@@ -249,6 +333,15 @@ The linked projects show the Markdown conventions that inspired these presets. T
 
 ## Test a rule on your own note
 
-Open a representative Markdown note. In **Note type rules**, edit the rule, optionally enter a display name, change the expression and select **Check current note**. Expand a row to inspect the fields and ID. A Dataview property such as `Status:: In Progress` can match an unrestricted RemNote expression. Check the line numbers before saving.
+In the wizard, paste a card from a representative note into **Sample Markdown line** and check its fields. Then try a line that should remain plain text. For example, an unrestricted expression can match the Dataview property `Status:: In Progress`. The preview leaves the Markdown note and the Anki collection unchanged.
 
 For a two-column table, keep the ID on a separate line below the table. One blank line is allowed. For a whole-page card, keep the marker immediately below the first level-one heading when you select **Under the heading**. YAML properties and standalone comments before the heading remain in Markdown. A named rule changes the label in Rudonium and keeps the Anki note type.
+
+## Changing a rule with existing linked notes
+
+To remove a rule, select **Delete** next to **Edit** in Quick Start or Settings. When a format changes, Rudonium checks existing linked cards and reports how many records are affected. Expand **Files and linked IDs** to review their sources. Renaming a rule preserves the card syntax.
+
+- **Convert blocks** rewrites verified blocks while retaining their IDs. The new rule must read back the proposed values. For a custom expression, enter a conversion template such as `Word={{1}} | Translation={{2}}`. The placeholders refer to the first and second fields. Check the preview and validate the template. Blocks that do not round-trip with the same fields and ID remain available for manual editing.
+- **Save rule only** leaves the existing Markdown in place. If the new rule no longer recognizes a block, its ID may appear in the next audit with code 7.
+- **Remove rule only** preserves the notes in both applications. **Delete from both…** shows the verified Markdown blocks and Anki notes in the selected profile. Deleting their cards and review history requires separate confirmation. An ID below an ordinary paragraph alone does not establish ownership of that paragraph.
+- In Quick Start the choices take effect when the setup is saved. If a confirmed batch change is interrupted, open the Obsidian command palette and select **Resume note format changes**.

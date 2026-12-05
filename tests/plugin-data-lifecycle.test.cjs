@@ -12,8 +12,10 @@ async function loadPlugin(host = {}) {
     const source = stripTypeScriptTypes(fs.readFileSync(path.join(__dirname, "../main.ts"), "utf8"), { mode: "transform" });
     const entry = new vm.SourceTextModule(source, { context });
     const {load} = require("./benchmark/migration-modules.cjs");
-    const { "sync-profiles": profiles } = await load(["sync-profiles"], {});
+    const { "sync-profiles": profiles, "status-notice": result, "anki-profile": ankiProfiles } = await load(["sync-profiles", "status-notice", "anki", "anki-profile"], {}, { anki: "export function invoke() { throw Error('unexpected Anki call') }" });
     const supplied = {
+        defaultResultSeconds: result.defaultResultSeconds,
+        hasUnownedAnkiSetup: ankiProfiles.hasUnownedAnkiSetup,
         ...host,
         importUpstreamSettings: profiles.importUpstreamSettings,
         Plugin: host.Plugin ?? class {},
@@ -78,7 +80,7 @@ test("startup displays a migration error once and supports migration-free initia
 });
 
 test("a settings read failure and concurrent migration retries register the sync ribbon once", async () => {
-    const hooks = ["registerFastScan", "registerSetupCommand", "registerCardPreview", "registerSupportCommand",
+    const hooks = ["registerFastScan", "registerRuleChangeRecovery", "registerSetupCommand", "registerCardPreview", "registerSupportCommand",
         "registerPageMigrationCommand", "registerLostIdRecoveryCommand", "registerFrozenFieldsCommand", "registerZipImport",
         "registerEditorCardWarnings", "registerEditorIdFolding", "registerArchivedCardDisplay", "registerIdMarkerConversion",
         "registerPageIdBulk", "registerPageFieldEditor", "registerOpenCardInAnki", "registerCardSourceLinks"];
@@ -87,7 +89,10 @@ test("a settings read failure and concurrent migration retries register the sync
         ...Object.fromEntries(hooks.map(name => [name, () => {}])),
         SettingsTab: class {}, addIcon: name => icons.push(name), ANKI_ICON: "<svg></svg>",
     });
-    plugin.addRibbonIcon = (name, label) => ribbons.push([name, label]);
+    plugin.addRibbonIcon = (name, label) => {
+        ribbons.push([name, label]);
+        return { classList: { add(css) { assert.equal(css, 'rudonium-ribbon-action'); } } };
+    };
     plugin.addCommand = () => {};
     plugin.addSettingTab = () => {};
     plugin.loadSettings = async () => { throw Error("temporary read failure"); };
@@ -108,10 +113,12 @@ test("default settings wait for storage, and shutdown reports a failed queued wr
     const write = new Promise(resolve => { accept = resolve; });
     plugin.saveData = async data => {
         assert.deepEqual(Object.keys(data).sort(), ["Added Media", "File Hashes", "fields_dict", "settings"]);
+        assert.equal(data.settings.SYNC_RESULT_AUTO_CLOSE, true);
+        assert.equal(data.settings.SYNC_RESULT_SECONDS, 5);
         assert.equal(data.settings.BIDIRECTIONAL_SYNC, false);
         assert.equal(data.settings.BIDIRECTIONAL_PREVIEW, false);
         assert.equal(data.settings.BIDIRECTIONAL_CONFLICT_POLICY, "latest");
-        assert.equal(data.settings.SKIP_SYNC_ERRORS, true);
+        assert.equal(data.settings.SKIP_SYNC_ERRORS, false);
         await write;
     };
     const result = plugin.saveDefault().then(() => { completed = true; });
@@ -131,7 +138,7 @@ test("default settings wait for storage, and shutdown reports a failed queued wr
     assert.deepEqual(notices, ["Не удалось сохранить настройки Rudonium."]);
 });
 
-test("first startup saves the two sync preferences and an explicit opt-out survives reopening", async () => {
+test("first startup saves the default preferences and reopening preserves explicit choices", async () => {
     const {plugin} = await loadPlugin();
     let saved;
     plugin.loadData = async () => saved;
@@ -140,11 +147,15 @@ test("first startup saves the two sync preferences and an explicit opt-out survi
     assert.equal(fresh.QUICK_START_STATUS, "pending");
     assert.equal(fresh.BIDIRECTIONAL_SYNC, false);
     assert.equal(fresh.BIDIRECTIONAL_CONFLICT_POLICY, "latest");
-    assert.equal(fresh.SKIP_SYNC_ERRORS, true);
-    assert.equal(saved.settings.SKIP_SYNC_ERRORS, true);
-    saved.settings = {...saved.settings, SKIP_SYNC_ERRORS: false, BIDIRECTIONAL_CONFLICT_POLICY: "skip"};
+    assert.equal(fresh.SKIP_SYNC_ERRORS, false);
+    assert.equal(saved.settings.SKIP_SYNC_ERRORS, false);
+    assert.equal(fresh.SYNC_RESULT_SECONDS, 5);
+    saved.settings = {...saved.settings, SKIP_SYNC_ERRORS: true, BIDIRECTIONAL_CONFLICT_POLICY: "skip",
+        SYNC_RESULT_AUTO_CLOSE: false, SYNC_RESULT_SECONDS: 10};
     const reopened = await plugin.loadSettings();
-    assert.equal(reopened.SKIP_SYNC_ERRORS, false);
+    assert.equal(reopened.SYNC_RESULT_SECONDS, 10);
+    assert.equal(reopened.SYNC_RESULT_AUTO_CLOSE, false);
+    assert.equal(reopened.SKIP_SYNC_ERRORS, true);
     assert.equal(reopened.BIDIRECTIONAL_CONFLICT_POLICY, "skip");
 });
 
@@ -236,7 +247,7 @@ test("upstream settings keep their export behavior and field maps with optional 
     }
     for (const [key,value] of Object.entries(source.settings.Syntax)) assert.equal(result.Syntax[key],value);
     assert.equal(result.QUICK_START_STATUS,"complete");
-    assert.equal(result.SKIP_SYNC_ERRORS, true);
+    assert.equal(result.SKIP_SYNC_ERRORS, false);
     assert.equal(result.BIDIRECTIONAL_CONFLICT_POLICY, "latest");
     for (const key of ["EDITOR_CARD_WARNINGS","BIDIRECTIONAL_SYNC","BIDIRECTIONAL_PREVIEW","SYNC_CHANGE_HISTORY",
         "COLLAPSE_ANKI_IDS","CLEAN_DELETED_BLOCKS","MARK_DELETED_BLOCKS","TRASH_DELETED_PAGES"]) assert.equal(result[key],false,key);
@@ -302,3 +313,18 @@ test("the preview action limits export to the selected file and cursor target", 
     assert.deepEqual([...paths], ["Cards/Selected.md"]);
     assert.equal(card, target);
 });
+
+test("only a fresh upstream import without sync history or saved owner gets first-profile setup", async () => {
+    const {plugin} = await loadPlugin()
+    const source = { settings: { Defaults: { Deck: "Study", "Scan Directory": "" } }, fields_dict: {}, "File Hashes": {}, "Added Media": [] }
+    plugin.loadData = async () => structuredClone(source)
+    assert.equal((await plugin.loadSettings(true)).QUICK_START_STATUS, "pending")
+    assert.equal((await plugin.loadSettings()).QUICK_START_STATUS, "complete")
+    for (const [key, value] of [["ACTIVE_SETUP_PROFILE", "First"], ["EXPECTED_ANKI_PROFILE", "Second"], ["ANKI_PROFILE_SETUPS", { Study: {} }]]) {
+        source.settings[key] = value
+        assert.equal((await plugin.loadSettings(true)).QUICK_START_STATUS, "complete")
+        delete source.settings[key]
+    }
+    source["File Hashes"] = { "Study.md": "hash" }
+    assert.equal((await plugin.loadSettings(true)).QUICK_START_STATUS, "complete")
+})

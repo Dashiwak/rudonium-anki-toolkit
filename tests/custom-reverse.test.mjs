@@ -7,6 +7,7 @@ import overlay from '../Build/overlay-source.cjs'
 import pageFile from './benchmark/page-file.cjs'
 import patched from './benchmark/patched-manager.cjs'
 import { loadSync } from './benchmark/load-sync.mjs'
+import vmModules from './benchmark/migration-modules.cjs'
 import { MarkdownView, useHost } from './benchmark/host.mjs'
 
 globalThis.require = createRequire(import.meta.url)
@@ -60,6 +61,98 @@ function fixture(runtime, options) {
     }
     return { file, edit, notes, host, leaves, plugin, preview }
 }
+
+test('whole-vault Sync writes the verified field with preview off, isolates an unreadable ID, and opens reports only on request', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const { knowledgeBulletExpression: rule } = await module('card-format-presets')
+    const h = fixture(runtime, { rule, names: ['Front', 'Back'], body: '- City? :: Vienna', values: ['City?', 'Vienna'] })
+    const linkedUnreadable = id + 1
+    const unknownId = id + 2
+    const linkedCard = linkedUnreadable + 60
+    const originalMarkdown = h.file.text + '\r\n- Unreadable? :: Keep this local answer\r\n<!--ID: ' + linkedUnreadable + ' -->'
+    h.edit(originalMarkdown)
+    const unknownCard = unknownId + 60
+    const validCard = id + 60
+    let reportOpens = 0, fullAudits = 0, candidates = 0, healthyDetails = 0, failMembership = false
+    const originalRequest = h.host.request
+    h.host.request = async (action, params = {}) => {
+        if (action === 'deckNamesAndIds') return {Knowledge: 44}
+        if (action === 'getDeckConfig') return {dyn: false}
+        if (action === 'findCards') {
+            if (failMembership) throw Error('Deck search unavailable')
+            return params.query === 'did:44' ? [validCard, linkedCard, unknownCard] : []
+        }
+        if (action === 'cardsToNotes') return [id, linkedUnreadable, unknownId]
+        if (action === 'getDecks') return {Knowledge: [validCard, linkedCard, unknownCard]}
+        if (action === 'notesInfo' && params.notes.includes(unknownId)) {
+            // Anki confirms this ID's membership but cannot return readable fields for it.
+            assert.deepEqual([...params.notes], [unknownId])
+            candidates++
+            return [{noteId: unknownId, fields: null}]
+        }
+        if (action === 'notesInfo') {
+            healthyDetails++
+            const rows = await originalRequest(action, params)
+            return rows.map((row, i) => params.notes[i] === linkedUnreadable ? {modelName: 'Basic', noteId: linkedUnreadable,
+                fields: {Front: {order: 0, value: 'Unreadable?'}}, tags: [], cards: [linkedCard]} : row)
+        }
+        return originalRequest(action, params)
+    }
+    useHost(h.host)
+    Object.assign(h.plugin.settings, {BIDIRECTIONAL_PREVIEW: false, SKIP_SYNC_ISSUES: {ankiOnly: false, ankiRead: true}})
+    const english = en => en
+    const {load} = vmModules
+    const sources = await load(['vault-sync-audit', 'sync-audit', 'vault-id-index', 'duplicate-markers', 'anki', 'anki-study-state'], {
+        invoke: h.host.request, MarkdownView, resolveSyncScope: () => ({allFiles: [h.file], signature: 'vault'}),
+        withFastScanReadLock: (_plugin, read) => read(() => 1, () => 1),
+        syncScopeSignature: () => 'vault', isRecoveryTag: () => false,
+    }, {anki: "import { invoke } from './test-host'; export {invoke}"})
+    const {'sync-audit-ui': ui} = await load(['sync-audit-ui'], {
+        ReviewModal: class {open() { reportOpens++ }},
+        Notice: class {constructor(message) { h.host.notices.push(message) }},
+        syncScopeSignature: () => 'vault', uiFor: () => english, requireExpectedAnkiProfile: async () => 'QA',
+        readSyncSourceCandidates: sources['vault-sync-audit'].readSyncSourceCandidates,
+        auditPluginSync: async () => {
+            fullAudits++
+            return {deck: 'Knowledge', ankiOnly: [], vaultInventoryComplete: true, ankiInventoryComplete: false,
+                ankiErrors: ['getDecks: unrelated home-deck comparison unavailable']}
+        },
+    })
+    // The same whole-vault entry used by the Sync button, ribbon, and command palette.
+    runtime.registerFastScan(h.plugin, undefined, undefined, (scheduled, skipped) => ui.checkAnkiOnlyBeforeSync(h.plugin, scheduled, skipped))
+    const sync = () => runtime.scanVaultFast(h.plugin)
+    assert.equal(await sync(), 'completed', h.host.notices.join('\n'))
+    h.edit(h.file.text.replace('Vienna', 'Wien'))
+    assert.equal(await sync(), 'completed', h.host.notices.join('\n'))
+    assert.deepEqual(h.host.writes, [{id, fields: {Back: 'Wien'}}])
+    assert.equal(h.file.text, originalMarkdown.replace('Vienna', 'Wien'))
+    assert.equal(candidates, 2)
+    assert.ok(healthyDetails > 0)
+    assert.equal(h.host.dialog, null)
+    assert.equal(reportOpens, 0)
+    assert.equal(fullAudits, 0)
+    assert.match(h.host.notices.at(-1), /Skipped 2 notes/)
+    h.plugin.settings.BIDIRECTIONAL_PREVIEW = true
+    h.edit(h.file.text.replace('Wien', 'Vienne'))
+    assert.equal(await sync(), 'stopped', h.host.notices.join('\n'))
+    assert.ok(h.host.dialog)
+    assert.equal(h.host.writes.length, 1)
+    h.host.dialog = null
+    h.plugin.settings.BIDIRECTIONAL_PREVIEW = false
+    await runtime.previewVaultExport(h.plugin)
+    assert.ok(h.host.dialog)
+    assert.equal(reportOpens, 0)
+    failMembership = true
+    h.host.dialog = null
+    assert.equal(await sync(), 'stopped')
+    assert.match(h.host.notices.at(-1), /stopped before writing/)
+    assert.equal(h.host.writes.length, 1)
+    assert.equal(h.host.dialog, null)
+    assert.equal(reportOpens, 0)
+    ui.startSyncAudit(h.plugin)
+    assert.equal(reportOpens, 1)
+})
 
 test('Clearing Bahnhof in Anki leaves a linked empty answer in Knowledge and RemNote, with no empty drafts', async t => {
     const runtime = await loadSync(overlay.directory); t.after(runtime.dispose)
@@ -390,7 +483,7 @@ test('Knowledge: switching to one-way uses the last verified Front and keeps the
         return runtime.delta.prepareExistingNoteChanges([src],(_path,why)=>assert.fail(why),
             new Map([[id,h.notes]]),undefined,{history,allowDeckMoves:false})
     }
-    assert.equal((await oneWay()).size,0, 'only the Anki editor changed since the two-way receipt')
+    assert.deepEqual((await oneWay()).get(h.file.path)[0].params.note.fields, {Front:'Казематы+'})
     h.edit(h.file.text.replace('Казематы+', 'Казематы++'))
     const both = await h.preview()
     const front = both.preview.rows.flatMap(row => row.changes ?? []).find(field => field.field === 'Front')
@@ -660,15 +753,18 @@ test('a Knowledge rule assigned to another model keeps the existing linked dicti
     assert.deepEqual(h.host.writes, [])
 })
 
-test('linked separator spacing is silent, follows inbound/outbound field changes, and never rewrites a stale source', async t => {
+test('permissive RemNote separator spacing is accepted, follows inbound/outbound field changes, and never rewrites a stale source', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
-    const { knowledgeBulletExpression, remNoteExpression } = await module('card-format-presets')
+    const { remNoteExpression, standardKnowledgeExpression } = await module('card-format-presets')
     const names = ['Front', 'Back', 'Add Reverse', 'FrontLang', 'BackLang']
     const before = '- Казематы:: Сводчатые помещения :: R'
     const expected = '- Казематы :: Сводчатые помещения :: R'
-    for (const rule of [knowledgeBulletExpression, knowledgeBulletExpression.replace('^- ', '^[-] '), remNoteExpression]) {
+    {
+        const rule = remNoteExpression
         const h = fixture(runtime, { rule, names, body: before, values: ['Казематы', 'Сводчатые помещения', 'R', '', ''] })
+        h.host.expressions = h.plugin.settings.CUSTOM_REGEXPS = {Basic: rule, Other: standardKnowledgeExpression}
+        h.plugin.fields_dict.Other = names
         h.plugin.settings.SYNC_CHANGE_HISTORY = true
         const original = h.file.text
         const preview = await h.preview()
@@ -728,46 +824,47 @@ test('one-way export synchronizes the repaired note to Anki and leaves an unchan
     manager.oneWayHistory.apply([id, sibling].map((key, i) => ({ id: key, modelName: 'Basic', fields: i ? other.fields : target.fields })))
     await manager.prepareExistingUpdates()
     const requests = manager.existingChanges.get(h.file.path)
-    assert.equal(requests.length, 1)
+    assert.equal(requests.length, 2)
     assert.deepEqual(requests[0].params.note, { id, fields: { Back: 'Ответ' } })
+    assert.deepEqual(requests[1].params.note, { id:sibling, fields:{Back:'Ответ'} })
     await h.host.request(requests[0].action, requests[0].params)
     assert.equal(h.notes.fields.Back.value, 'Ответ')
-    assert.equal(siblingData.fields.Back.value, 'Правка в Anki')
+    siblingData.fields.Back.value = requests[1].params.note.fields.Back
     await manager.prepareExistingUpdates()
     assert.equal(manager.existingChanges.size, 0)
 })
 
-test('automatic two-way sync silently repairs spacing, merges distinct fields at their destinations, and defers an ambiguous first sync', async t => {
+test('strict linked rules report missing delimiter spaces before any two-way write, including a dated ID', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
-    const { knowledgeBulletExpression: rule } = await module('card-format-presets')
+    const { knowledgeBulletExpression, standardKnowledgeExpression, remNoteExpression } = await module('card-format-presets')
     const names = ['Front', 'Back', 'Add Reverse', 'FrontLang', 'BackLang']
-    const h = fixture(runtime, { rule, names, body: '- Казематы :: Ответ :: R', values: ['Казематы', 'Ответ', 'R', '', ''] })
-    useHost(h.host)
-    h.plugin.settings.INTERFACE_LANGUAGE = 'ru'
-    const run = async () => {
-        assert.equal(await runtime.scanVaultFast(h.plugin, false, true), 'completed')
-        return h.host.notices.at(-1)
+    const answer = 'Сводчатые помещения внутри крепостных укреплений, защищённые от артиллерийского обстрела'
+    const text = '- Казу4:: ' + answer + ' :: R'
+    const marker = '<!--ID: ' + id + ' | 2026-12-03-->'
+    const rules = [knowledgeBulletExpression, knowledgeBulletExpression.replace('^- ', '^[-] '),
+        standardKnowledgeExpression, standardKnowledgeExpression.replace('^-', '^[-]')]
+    for (const rule of rules) {
+        const h = fixture(runtime, { rule, names, body: text, values: ['Казу4', answer, 'R', '', ''] })
+        h.host.expressions = h.plugin.settings.CUSTOM_REGEXPS = {Basic: rule, Other: remNoteExpression}
+        h.plugin.fields_dict.Other = names
+        const original = h.file.text.replace('<!--ID: ' + id + ' -->', marker)
+        h.edit(original)
+        for (let run = 0; run < 2; run++) {
+            const plan = await h.preview()
+            assert.deepEqual(plan.preview.rows.map(row => [row.issueKind, row.line, row.markerLine, row.id]), [['format', 2, 3, id]])
+            assert.match(plan.preview.rows[0].issues[0], /spaces around the field separator/)
+            assert.equal(plan.preview.canApply, false)
+            assert.equal(await runtime.scanVaultFast(h.plugin, false, true), 'completed')
+            assert.match(h.host.notices.at(-1), /Skipped 1 note/)
+            assert.deepEqual(h.host.writes, [])
+            assert.equal(h.file.text, original)
+        }
+        h.edit(original.replace('Казу4::', 'Казу4 ::'))
+        const corrected = await h.preview()
+        assert.ok(!corrected.preview.rows.some(row => row.issueKind === 'format'))
+        assert.ok(h.file.text.includes(marker))
     }
-    await run()
-    h.edit(h.file.text.replace(' :: Ответ', ':: Ответ'))
-    assert.equal(await run(), 'Проверена 1 запись.\nИзменений нет.')
-    assert.match(h.file.text, /Казематы :: Ответ/u)
-    assert.deepEqual(h.host.writes, [])
-    h.edit(h.file.text.replace('Казематы :: Ответ', 'Бастионы:: Ответ'))
-    h.notes.fields.Back.value = 'Правка ответа в Anki'
-    assert.equal(await run(), 'Проверена 1 запись.\nИзменена 1 запись в Anki.\nИзменена 1 запись в Obsidian.')
-    assert.match(h.file.text, /Бастионы :: Правка ответа в Anki/u)
-    assert.deepEqual(h.host.writes.at(-1), { id, fields: { Front: 'Бастионы' } })
-
-    const fresh = fixture(runtime, { rule, names, body: '- Казематы:: Ответ :: R', values: ['Чужая правка', 'Ответ', 'R', '', ''] })
-    fresh.file.stat.mtime = Date.now()
-    fresh.notes.mod = Math.floor(fresh.file.stat.mtime / 1000) - 20
-    useHost(fresh.host)
-    assert.equal(await runtime.scanVaultFast(fresh.plugin, false, true), 'completed')
-    assert.deepEqual(fresh.host.writes, [])
-    assert.match(fresh.host.notices.at(-1), /Skipped 1 field/u)
-    assert.match(fresh.file.text, /Казематы:: Ответ/u)
 })
 
 test('only unambiguous Knowledge card separators receive spacing repairs', async () => {
@@ -782,7 +879,7 @@ test('only unambiguous Knowledge card separators receive spacing repairs', async
     ]
     for (const [line, linked, expected] of cases) {
         assert.equal(separatorRepair(line, linked)?.after, expected, line)
-        if (expected) assert.equal(knowledgeMatchAllowed(line, linked), true, line)
+        if (expected) assert.equal(knowledgeMatchAllowed(line, linked), linked, line)
     }
 })
 

@@ -14,7 +14,7 @@ Development and support are on GitFlic. GitHub mirrors the source code and hosts
 
 - Write cards on a single line, in a marked block, or on **a dedicated page**. For several questions in one note, use the heading format and add `#anki-section` to each question heading. The text below the heading is its answer. Choose a built-in Markdown format for an Anki note type or define your own with a regular expression.
 - Sync supported fields in either direction. With **bidirectional sync** enabled, an edit to a linked field in Anki can update the corresponding text in Obsidian.
-- **Audit a deck** to find missing IDs and differences between Anki and your vault. In collections with tens of thousands of cards accumulated over several years, an audit helps identify notes that have lost their links. Review each match before restoring the link.
+- **Audit a deck** to find missing links, duplicate first fields, duplicate IDs and other sync errors. Review the matching source or Anki note before repairing its link. [Sync errors and repairs](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/sync-errors.md)
 - **Preview an export**, check the destination deck, and choose which files to send. Map folders to decks to keep different subjects in separate decks.
 - **Sync a single card**. Place the cursor in the card, run Preview Current Card, then choose Sync this card to review and apply the changes.
 - **Back up a vault** or selected folders, and transfer Markdown files and attachments in a ZIP archive.
@@ -45,7 +45,7 @@ Development and support are on GitFlic. GitHub mirrors the source code and hosts
 5. Open your vault in desktop Obsidian **1.15.1 or later**. Under **Settings → Community plugins**, enable community plugins if prompted. Choose **Browse** and search for **Rudonium Anki Toolkit**. If it is listed, click **Install**, then **Enable**. You can also install from the release ZIP as described below. [Download Obsidian](https://obsidian.md/)
 6. The plugin starts in English. To change the language, open **Interface and plugin information → Interface Language** in its settings and reload the plugin to update command names. Open **Anki Connection → Quick Start → Set up sync** and wait for the automatic connection check. Verify that the profile name matches the one open in Anki. Continue with **Set up your first card** below to choose your deck, note type, and card format.
 
-After you enable Rudonium, look for the Anki button ![Anki ribbon icon](Images/anki-ribbon-sync.png) on the far left of Obsidian. Hover over it to see **Rudonium — Sync vault with Anki**. Clicking it runs sync for the folders in your active folder profile, which initially covers the entire vault. To try syncing just one card first, follow **Set up your first card** below.
+After you enable Rudonium, look for the Anki button ![Anki ribbon icon](Images/anki-ribbon-sync.png) on the far left of Obsidian. Clicking it runs sync for the folders in your active folder profile, which initially covers the entire vault. To try syncing just one card first, follow **Set up your first card** below.
 
 ### Manual installation from a release ZIP
 
@@ -57,24 +57,24 @@ After you enable Rudonium, look for the Anki button ![Anki ribbon icon](Images/a
 
 A RemNote-style card fits on one line. The question goes before `::` and the answer after it. This example uses the **Basic** Anki note type, which has two fields, **Front** and **Back**.
 
-1. **Choose the deck and note type.** Open **Quick Start** and choose an ordinary deck, such as **Default**. Under **Note types**, select **Add note type**, or **Edit** beside an existing **Basic** rule. In the rule window choose **Basic** and **RemNote · single line**. Check the example about Yuri Gagarin and its front and back. Choose **Save rule**, then **Save Setup** in Quick Start.
+1. **Choose the deck and note type.** Open **Quick Start** and choose an ordinary deck, such as **Default**. Under **Note types**, select **Add note type**, or **Edit** beside an existing **Basic** rule. In the rule window choose **Basic** and **RemNote · single line**. Check the question about the Rudonium logo and its answer. Choose **Save rule**, then **Save Setup** in Quick Start.
 2. **Write one card.** Create a Markdown note in a folder included in your sync profile. Paste just this line into the editor as ordinary text and save the note.
 
    ```markdown
-   - Which spacecraft carried Soviet cosmonaut Yuri Gagarin on the first human spaceflight on 12 April 1961? :: Vostok 1
+   - Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? :: Khokhloma
    ```
 
-3. **Preview and export.** Leave bidirectional sync off for this example (the default). Place the cursor on the card, open the command palette, and run **Preview Current Card**. Check the destination deck. **Front** should read `Which spacecraft carried Soviet cosmonaut Yuri Gagarin on the first human spaceflight on 12 April 1961?` and **Back** should read `Vostok 1`. Choose **Sync this card**, review the proposed creation, and click **Export Changes**.
+3. **Preview and export.** Leave bidirectional sync off for this example (the default). Place the cursor on the card, open the command palette, and run **Preview Current Card**. Check the destination deck. **Front** should read `Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?` and **Back** should read `Khokhloma`. Choose **Sync this card**, review the proposed creation, and click **Export Changes**.
 4. **Find the ID.** After a successful export, switch the note to **Source mode**. Rudonium writes the ID assigned by Anki directly below the card. Your number will be different.
 
    ```markdown
-   - Which spacecraft carried Soviet cosmonaut Yuri Gagarin on the first human spaceflight on 12 April 1961? :: Vostok 1
+   - Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? :: Khokhloma
    <!--ID: 1795150951806-->
    ```
 
    By default the ID is an HTML comment, hidden in Reading view. With **ID Comments** turned off, the line reads `ID: 1795150951806` instead. Leave your generated ID in place when editing the question or answer. To see the linked note in Anki, place the cursor on the card and run **Open Current Card in Anki**.
 
-![A RemNote-style card before and after its first export, with the question, answer, and generated Anki note ID labeled.](Images/remnote-first-card-en.png)
+![The Rudonium logo and a RemNote card about its Khokhloma motif, before and after export to Anki.](Images/remnote-first-card-en.png)
 
 ### Enter the RemNote rule manually
 
@@ -94,6 +94,7 @@ Rudonium sends card fields, tags, deck names and linked media to the configured 
 - **Migration and recovery.** On startup, Rudonium checks the enabled plugins and its own and former plugins’ folders under the vault’s configuration directory (normally `.obsidian/plugins/`). If you choose to import settings from Obsidian to Anki or a former Rudonium installation, it copies known settings and sync history files. Interrupted transfers resume from a saved checkpoint. Sync and ZIP import keep recovery records in Rudonium’s own plugin folder.
 - **Desktop backups.** A manual or enabled automatic backup writes a verified ZIP to `Obsidian Anki Backups/<vault name>/` beside the vault, or to the external directory you set. Full backups include vault configuration files. An optional Anki collection backup reads the active profile’s database and media. An optional deck backup uses AnkiConnect. Restoring a vault creates a new folder beside the current one.
 - **ZIP transfer and images.** ZIP transfer reads or writes the archive you select and uses temporary files while preparing or verifying it. The image optimization command backs up selected originals beside the vault before replacing them. During export, the image replacement settings let you keep originals in a folder you choose. These desktop operations use Node’s filesystem API for external paths, streaming archives, checking file identities and publishing verified files.
+- **Safeguards when repairing cards.** Before writing, Rudonium checks the active Anki profile and reads the affected data again. If a Markdown file or Anki note has changed since the editor opened, saving stops and the plugin identifies the item to review. Markdown edits go through the Obsidian vault API. The repair window identifies each block by file and line range. Removing a block requires selecting it and confirming the deletion. The plugin’s source code is available for inspection. [Obsidian developer policies](https://docs.obsidian.md/community-directory/developer-policies)
 
 ## Support and contributions
 

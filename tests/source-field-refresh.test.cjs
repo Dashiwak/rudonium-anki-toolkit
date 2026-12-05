@@ -7,12 +7,12 @@ const { createHash } = require('node:crypto')
 const { patchLinkedBulletFile, patchSourceFieldWriters } = require('../Build/install.cjs')
 
 test('refresh disables only lost named fields and shows the type, field, and how to reselect', async () => {
-    let click, status, redraws = 0
+    let click, status, name, description, buttonLabel, redraws = 0
     class Setting {
-        setName() { return this }
-        setDesc() { return this }
+        setName(value) { name = value; return this }
+        setDesc(value) { description = value; return this }
         addButton(build) {
-            build({ setButtonText() { return this }, setClass() { return this }, setDisabled() { return this },
+            build({ setButtonText(value) { buttonLabel = value; return this }, setClass() { return this }, setDisabled() { return this },
                 onClick(handler) { click = handler; return this } })
             return this
         }
@@ -35,6 +35,10 @@ test('refresh disables only lost named fields and shows the type, field, and how
         },
     })
     refresh.installNoteTypeRefresh(ui, ui, plugin, () => redraws++)
+    assert.equal(name, 'Note types and fields from Anki')
+    assert.match(description, /adding, removing, renaming or changing note types or fields in Anki/)
+    assert.equal(buttonLabel, 'Refresh note types')
+    assert.equal(writes.length, 0)
     await click()
     assert.equal(redraws, 1)
     assert.match(status, /Basic · file link · Renamed file/)

@@ -15,8 +15,18 @@ export function isHeadingFormat(expression: string): boolean {
 // Legacy symbolic delimiters end the block before any same-line annotation.
 // Word-like delimiters also occur in ordinary text; only a separate date is unambiguous.
 const symbolicEnd = /^[\p{P}\p{S}]+$/u
-const wordEndSuffix = String.raw`(?:[ \t]+(?:\d{4}_\d{2}_\d{2}|\d{4}-\d{2}-\d{2}))?[ \t]*`
+// Markdown indentation is significant. After a command, accept tabs and Unicode space separators
+// (including a nonbreaking space pasted from a rich-text editor) without consuming a line break.
+const commandSpace = String.raw`[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]`
+const commandPadding = new RegExp('^' + commandSpace + '*$', 'u')
+const wordEndSuffix = '(?:' + commandSpace + String.raw`+(?:\d{4}_\d{2}_\d{2}|\d{4}-\d{2}-\d{2}))?` + commandSpace + '*'
 const closingSuffixPattern = new RegExp('^' + wordEndSuffix + '$', 'u')
+
+export function explicitNoteStartLine(line: string, begin: string): boolean {
+    if (!begin) return false
+    const text = line.startsWith(' ') ? line.replace(/^ {0,3}/u, '') : line
+    return text === begin || text.startsWith(begin) && commandPadding.test(text.slice(begin.length))
+}
 
 export function explicitNoteEndLine(line: string | undefined, end: string, begin?: string): boolean {
     if (!line || !end) return false
@@ -29,7 +39,7 @@ export function explicitNoteEndLine(line: string | undefined, end: string, begin
 /** Match complete delimiter lines and leave an unfinished opening behind when a new block starts. */
 export function explicitNotePattern(escapedBegin: string, escapedEnd: string): RegExp {
     if (!escapedBegin || !escapedEnd || escapedBegin === escapedEnd) return /(?!)/g
-    const opening = ' {0,3}' + escapedBegin + String.raw`[ \t]*`
+    const opening = ' {0,3}' + escapedBegin + commandSpace + '*'
     // Escaping a punctuation-only marker adds only backslashes, keeping it punctuation-only.
     const suffix = symbolicEnd.test(escapedEnd) ? String.raw`[^\r\n]*` : wordEndSuffix
     const excludeOpening = escapedBegin.startsWith(escapedEnd) ? '(?!' + opening + String.raw`(?=\r?$))` : ''
@@ -47,17 +57,33 @@ export interface CardFormatPreset {
     example: string
     front: string
     back: string
+    template?: {
+        parts: readonly string[]
+        required: number
+        separators: readonly string[]
+        sample: (t: UiText) => string[]
+    }
 }
 
-const front = 'Which spacecraft carried Soviet cosmonaut Yuri Gagarin on the first human spaceflight on 12 April 1961?'
-const back = 'Vostok 1'
+const front = 'Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?'
+const back = 'Khokhloma'
 
 export function tutorialFields(t: UiText): [string, string] {
-    return [t(front, 'На каком корабле космонавт СССР Юрий Гагарин совершил первый в истории полёт человека в космос 12 апреля 1961 года?'),
-        t(back, 'Восток-1')]
+    return [t(front, 'Какую русскую народную роспись напоминают красные ягоды и золотые листья на логотипе плагина Rudonium Anki Toolkit?'),
+        t(back, 'Хохлома')]
 }
 
-export function presetExample(preset: CardFormatPreset, t: UiText): string {
+export function tutorialFieldValues(t: UiText, count: number): string[] {
+    const [question, answer] = tutorialFields(t)
+    return Array.from({ length: count }, (_value, index) => index === 0 ? question : index === 1 ? answer :
+        t('Value ' + (index + 1), 'Значение ' + (index + 1)))
+}
+
+export function presetExample(preset: CardFormatPreset, t: UiText, fields?: number): string {
+    if (preset.template) {
+        const sample = preset.template.sample(t)
+        return formatTemplateFields(preset, preset.id === 'knowledge-bullet' && fields ? sample.slice(0, Math.max(2, fields)) : sample)!
+    }
     const [question, answer] = tutorialFields(t)
     return preset.example.replace(front, () => question).replace(back, () => answer)
 }
@@ -87,7 +113,6 @@ const linkedKnowledge = knowledgeMarkdownExpression.replace(knowledgeBack,
     () => String.raw`::(?=[ \t]|\r?$)[ \t]*((?=\S)(?:(?!::)[^\r\n])+?|)`)
 const knowledgeBullet = new RegExp(linkedKnowledge)
 const strictKnowledge = new RegExp(knowledgeMarkdownExpression)
-const flexKnowledge = knowledgeMarkdownExpression.replaceAll('[ \\t]+::[ \\t]+', '[ \\t]*::(?!:)[ \\t]*')
 const flexLinkedKnowledge = linkedKnowledge.replaceAll('[ \\t]+::[ \\t]+', '[ \\t]*::(?!:)[ \\t]*')
     .replace('[ \\t]+::(?=[ \\t]|\\r?$)', '[ \\t]*::(?!:)')
 const legacyKnowledgeBullet = knowledgeBulletExpression.replace('^- ', '^[-] ')
@@ -125,7 +150,7 @@ export function separatorRepair(line: string, linked: boolean): SeparatorRepair 
 }
 
 export function knowledgeMatchAllowed(line: string, linked: boolean): boolean {
-    return (linked ? knowledgeBullet : strictKnowledge).test(line) || !!separatorRepair(line, linked)
+    return linked ? knowledgeBullet.test(line) || !!separatorRepair(line, true) : strictKnowledge.test(line)
 }
 export function isKnowledgeBullet(text: string, start: number): boolean {
     if (!text.startsWith('- ', start)) return false
@@ -205,14 +230,70 @@ export const cardFormatPresets: readonly CardFormatPreset[] = [
         example: '# ' + front + ' #anki-page\n\n' + back, front, back },
 ]
 
-export const namedCardExpressions: ReadonlySet<string> = new Set(cardFormatPresets
+const reservedField = String.raw`(?!(?:<!--[ \t]*)?(?:[Ii][Dd]|[Tt][Aa][Gg][Ss])[ \t]*:)`
+const lineField = reservedField + oneLine
+const arrowField = reservedField + String.raw`((?=\S)(?:(?!>>)[^\r\n])+?)(?<!\s)`
+const tabField = reservedField + String.raw`([^\s](?:[^\t\r\n]*?[^\s])?)`
+const vocabulary = (t: UiText): string[] => [t('lacquer', 'лак'), t('a protective coating', 'защитное покрытие'),
+    t('The spoon is coated with lacquer.', 'Ложка покрыта лаком.')]
+export const standardKnowledgeExpression = String.raw`^-[ \t]+((?=\S)(?:(?!::)[^\r\n])+?)[ \t]+::[ \t]+((?=\S)(?:(?!::)[^\r\n])+?)(?:[ \t]+::[ \t]+(R))?(?:[ \t]+::[ \t]+F=([a-z]{2}_[A-Z]{2}))?(?:[ \t]+::[ \t]+B=([a-z]{2}_[A-Z]{2}))?[ \t]*\r?$`
+
+/** Use only bundled expressions for round trips; refuse to discard or reinterpret a populated field. */
+export function formatTemplateFields(preset: CardFormatPreset, values: readonly string[]): string | undefined {
+    const template = preset.template
+    if (!template || values.length < template.required || values.some(value => value && /[\r\n]/u.test(value))) return
+    const knowledge = preset.id === 'knowledge-bullet'
+    const count = knowledge ? 5 : template.parts.length - 1
+    if (values.slice(count).some(Boolean)) return
+    const [question, answer, reverse, frontLang, backLang] = values
+    const body = knowledge ? '- ' + [question, answer, reverse, frontLang && 'F=' + frontLang, backLang && 'B=' + backLang].filter(Boolean).join(' :: ') :
+        template.parts.slice(1).reduce((text, part, index) => text + values[index] + part, template.parts[0])
+    if (body.length > 16384) return
+    const match = new RegExp(preset.expression, 'm').exec(body)
+    return match && match[0] === body && match.slice(1).every((field, index) => (field ?? '') === (values[index] ?? '')) ? body : undefined
+}
+
+function standardPreset(id: string, en: string, ru: string, expression: string, parts: readonly string[], separators: readonly string[],
+    sample: (t: UiText) => string[] = tutorialFields): CardFormatPreset {
+    const values = sample(english => english)
+    const preset = { id, en, ru, expression, front: values[0], back: values[1], example: '',
+        template: { parts, required: parts.length - 1, separators, sample } }
+    preset.example = formatTemplateFields(preset, values)!
+    return preset
+}
+
+export const regexpTemplates: readonly CardFormatPreset[] = [
+    standardPreset('knowledge-bullet', 'Knowledge · R, F=, B=', 'Knowledge · R, F=, B=', standardKnowledgeExpression,
+        ['- ', ' :: ', ''], ['::'], t => [...tutorialFields(t), 'R', 'en_US', 'de_DE']),
+    standardPreset('remnote-forward', 'RemNote · question >> answer', 'RemNote · вопрос >> ответ',
+        '^' + arrowField + String.raw`[ \t]+>>(?!>)[ \t]+` + arrowField + end, ['', ' >> ', ''], ['>>']),
+    standardPreset('question-callout', 'Obsidian · question callout', 'Obsidian · выноска с вопросом',
+        String.raw`^>[ \t]+\[!question\][ \t]+` + lineField + String.raw`[ \t]*\r?\n>[ \t]+(?![ \t]|\[!)` + lineField + end,
+        ['> [!question] ', '\n> ', ''], []),
+    standardPreset('definition-list', 'Glossary · term and definition', 'Глоссарий · термин и определение',
+        String.raw`^(?![:>#-][ \t])` + lineField + String.raw`[ \t]*\r?\n:[ \t]+` + lineField + end,
+        ['', '\n: ', ''], []),
+    standardPreset('card-list', 'List · #card and nested answer', 'Список · #card и вложенный ответ',
+        String.raw`^-[ \t]+#card[ \t]+` + lineField + String.raw`[ \t]*\r?\n {2,3}-[ \t]+(?![ \t]|#card(?:[ \t]|$))` + lineField + end,
+        ['- #card ', '\n  - ', ''], []),
+    standardPreset('tsv-pair', 'Tab-separated · two fields', 'Табуляция · два поля',
+        '^' + tabField + String.raw` *\t *` + tabField + String.raw` *(?=\r?$)`, ['', '\t', ''], ['\t']),
+    standardPreset('tsv-triple', 'Tab-separated · three fields', 'Табуляция · три поля',
+        '^' + tabField + String.raw` *\t *` + tabField + String.raw` *\t *` + tabField + String.raw` *(?=\r?$)`, ['', '\t', '\t', ''], ['\t'], vocabulary),
+    standardPreset('vocabulary-example', 'Vocabulary · word, meaning, example', 'Словарь · слово, значение, пример',
+        String.raw`^Word:[ \t]+` + lineField + String.raw`[ \t]*\r?\nMeaning:[ \t]+` + lineField + String.raw`[ \t]*\r?\nExample:[ \t]+` + lineField + end,
+        ['Word: ', '\nMeaning: ', '\nExample: ', ''], [], vocabulary),
+]
+
+export const selectableCardFormats = [...cardFormatPresets, ...regexpTemplates]
+export const namedCardExpressions: ReadonlySet<string> = new Set(selectableCardFormats
     .filter(preset => preset.expression && !isHeadingFormat(preset.expression)).map(preset => preset.expression))
 
 export const tableCardExpression = cardFormatPresets.find(preset => preset.id === 'table')!.expression
 
 export function cardRegexpWithSuffix(expression: string, tags: string, id: string): string {
     const gap = expression === tableCardExpression && (tags || id) ? String.raw`(?:\r?\n[ \t]*(?=\r?$))?` : ''
-    const pattern = id ? linkedCardPattern(expression) : isKnowledgeRule(expression) ? flexKnowledge : currentCardExpression(expression)
+    const pattern = id ? linkedCardPattern(expression) : isKnowledgeRule(expression) ? knowledgeMarkdownExpression : currentCardExpression(expression)
     return pattern + gap + tags + id
 }
 

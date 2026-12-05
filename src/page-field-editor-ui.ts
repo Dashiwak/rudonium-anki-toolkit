@@ -3,6 +3,8 @@
  * Команда редактора для добавления поля в карточку-страницу. Доступные имена и точное место
  * вставки определяются в page-field-insertion.
  */
+import { installModalLayout } from './modal-layout'
+import { confirmDiscardChanges } from './dialog-confirmation'
 import { MarkdownView, Modal, Notice } from 'obsidian'
 import type { Editor } from 'obsidian'
 import type MyPlugin from '../main'
@@ -27,7 +29,21 @@ function openPageFieldEditor(plugin: MyPlugin, editor: Editor, view: MarkdownVie
         return
     }
     const schema = [...plugin.fields_dict[model]]
-    const modal = new Modal(plugin.app)
+    let dirty = false
+    let prompting = false
+    class PageFieldModal extends Modal {
+        close(): void {
+            if (prompting) return
+            if (!dirty) { super.close(); return }
+            prompting = true
+            void confirmDiscardChanges(this.app, t).then(discard => {
+                if (discard) super.close()
+                else input.focus()
+            }).finally(() => { prompting = false })
+        }
+    }
+    const modal = new PageFieldModal(plugin.app)
+    installModalLayout(modal, t)
     modal.titleEl.setText(t('Add Anki page field', 'Добавить поле страницы Anki'))
     modal.contentEl.createEl('p', { text: path + ' · ' + model, cls: 'setting-item-description' })
     const form = modal.contentEl.createEl('form')
@@ -38,10 +54,12 @@ function openPageFieldEditor(plugin: MyPlugin, editor: Editor, view: MarkdownVie
     input.required = true
     input.classList.add('rudonium-full-width-field')
     const status = form.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
-    const buttons = form.createDiv({ cls: 'modal-button-container' })
-    buttons.createEl('button', { text: t('Cancel', 'Отмена'), attr: { type: 'button' } }).onclick = () => modal.close()
+    const buttons = form.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
     const another = buttons.createEl('button', { text: t('Insert and add another', 'Вставить и добавить ещё'), attr: { type: 'button' } })
     const submit = buttons.createEl('button', { text: t('Insert field', 'Вставить поле'), cls: 'mod-cta', attr: { type: 'submit' } })
+    buttons.createEl('button', { text: t('Cancel', 'Отмена'),
+        attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => modal.close()
+    let lastSaved: HTMLElement | undefined
     let finished = false
     const update = () => {
         submit.disabled = finished || !input.value.trim()
@@ -58,7 +76,7 @@ function openPageFieldEditor(plugin: MyPlugin, editor: Editor, view: MarkdownVie
         if (fields.length === 1) input.focus()
         else select.focus()
     }
-    input.oninput = update
+    input.oninput = () => { dirty = !!input.value.trim(); update() }
     select.onchange = update
     const staleMessage = t('The note or note type changed. Reopen the command to use the current version.',
         'Заметка или тип записи изменились. Откройте команду ещё раз для текущей версии.')
@@ -80,10 +98,14 @@ function openPageFieldEditor(plugin: MyPlugin, editor: Editor, view: MarkdownVie
                 status.setText(staleMessage)
                 return
             }
+            const name = select.value
             const edit = insertPageField(source, plugin.settings, plugin.fields_dict, select.value, input.value)
             editor.replaceRange(edit.insert, editor.offsetToPos(edit.offset))
+            dirty = false
             finished = true
             if (!keepOpen) { modal.close(); return }
+            lastSaved ??= valueLabel.createEl('small', { attr: { role: 'status' } })
+            lastSaved.setText(t(`Inserted “${name}” in the note.`, `Поле «${name}» вставлено в заметку.`))
             const expected = source.slice(0, edit.offset) + edit.insert + source.slice(edit.offset)
             source = editor.getValue()
             if (source !== expected) {

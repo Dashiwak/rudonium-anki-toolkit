@@ -33,7 +33,9 @@ class LostIdReview extends ReviewModal {
     private readonly t: UiText
     private controller = new AbortController()
     private closed = false
+    private scanning = false
     private applying = false
+    private disposing = false
     private changed = false
     private readonly selected = new Map<string, number>()
 
@@ -42,21 +44,26 @@ class LostIdReview extends ReviewModal {
         this.t = uiFor(plugin.settings)
     }
 
+    protected get guardTabClose(): boolean { return this.applying || this.scanning }
+
     onOpen(): void {
+        if (this.resumingReview) return
         this.titleEl.setText(commandTitle(this.t))
         installModalLayout(this, this.t)
         void this.scan()
     }
 
     protected releaseReview(): void {
+        if (this.closed) return
         this.closed = true
         this.controller.abort()
         this.contentEl.empty()
         active.delete(this.plugin)
+        if (!this.disposing) this.back?.(this.changed)
     }
 
     close(): void {
-        if (this.applying) {
+        if (!this.disposing && (this.applying || this.scanning)) {
             this.controller.abort()
             return
         }
@@ -64,25 +71,24 @@ class LostIdReview extends ReviewModal {
     }
 
     dispose(): void {
-        this.applying = false
+        this.disposing = true
         this.close()
     }
 
     private finishButton(parent: HTMLElement): void {
         const t = this.t
-        button(parent, this.back ? t('Back to audit', 'Вернуться к аудиту') : t('Done', 'Готово'), () => {
-            this.close()
-            this.back?.(this.changed)
-        })
+        button(parent, this.back ? t('Back to audit', 'Вернуться к аудиту') : t('Done', 'Готово'), () => this.close())
+            .setAttribute('data-rudonium-close-action', 'true')
     }
 
     private busy(message: string): HTMLProgressElement {
         this.contentEl.empty()
         const status = this.contentEl.createEl('p', { text: message, attr: { role: 'status' } })
         const bar = this.contentEl.createEl('progress', { attr: { 'aria-label': message } })
-        const stop = button(this.contentEl.createDiv({ cls: 'modal-button-container' }), this.t('Stop', 'Остановить'), () => {
-            this.controller.abort()
-        })
+        const stop = button(this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] }),
+            this.applying ? this.t('Stop after the current operation', 'Остановить после текущей операции') : this.t('Stop check', 'Остановить проверку'),
+            () => this.close())
+        stop.setAttribute('data-rudonium-close-action', 'true')
         this.controller.signal.addEventListener('abort', () => {
             stop.disabled = true
             status.setText(this.t('Stopping after the current operation…', 'Остановка после текущей операции…'))
@@ -91,6 +97,8 @@ class LostIdReview extends ReviewModal {
     }
 
     private async scan(): Promise<void> {
+        if (this.closed || this.scanning || this.applying) return
+        this.scanning = true
         const t = this.t
         this.selected.clear()
         this.controller = new AbortController()
@@ -101,10 +109,13 @@ class LostIdReview extends ReviewModal {
             const plan = await scanLostIds(this.plugin, this.searchScope, signal, (done, total) => {
                 if (!this.closed && !signal.aborted && total > 0) { bar.max = total; bar.value = done }
             })
-            if (!this.closed) this.showPlan(plan)
+            if (!this.closed) {
+                if (signal.aborted) this.showError(undefined)
+                else this.showPlan(plan)
+            }
         } catch (error) {
             if (!this.closed) this.showError(error)
-        }
+        } finally { this.scanning = false }
     }
 
     private showError(error: unknown): void {
@@ -114,7 +125,7 @@ class LostIdReview extends ReviewModal {
             : error instanceof AnkiProfileError ? profileProblemText(error, t)
             : error instanceof Error ? error.message : String(error)
         this.contentEl.createEl('p', { text: message, attr: { role: 'status' } })
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         button(footer, t('Check again', 'Проверить снова'), () => { void this.scan() })
         this.finishButton(footer)
     }
@@ -152,7 +163,7 @@ class LostIdReview extends ReviewModal {
         }
         if (matches.length) body.createEl('small', { text: t('Restoring writes IDs to Markdown after backing up the vault to ZIP. Existing Anki notes keep their review history.',
             'Перед записью ID в Markdown плагин сохранит хранилище в ZIP. История повторений в Anki сохранится.') })
-        const footer = body.createDiv({ cls: 'modal-button-container' })
+        const footer = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         if (matches.length) {
             const count = footer.createSpan({ attr: { 'aria-live': 'polite' } })
             const apply = button(footer, t('Restore selected IDs', 'Восстановить выбранные ID'), () => { void this.apply(plan) })
@@ -173,9 +184,9 @@ class LostIdReview extends ReviewModal {
         const pages = Math.ceil(rows.length / pageSize)
         const nav = parent.createDiv({ cls: 'modal-button-container' })
         nav.hidden = pages < 2
-        const prev = button(nav, t('Previous', 'Назад'), () => { page--; render() })
+        const prev = button(nav, t('Previous Page', 'Предыдущая страница'), () => { page--; render() })
         const counter = nav.createSpan({ attr: { 'aria-live': 'polite' } })
-        const next = button(nav, t('Next', 'Дальше'), () => { page++; render() })
+        const next = button(nav, t('Next Page', 'Следующая страница'), () => { page++; render() })
         const render = () => {
             list.empty()
             for (const row of rows.slice(page * pageSize, (page + 1) * pageSize)) {
@@ -235,7 +246,7 @@ class LostIdReview extends ReviewModal {
             body.createEl('p', { text: t(`Restored IDs · ${result.restored}.`, `Восстановлено ID — ${result.restored}.`), attr: { role: 'status' } })
             if (result.stopped) body.createEl('p', { text: result.stopped })
             if (result.archive) body.createEl('p', { text: t(`Vault ZIP · ${result.archive}`, `ZIP хранилища · ${result.archive}`) }).classList.add('rudonium-wrap-anywhere')
-            const footer = body.createDiv({ cls: 'modal-button-container' })
+            const footer = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
             if (result.stopped) button(footer, t('Check again', 'Проверить снова'), () => { void this.scan() })
             this.finishButton(footer)
         } catch (error) {

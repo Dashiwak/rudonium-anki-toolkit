@@ -12,21 +12,30 @@ const map = () => new Map()
 
 function noticeFragment() {
     const node = { children: [], classList: require('./dom-class-list.cjs')(), text: '',
-        createEl(tag, { text = '' } = {}) {
-            const child = Object.assign(noticeFragment(), { tag, text })
+        createEl(tag, { text = '', cls = [], attr = {} } = {}) {
+            const child = Object.assign(noticeFragment(), { tag, text, attr })
+            child.classList.add(...[cls].flat())
             this.children.push(child)
             return child
         },
         createDiv(options) { return this.createEl('div', options) },
+        findClass(name) {
+            if (this.classList.contains(name)) return this
+            for (const child of this.children) {
+                const found = child.findClass(name)
+                if (found) return found
+            }
+        },
     }
     return node
 }
 
-async function fixture(allowDelete = false, schema = ['Front', 'Back'], scoped = false, planningProblem, dom = false) {
+async function fixture(allowDelete = false, schema = ['Front', 'Back'], scoped = false, planningProblem, dom = false, reviewIssue, repairIssue, MarkerRepairRun) {
     class TFolder {}
     const folders = new Map(['Study','Study/Excluded'].map(path => [path, new TFolder()]))
     const deleted = [], backups = [], fragments = []
     const journal = new Map(), notices = [], reads = [], calls = [], written = [], regular = [], dialogs = []
+    const absent = new Set()
     const cards = new Map([[701, { note: 7, ord: 2, suspended: false }], [702, { note: 7, ord: 0, suspended: true }],
         [703, { note: 7, ord: 3, suspended: false }], [801, { note: 8, ord: 0, suspended: false }],
         [901, { note: 9, ord: 0, suspended: false }]])
@@ -44,8 +53,8 @@ async function fixture(allowDelete = false, schema = ['Front', 'Back'], scoped =
         }
         if (action === 'modelFieldNames') return [...schema]
         if (action === 'getActiveProfile') return 'Demo'
-        if (action === 'notesInfo') return params.notes.map(flush)
-        if (action === 'findNotes') return params.query.slice(4).split(',').map(Number)
+        if (action === 'notesInfo') return params.notes.map(id => absent.has(id) ? {} : flush(id))
+        if (action === 'findNotes') return params.query.slice(4).split(',').map(Number).filter(id => !absent.has(id))
         if (action === 'areSuspended') return params.cards.map(id => cards.get(id).suspended)
         if (action === 'cardsInfo') return params.cards.map(cardId => ({ cardId, note: cards.get(cardId).note, ord: cards.get(cardId).ord }))
         if (action === 'suspend') { written.push([...params.cards]); params.cards.forEach(id => cards.get(id).suspended = true); return true }
@@ -83,28 +92,30 @@ async function fixture(allowDelete = false, schema = ['Front', 'Back'], scoped =
                 all_notes_to_add: [], id_indexes: [], inline_id_indexes: [], regex_id_indexes: [], notes_to_delete: [], markdownWarningLines: [], previewCandidates: ranges, global_tags: '', target_deck: 'Deck',
                 formatter: { detectedMedia: new Set() }, removeUnsafeNewCards: noop }
         } })
-    const api = { transport: invoke, Md5: { hashStr: hash }, FileManager: function(...args) { return createManager(...args) },
+    const api = { MarkerRepairRun, transport: invoke, Md5: { hashStr: hash }, FileManager: function(...args) { return createManager(...args) },
         uiFor: settings => (en, ru) => settings?.INTERFACE_LANGUAGE === 'ru' ? ru : en,
         Notice: class {
             constructor(message) {
                 this.message = message
                 if (typeof message !== 'string') fragments.push(message)
-                notices.push(typeof message === 'string' ? message : message.children[0].text)
+                notices.push(typeof message === 'string' ? message : message.findClass('rudonium-status-text')?.text ?? message.children[0].text)
             }
             hide() { this.message.hidden = true }
         }, MarkdownView: class {}, TFolder,
-        DuplicatePreflight: class {}, registerRecordReview: noop, dismissMissingCardReview: noop, requireSettledZipImport: noop,
+        showMissingAnkiCardNotice: reviewIssue, openExportIssueRepair: repairIssue, DuplicatePreflight: class {}, registerRecordReview: noop, dismissMissingCardReview: noop, requireSettledZipImport: noop,
         createFullMigrationBackup: async () => { backups.push(marked.text); return 'backup.zip' },
         hasActiveLegacyPlugin: zero, hasPendingBidirectionalWrite: zero, readBackupSettings: () => ({ enabled: false }),
         resolveSyncScope: () => ({ allFiles: files, files, paths, contains: path => paths.has(path), label: 'Vault', signature: 'same' }),
         syncScopeSignature: () => 'same', scanProfileFreeSettings: value => value, changedMediaNotes: () => new Set(),
         isSyncAuditReportPath: zero, openExportPreview: (_app, rows, apply) => { dialogs.push({ rows, apply }) },
         checkCursorEditors: noop, readImageOptimization: noop, reconcileMediaNotes: zero, loadMediaIndex: noop,
-        OneWayHistory: { open: async () => ({ flush: noop }) }, operationJournalPath: () => 'journal',
+        readReviewedNoteSnapshots: async ids => new Map(ids.map(id => [id, flush(id)])),
+        matchesExportedFields: (note, record) => note.fields.Front.value === record.Front,
+        OneWayHistory: { open: async () => ({ get: () => ({Front:'Q'}), flush: noop }) }, operationJournalPath: () => 'journal',
         ExportOperationJournal: class { async confirmFiles() {} async prepare() {} observe() {} }, ExportRecovery: { open: () => ({ get: noop, records: () => [] }) },
         settingToData: async (_app, settings, fields_dict) => ({ fields_dict, custom_regexps: settings.CUSTOM_REGEXPS || {} }),
         checkAnkiNoteExistence: async ids => new Map(ids.map(id => [id, [...cards.values()].some(c => c.note === id)])),
-        checkWarmAnkiNoteExistence: async ids => new Map(ids.map(id => [id, true])), showAnkiProfileProblem: noop,
+        showAnkiProfileProblem: noop,
         isRecord: value => value !== null && typeof value === 'object' && !Array.isArray(value),
         parseExistingNoteSnapshot: row => row, parseExplicitLinkedField: noop, localizeExportError: x => x,
         auditRead: invoke, auditDeckForFile: noop, singleAuditDeck: noop, uiDiagnostic: (_text, message) => message,
@@ -139,10 +150,10 @@ async function fixture(allowDelete = false, schema = ['Front', 'Back'], scoped =
         sendExportBatches: allowDelete ? modules['export-batch'].sendExportBatches : async actions => { assert.equal(actions.length, 0); return { responses: [] } },
         verifyExistingNoteFieldWrites: noop, conflictingDeckDirective: noop, portableFileExportRules: noop,
     })
-    return { maintenance: modules['fast-scan'], register: modules['fast-scan'].registerFastScan, scan: modules['fast-scan'].scanVaultFast, preview: modules['fast-scan'].previewVaultExport,
+    return { state: modules['scan-state'], maintenance: modules['fast-scan'], register: modules['fast-scan'].registerFastScan, scan: modules['fast-scan'].scanVaultFast, preview: modules['fast-scan'].previewVaultExport,
         idle: modules['fast-scan'].waitForFastScanIdle, configuration: modules['cursor-card'].cursorConfiguration,
         delimitedRule: modules['delimited-rule'].delimitedRule, dialogs, plugin, calls, marked, plain, written, cards, reads, notices, regular,
-        journal, fragments, deleted, backups, MarkdownView: api.MarkdownView, State: modules['bidirectional-state'].BidirectionalState, archive: modules['archived-card'] }
+        files, paths, absent, journal, fragments, deleted, backups, MarkdownView: api.MarkdownView, State: modules['bidirectional-state'].BidirectionalState, archive: modules['archived-card'] }
 }
 
 test('ordinary export forces custom numbered/all markers again after restart, without exporting unchanged siblings or touching unmarked files', async () => {
@@ -177,7 +188,6 @@ test('ordinary export forces custom numbered/all markers again after restart, wi
 
 test('ordinary export stops on a disabled planning issue and continues its healthy neighbours when enabled', async () => {
     for (const [kind, message] of [
-        ['fieldConflict', 'Anki note 9, field “Front” needs review: no confirmed previous value is available. Choose the value in Preview Export.'],
         ['ankiRead', 'notesInfo did not return field Front of note 9'],
         ['format', 'note 9 has model Personal, expected Basic'],
     ]) {
@@ -196,21 +206,63 @@ test('ordinary export stops on a disabled planning issue and continues its healt
                 file.cardIssues?.some(issue => issue.id === 9 && issue.line === 3)))
             const notice = h.notices.at(-1)
             if (skip) {
-                assert.match(notice, /^Synchronization completed\.\nPaused reviews for 2 notes in Anki\./)
-                assert.match(notice, kind === 'fieldConflict' ? /Skipped 1 field/ : /Skipped 1 note/)
+                assert.match(notice, /^Paused reviews for 2 notes in Anki\./)
+                assert.match(notice, /Skipped 1 note/)
                 assert.doesNotMatch(notice, /No changes/)
             } else assert.doesNotMatch(notice, /Synchronization completed|No changes/)
         }
     }
 })
 
-test('completed export explains 37 skipped notes and 13 fields and audits the affected deck without changing either side', async () => {
+test('a late notesInfo error waits before writing healthy neighbours; fixing it restarts from current data', async () => {
+    for (const decision of ['skip', 'fixed', 'cancel']) {
+        let repaired = false, prompts = 0;
+        const h = await fixture(false, ['Front', 'Back'], false, (_notes, report, file) => {
+            if (!repaired) report(file.path, 'notesInfo did not return field Back of note 9')
+        }, true, async (_app, cards, _t, _audit, _syntax, actions) => {
+            prompts++
+            assert.deepEqual(h.written, [])
+            assert.equal(cards.length, 1)
+            assert.equal(cards[0].issue.code, 'anki-note-read')
+            if (decision === 'fixed') { repaired = true; actions.onFixed(cards[0]); return false }
+            if (decision === 'skip') { actions.onSkip(cards[0]); return true }
+            return false
+        })
+        const status = await h.scan(h.plugin())
+        assert.equal(prompts, 1)
+        assert.equal(status, decision === 'cancel' ? 'stopped' : 'completed', h.notices.join('\n'))
+        assert.deepEqual(h.written, decision === 'cancel' ? [] : [[701, 801]])
+    }
+})
+
+test('Skip this error type survives a Markdown autosave during review and resumes verified Anki writes', async () => {
+    let prompts = 0
+    const h = await fixture(false, ['Front', 'Back'], false, 'notesInfo did not return field Back of note 9',
+        true, async (_app, cards, _t, _audit, _syntax, actions) => {
+            assert.equal(++prompts, 1)
+            assert.deepEqual(h.written, [])
+            const path = h.plain.path
+            h.plain.text += '\n'
+            h.plain.stat.mtime++
+            h.plain.stat.size = h.plain.text.length
+            h.state.markModified(h.state.states.get(plugin), path)
+            actions.skipType('ankiRead')
+            actions.onSkip(cards[0], 'type')
+            return true
+        })
+    const plugin = h.plugin()
+    assert.equal(await h.scan(plugin), 'completed', h.notices.join('\n'))
+    assert.equal(prompts, 1)
+    assert.deepEqual(h.written, [[701, 801]])
+    assert.match(h.notices.at(-1), /Skipped 1 note/)
+    assert.equal(h.cards.get(901).suspended, false)
+})
+
+test('completed export summarizes exactly 37 skipped records and passes their context to the default-deck audit; 13 healthy neighbours are untouched', async () => {
     const h = await fixture(false, ['Front', 'Back'], false, (notes, report, plain) => {
         for (const { id, path } of notes) {
             if (path !== plain.path) continue
-            const message = id < 47 ? `notesInfo did not return field Back of note ${id}` :
-                `Anki note ${id}, field “Front” needs review: no confirmed previous value is available. Choose the value in Preview Export.`
-            report(path, message)
+            if (id < 47) report(path, `notesInfo did not return field Back of note ${id}`)
         }
     }, true)
     const allIds = Array.from({ length: 50 }, (_, i) => 10 + i)
@@ -226,12 +278,10 @@ test('completed export explains 37 skipped notes and 13 fields and audits the af
     assert.equal(status, 'completed', h.notices.join('\n'))
     assert.deepEqual(h.written, [])
     const message = h.notices.at(-1)
-    assert.match(message, /^Синхронизация завершена\.\nИзменений не внесено\./u)
-    assert.match(message, /Пропущено 37 записей\./u)
-    assert.match(message, /Пропущено 13 полей\./u)
-    assert.match(message, /Front/u)
-    assert.match(message, /общ|свер|подтвержд/u)
-    const fragment = h.fragments.at(-1), [audit] = fragment.children[1].children
+    assert.equal(message, 'Пропущено 37 записей из-за ошибок.')
+    const fragment = h.fragments.at(-1), [audit] = fragment.findClass('rudonium-notice-actions').children
+    assert.equal(fragment.findClass('rudonium-sync-summary-title').text, 'Изменений нет')
+    assert.equal(fragment.findClass('rudonium-status-row').attr.role, 'status')
     assert.deepEqual(audits, [])
     assert.equal(audit.text, 'Провести аудит')
     audit.onclick({ stopPropagation() {} })
@@ -239,6 +289,31 @@ test('completed export explains 37 skipped notes and 13 fields and audits the af
     assert.deepEqual(Array.from(audits[0].decks), ['Language::English'])
     assert.equal(audits[0].profile, 'Demo')
     assert.equal(audits[0].scopeSignature, 'same')
+})
+
+test('a finished one-way sync keeps Close and omits the audit command when no records were skipped', async () => {
+    const h = await fixture(false, ['Front', 'Back'], false, undefined, true)
+    const plugin = h.plugin()
+    plugin.settings.SKIP_SYNC_ERRORS = true
+    for (const title of ['Sync complete', 'No changes']) {
+        assert.equal(await h.scan(plugin), 'completed')
+        const notice = h.fragments.at(-1)
+        assert.equal(notice.findClass('rudonium-sync-summary-title').text, title)
+        assert.deepEqual(notice.findClass('rudonium-notice-actions').children.map(button => button.text), ['Close'])
+        if (title === 'No changes') assert.equal(notice.findClass('rudonium-status-text'), undefined)
+    }
+})
+
+test('an unrelated export failure without counted error records offers no deck audit or no-change headline', async () => {
+    const h = await fixture(false, ['Front', 'Back'], false, (_notes, report, file) =>
+        report(file.path, 'AnkiConnect timed out while reading other notes.'), true)
+    const plugin = h.plugin()
+    plugin.settings.SKIP_SYNC_ERRORS = true
+    assert.equal(await h.scan(plugin), 'failed')
+    const notice = h.fragments.at(-1)
+    assert.equal(notice.findClass('rudonium-sync-summary-title').text, 'Sync error')
+    assert.match(notice.findClass('rudonium-status-text').text, /AnkiConnect timed out/)
+    assert.deepEqual(notice.findClass('rudonium-notice-actions').children.map(button => button.text), ['Close'])
 })
 
 test('a concurrent export error stays visible alongside permitted skips and the audit action', async () => {
@@ -261,12 +336,12 @@ test('a concurrent export error stays visible alongside permitted skips and the 
     assert.deepEqual(Array.from(audits[0].decks), ['Language::English'])
 })
 
-test('ordinary export after updating the parser rechecks files from the v13 index exactly once', async () => {
+test('ordinary export after updating the parser rechecks files from the 0.16.12 index exactly once', async () => {
     const h = await fixture(), first = h.plugin()
     assert.equal(await h.scan(first), 'completed')
     const indexPath = [...h.journal.keys()].find(path => path.endsWith('fast-scan-index.json'))
     const savedIndex = JSON.parse(h.journal.get(indexPath))
-    savedIndex.version = 13
+    savedIndex.version = 14
     h.journal.set(indexPath, JSON.stringify(savedIndex))
 
     const restarted = h.plugin()
@@ -274,7 +349,7 @@ test('ordinary export after updating the parser rechecks files from the v13 inde
     h.reads.length = 0
     assert.equal(await h.scan(restarted), 'completed')
     assert.ok(h.reads.includes(h.plain.path), 'the old parser cached this file as unchanged')
-    assert.ok(JSON.parse(h.journal.get(indexPath)).version > 13)
+    assert.ok(JSON.parse(h.journal.get(indexPath)).version > 14)
 
     h.reads.length = 0
     assert.equal(await h.scan(restarted), 'completed')
@@ -448,6 +523,49 @@ test('ordinary one-way export executes the custom DELETE command using each of t
 })
 
 
+test('a deferred split editor lets unrelated Anki writes finish and protects IDs claimed in unsaved text', async () => {
+    for (const disputed of [false, true]) {
+        const h = await fixture(), plugin = h.plugin()
+        plugin.settings.SKIP_SYNC_ISSUES = { duplicateId: true, duplicateFirstField: true }
+        const independent = { ...h.marked, path: 'После проблемной заметки.md', text: '## Cards\n- After :: Valid\nPause\n<!--ID: 10 -->\n',
+            stat: {...h.marked.stat} }
+        independent.stat.size = independent.text.length
+        plugin.app.vault.getMarkdownFiles().push(independent)
+        h.cards.set(1001, {note: 10, ord: 0, suspended: false})
+        const original = 'Обычная заметка.\r\n'
+        h.plain.text = original
+        const editor = suffix => Object.assign(new h.MarkdownView(), {
+            file: h.plain, data: original, getMode: () => 'source',
+            getViewData: () => original.replace('\r\n', '\n') + suffix,
+            save: () => assert.fail('Conflicting drafts must never be saved automatically'),
+        })
+        plugin.app.workspace.getLeavesOfType = () => [
+            {view: editor(disputed ? '<!--ID: 7 -->' : 'черновик A')}, {view: editor('черновик Б')},
+        ]
+        await h.scan(plugin)
+        assert.ok(h.written.flat().includes(1001), h.notices.join('\n'))
+        assert.equal(h.cards.get(701).suspended, !disputed)
+        assert.equal(h.plain.text, original)
+        assert.equal(plugin.file_hashes[h.plain.path], undefined)
+        assert.ok(h.notices.join('\n').includes(h.plain.path))
+    }
+})
+
+test('multiple events from a verified write to one open file are distinct from an edit to another file', async () => {
+    // Desktop Obsidian may publish a vault modification and a subsequent editor refresh for the same write.
+    const h = await fixture(), plugin = h.plugin()
+    const { states, markModified } = h.state
+    h.register(plugin)
+    const state = states.get(plugin)
+    const start = state.scopeRevision
+    markModified(state, h.marked.path)
+    markModified(state, h.marked.path)
+    assert.equal(state.precedingScopeRevision, start)
+    markModified(state, h.plain.path)
+    markModified(state, h.marked.path)
+    assert.ok(state.precedingScopeRevision > start)
+})
+
 test('ordinary export detects an external space in the active saved file despite stale stats and absent events', async () => {
     const h = await fixture(), plugin = h.plugin()
     plugin.app.workspace.getActiveFile = () => h.plain
@@ -487,13 +605,13 @@ test('a plain active note is quiet in one-way scans and does not hide another fi
     plugin.app.workspace.getActiveViewOfType = () => view
     assert.equal(await h.scan(plugin), 'completed', h.notices.join('\n'))
     assert.equal(h.plain.text, buffer)
-    assert.equal(h.notices.at(-1), 'Checked 2 files.\nNo changes.')
+    assert.equal(h.notices.at(-1), 'No changes.')
     assert.equal(plugin.file_hashes[h.plain.path], hash(h.plain.text))
 
     edit(h.marked, h.marked.text.replace('<!--ID: 8', 'Pause\n<!--ID: 8'))
     buffer = 'Another ordinary edit.'
     assert.equal(await h.scan(plugin, false, true), 'completed', h.notices.join('\n'))
-    assert.equal(h.notices.at(-1), 'Checked 1 file.\nNo changes.')
+    assert.equal(h.notices.at(-1), 'No changes.')
     assert.deepEqual(h.written, [])
     assert.equal(await h.scan(plugin), 'completed', h.notices.join('\n'))
     assert.deepEqual(h.written, [[801]])
@@ -769,4 +887,266 @@ test('cache optimization rejects a profile switch during discovery of obsolete p
     const applying = h.maintenance.applyCacheOptimization(plugin, empty)
     plugin.settings.ACTIVE_SETUP_PROFILE = 'C'
     await assert.rejects(applying, /changed/)
+})
+
+
+test('paused single-direction audit reads under its owning scan, then releases the capability before writing', async () => {
+    let borrowed, reviewed = 0, release, inspecting;
+    const h = await fixture(false, ['Front', 'Back'], false, 'notesInfo did not return field Back of note 9',
+        true, async (_app, cards, _t, _audit, _syntax, actions) => {
+            assert.equal(cards.length, 1)
+            const signal = new AbortController().signal
+            const audit = actions.pausedAudit(cards[0], signal)
+            await new Promise(resolve => setImmediate(resolve))
+            assert.ok(inspecting)
+            assert.deepEqual(h.written, [])
+            release()
+            assert.equal(await audit, 'continue')
+            assert.equal(await inspecting, 17)
+            await assert.rejects(borrowed(plugin, async () => assert.fail('expired reader ran')), /longer available/)
+            actions.onSkip(cards[0])
+            return true
+        })
+    const plugin = h.plugin()
+    plugin.openPausedSyncAudit = async (deck, signal, target) => {
+        reviewed++
+        assert.equal(signal.aborted, false)
+        assert.equal(target.profile, 'Demo')
+        assert.equal(target.scopeSignature, 'same')
+        assert.equal(target.issue.kind, 'ankiRead')
+        assert.equal(target.issue.id, 9)
+        borrowed = target.read
+        inspecting = borrowed(plugin, async (revision, pathRevision, metadataRevision) => {
+            assert.equal(typeof revision(), 'number')
+            assert.equal(typeof pathRevision('plain.md'), 'number')
+            assert.equal(typeof metadataRevision(), 'number')
+            await new Promise(resolve => { release = resolve })
+            return 17
+        })
+        await assert.rejects(borrowed(plugin, async () => assert.fail('parallel reader ran')), /longer available/)
+        return 'continue'
+    }
+    const result = await h.scan(plugin)
+    assert.equal(result, 'completed', h.notices.join('\n'))
+    assert.equal(reviewed, 1)
+    assert.deepEqual(h.written, [[701, 801]])
+})
+
+test('audit and ordinary export find the same 17 orphan markers in 113 files on cold and warm runs', async () => {
+    const fs = require('node:fs')
+    const overlay = require('../Build/overlay-source.cjs')
+    const auditSource = fs.readFileSync(overlay.file('vault-sync-audit.ts'), 'utf8') + '\nexport { collectFileAudit }'
+    const auditModules = await load(['vault-sync-audit', 'card-export-diagnostics', 'anki-id-marker', 'markdown-pipeline', 'duplicate-markers'], {
+        authoredCardTagOverrides: noop, readRecoveryMarker: noop,
+    }, { 'vault-sync-audit': auditSource })
+    for (const auto of [true, false]) {
+        const decisions = []
+        const h = await fixture(false, ['Front', 'Back'], false, undefined, true, async (_app, cards, _t, _audit, _syntax, actions) => {
+            assert.equal(auto, false, 'automatic skips need no prompt')
+            for (const card of cards) {
+                decisions.push(card.issue.id)
+                actions.onSkip(card, 'record')
+            }
+            return true
+        })
+        const plugin = h.plugin()
+        plugin.settings.SKIP_SYNC_ISSUES = { marker: auto }
+        const groups = Array.from({ length: 7 }, () => [])
+        for (let i = 0; i < 17; i++) {
+            const id = 100 + i
+            const group = i % 7
+            groups[group].push('Ordinary prose', '<!--ID: ' + id + '-->', '')
+            if (i >= 7) h.absent.add(id)
+        }
+        const expected = []
+        for (let i = 0; i < 111; i++) {
+            const path = 'Sources/' + i + '.md'
+            const text = groups[i]?.join('\n') ?? 'Ordinary prose'
+            const file = { path, text, extension: 'md', stat: { ctime: 1, mtime: 1, size: text.length } }
+            h.files.push(file)
+            h.paths.add(path)
+            const markers = auditModules['duplicate-markers'].findIdMarkers(text)
+            const audit = await auditModules['vault-sync-audit'].collectFileAudit({
+                parseMarkdown: () => ({ global_tags: '', notes_to_edit: [], all_notes_to_add: [], auditNoteRanges: [] }),
+            }, { fields_dict: plugin.fields_dict, NOTE_REGEXP: /START/u, INLINE_REGEXP: /STARTI/u, EMPTY_REGEXP: /(?!)/gu },
+                { file, path, content: text, bullets: [] }, markers, new Map(), false, { bytes: 0, count: 0 }, {})
+            for (const row of audit.unparsedIds) {
+                assert.equal(row.formatIssue, undefined)
+                expected.push([row.path, row.line, row.id])
+            }
+        }
+        assert.equal(expected.length, 17)
+        for (let run = 0; run < 2; run++) {
+            decisions.length = 0
+            assert.equal(await h.scan(plugin), 'completed', h.notices.join('\n'))
+            const saved = [...h.journal].find(([path]) => path.endsWith('last-export-report.json'))
+            const report = JSON.parse(saved[1])
+            assert.equal(report.outcome, 'completed')
+            const actual = report.files.flatMap(file => (file.cardIssues ?? []).map(issue => {
+                assert.equal(issue.code, 'unmatched-id')
+                return [file.path, issue.line, issue.id]
+            }))
+            assert.deepEqual(actual.sort(), expected.sort())
+            assert.match(h.notices.at(-1), /Skipped 17 notes due to errors\./)
+            assert.deepEqual(decisions.sort((a, b) => a - b), auto ? [] : Array.from({ length: 17 }, (_, i) => i + 100))
+            assert.deepEqual(h.written, [[701, 801]], 'the healthy notes finish on the first run only')
+        }
+    }
+})
+
+test('primary marker repairs replan their shifted lines before syncing healthy neighbours', async () => {
+    class TFile {}
+    const prompts = [], profileChecks = []
+    const modules = await load(['export-review-ui', 'sync-issue-repair', 'sync-issue-repair-data',
+        'duplicate-markers', 'anki-id-marker', 'markdown-pipeline', 'linked-bullets', 'card-export-diagnostics'], {
+        TFile, MarkdownView: class {}, Modal: class {}, ReviewModal: class {}, Notice: class {},
+        uiFor: () => en => en, scanProfileFreeSettings: settings => settings,
+        requireExpectedAnkiProfile: async (_plugin, profile) => {
+            assert.equal(profile, 'Demo'); profileChecks.push(profile); return profile
+        },
+        settingToData: async () => ({}), editorPreviewMetadata: () => null, escapeRegex: raw => raw,
+        parsePortableMarkdown: async (_app, _data, _file, text) => ({
+            previewCandidates: modules['linked-bullets'].findLinkedBullets(text).map(row => ({
+                identifier: row.id, start: row.start, end: row.end,
+            })),
+        }),
+        hasPendingBidirectionalWrite: zero, hasPendingAnkiWrite: zero,
+    })
+    const review = async (_app, issues, _t, _audit, _syntax, actions) => {
+        // The record-review UI tests click this same primary action in its split button.
+        const card = issues[0]
+        prompts.push(Array.from(issues, row => [row.issue.id, row.issue.line]))
+        assert.equal(card.issue.code, 'unmatched-id')
+        assert.ok(prompts.length <= 2)
+        assert.deepEqual(h.written, [])
+        assert.equal(await actions.repair(card, new AbortController().signal, true), 'fixed')
+        actions.onFixed(card)
+        return false
+    }
+    const h = await fixture(true, ['Front', 'Back'], false, undefined, true, review,
+        modules['export-review-ui'].openExportIssueRepair, modules['sync-issue-repair-data'].MarkerRepairRun)
+    const source = ['Heading', '<!--ID: 100-->', 'Middle', '<!--ID: 101-->', 'Tail', ''].join('\r\n')
+    const repaired = ['Heading', 'Middle', 'Tail', ''].join('\r\n')
+    const file = Object.assign(new TFile(), {path: 'Guide.md', text: source, extension: 'md',
+        stat:{ctime:1,mtime:1,size:Buffer.byteLength(source)}})
+    h.files.push(file)
+    h.paths.add(file.path)
+    h.absent.add(100)
+    const plugin = h.plugin()
+    plugin.app.metadataCache = {getCache: () => null}
+    assert.equal(await h.scan(plugin), 'completed', h.notices.join('\n'))
+    assert.deepEqual(prompts, [[[100, 2], [101, 4]], [[101, 3]]])
+    assert.equal(file.text, repaired)
+    assert.ok(profileChecks.length >= 2)
+    assert.deepEqual(h.deleted, [])
+    assert.deepEqual(h.written, [[701, 801]])
+    assert.match(h.notices.at(-1), /ID markers removed in Obsidian: 2\./)
+    assert.doesNotMatch(h.notices.at(-1), /No changes/)
+})
+
+for (const onlyFile of [false, true]) test('bulk marker cleanup respects file scope across batches: ' + onlyFile, async () => {
+    class TFile {}
+    const profileChecks = []
+    const modules = await load(['export-review-ui', 'sync-issue-repair', 'sync-issue-repair-data',
+        'duplicate-markers', 'anki-id-marker', 'markdown-pipeline', 'linked-bullets', 'card-export-diagnostics'], {
+        TFile, MarkdownView: class {}, Modal: class {}, ReviewModal: class {}, Notice: class {},
+        uiFor: () => en => en, scanProfileFreeSettings: settings => settings,
+        requireExpectedAnkiProfile: async (_plugin, profile) => {
+            assert.equal(profile, 'Demo'); profileChecks.push(profile); return profile
+        },
+        settingToData: async () => ({}), editorPreviewMetadata: () => null, escapeRegex: raw => raw,
+        parsePortableMarkdown: async (_app, _data, _file, text) => ({
+            previewCandidates: modules['linked-bullets'].findLinkedBullets(text).map(row => ({
+                identifier: row.id, start: row.start, end: row.end,
+            })),
+        }),
+        hasPendingBidirectionalWrite: zero, hasPendingAnkiWrite: zero,
+    })
+    let decisions = 0
+    const review = async (_app, issues, _t, _audit, _syntax, actions) => {
+        decisions++
+        if (onlyFile && decisions === 2) {
+            assert.equal(issues[0].path, 'Z.md')
+            actions.onSkip(issues[0], 'record')
+            return true
+        }
+        assert.equal(decisions, 1)
+        await actions.repairMarkers(new AbortController().signal, onlyFile ? issues[0].path : undefined)
+        actions.onFixed(issues[0])
+        return false
+    }
+    const h = await fixture(true, ['Front','Back'], false, undefined, true, review, undefined, modules['sync-issue-repair-data'].MarkerRepairRun)
+    const paths = new Set(h.paths)
+    const add = (path, text, include) => {
+        const file = Object.assign(new TFile(), {path, text, extension:'md', stat:{ctime:1,mtime:1,size:text.length}})
+        h.files.push(file)
+        h.paths.add(path)
+        if (include) paths.add(path)
+        return file
+    }
+    const first = add('A.md', 'Q\n<!--ID: 100-->\n<!--ID: 101-->\nE', true)
+    for (let i = 0; i < 515; i++) add('Documents/' + i + '.md', 'Words', true)
+    const last = add('Z.md', 'T\n<!--ID: 102-->\nE', true)
+    const outside = add('Excluded.md', 'T\n<!--ID: 103-->\nE', false)
+    const plugin = h.plugin()
+    plugin.app.metadataCache = {getCache: () => null}
+    assert.equal(await h.scan(plugin, false, false, paths), 'completed', h.notices.join('\n'))
+    assert.equal(decisions, onlyFile ? 2 : 1)
+    assert.equal(first.text, 'Q\nE')
+    assert.equal(last.text, onlyFile ? 'T\n<!--ID: 102-->\nE' : 'T\nE')
+    assert.ok(outside.text.includes('ID: 103'))
+    assert.deepEqual(h.deleted, [])
+    assert.deepEqual(h.written, [[701, 801]])
+    assert.ok(h.notices.at(-1).includes('ID markers removed in Obsidian: ' + (onlyFile ? 2 : 3) + '.'), h.notices.join('\n'))
+    if (onlyFile) assert.match(h.notices.at(-1), /Skipped 1 note/)
+    assert.doesNotMatch(h.notices.at(-1), /No changes/)
+})
+
+test('one-way review and paused or standalone audit classify a damaged strict separator as a format error, preserving its dated ID', async () => {
+    const fs = require('node:fs')
+    const overlay = require('../Build/overlay-source.cjs')
+    const source = fs.readFileSync(overlay.file('vault-sync-audit.ts'), 'utf8') + '\nexport { collectFileAudit }'
+    const modules = await load(['vault-sync-audit', 'card-export-diagnostics', 'linked-bullets', 'card-format-presets',
+        'anki-id-marker', 'markdown-pipeline', 'duplicate-markers', 'anki'], {
+        authoredCardTagOverrides: noop, readRecoveryMarker: noop, Md5: { hashStr: hash },
+    }, {'vault-sync-audit': source, anki: 'export const invoke = () => {}'})
+    const rule = modules['card-format-presets'].standardKnowledgeExpression
+    const id = 1795150951806
+    const body = '- Казу4:: Сводчатые помещения внутри крепостных укреплений, защищённые от артиллерийского обстрела :: R'
+    const marker = '<!--ID: ' + id + ' | 2026-12-03-->'
+    for (const eol of ['\n', '\r\n']) {
+        const content = ['# Крепостные укрепления', body, marker, ''].join(eol)
+        const audit = async file => {
+            const bullets = modules['linked-bullets'].findLinkedBullets(content, false, {})
+            const markers = modules['duplicate-markers'].findIdMarkers(content)
+            const owners = new Map([[id, { name: 'Basic', fieldNames: new Set(['Front', 'Back']) }]])
+            const result = await modules['vault-sync-audit'].collectFileAudit({
+                parseMarkdown: () => ({ global_tags: '', notes_to_edit: [], all_notes_to_add: [], auditNoteRanges: [] }),
+            }, { fields_dict: { Basic: ['Front', 'Back'] }, custom_regexps: {Basic: rule},
+                NOTE_REGEXP: /START/u, INLINE_REGEXP: /STARTI/u, EMPTY_REGEXP: /(?!)/gu },
+                {file, path: file.path, content, bullets}, markers, owners, true, {bytes: 0, count: 0}, {})
+            assert.deepEqual(Array.from(result.unparsedIds, row => [row.id, row.line, row.endLine, row.formatIssue?.code]),
+                [[id, 2, 3, 'unrecognized-block']])
+            assert.equal(result.sources.length, 0)
+        }
+        let prompted = 0
+        const h = await fixture(false, ['Front','Back'], false, undefined, true, async (_app, rows, _t, _audit, _syntax, actions) => {
+            assert.deepEqual(Array.from(rows, ({issue}) => [issue.code, issue.id, issue.source.line, issue.source.endLine]),
+                [['unrecognized-block', id, 2, 3]])
+            await audit(h.plain)
+            prompted++
+            actions.onSkip(rows[0], 'record')
+            return true
+        })
+        const plugin = h.plugin()
+        plugin.settings.CUSTOM_REGEXPS = {Basic: rule}
+        plugin.settings.SKIP_SYNC_ISSUES = {format: false, marker: false}
+        h.plain.text = content
+        h.plain.stat.size = content.length
+        await audit(h.plain)
+        assert.equal(await h.scan(plugin), 'completed', h.notices.join('\n'))
+        assert.equal(prompted, 1)
+        assert.equal(h.plain.text, content)
+        assert.deepEqual(h.written, [[701, 801]])
+    }
 })

@@ -104,7 +104,7 @@ for(const format of ['page','block']) {
         h.values[extra]='Anki subsequently added a new value'
         assert.equal((await h.plan(await h.history('Profile'),next)).changes.size,0)
     })
-    test(format+': remote changes conflict with confirmed local removal; unconfirmed stale history cannot clear a field',async()=>{
+    test(format+': confirmed author removal clears a remotely edited field; unconfirmed history preserves it',async()=>{
         const h=await setup(format)
         const hist=await h.history('Profile')
         hist.apply([{id,modelName:model,fields:{[extra]:'Да'}}]) // A 0.9.5 receipt had no label ownership.
@@ -115,8 +115,8 @@ for(const format of ['page','block']) {
         await hist.flush()
         h.values[extra]='Concurrent remote edit'
         const result=await h.plan(await h.history('Profile'),removed)
-        assert.equal(result.changes.size,0); assert.equal(result.conflicts.length,1)
-        assert.equal(result.conflicts[0].name,extra)
+        assert.equal(result.conflicts.length,0)
+        assert.deepEqual({...Array.from(result.changes.values())[0][0].params.note.fields},{[extra]:''})
         assert.equal(h.values[extra],'Concurrent remote edit')
         const nowFrozen=h.source({},'After.md',[extra,'Shared'])
         assert.equal((await h.plan(hist,nowFrozen)).changes.size,0)

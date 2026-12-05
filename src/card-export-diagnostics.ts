@@ -6,7 +6,10 @@
  * Привязывает замечания экспорта к Markdown-файлу, исходному диапазону и идентификатору. Здесь
  * проверяют, какое сообщение и место в заметке получит пользователь.
  */
-import { explicitNoteEndLine } from './card-format-presets'
+import { findLinkedBullets } from './linked-bullets'
+import { customRegexpKey, matchCustomRegexps } from './custom-regexp-worker'
+import type { CustomRegexpOptions } from './custom-regexp-worker'
+import { currentCardExpression, isKnowledgeRule, remNoteExpression, standardKnowledgeExpression, explicitNoteEndLine, explicitNoteStartLine } from './card-format-presets'
 import { hasPageYamlIdText } from './page-frontmatter'
 import { activeCardMarkdown } from './archived-card'
 import { maskIdMarkerHtmlLiterals } from './id-marker-literals'
@@ -26,7 +29,7 @@ export { isDuplicateFirstFieldErrorMessage } from './anki-transport'
 
 export type ExportCardIssueCode =
     'mismatched-note-type' | 'missing-note-type' | 'unknown-note-type' | 'unrecognized-block' | 'missing-id' |
-    'unmatched-id' | 'duplicate-id' | 'duplicate-first-field' | 'unconfirmed-response' | 'protected-block' | 'conflicting-deck-directive' | 'field-conflict' | 'anki-note-read'
+    'unmatched-id' | 'duplicate-id' | 'duplicate-first-field' | 'unconfirmed-response' | 'protected-block' | 'conflicting-deck-directive' | 'field-conflict' | 'anki-note-read' | 'anki-only' | 'bidi-collision'
 
 export interface ExportCardIssue {
     code: ExportCardIssueCode
@@ -35,6 +38,7 @@ export interface ExportCardIssue {
     id?: number
     deck?: string
     source?: ExportCardLocation
+    fields?: readonly string[]
     duplicateOrigin?: 'anki' | 'batch'
     otherSource?: DuplicateSource
     ankiCandidates?: readonly DuplicateAnkiCandidate[]
@@ -71,6 +75,7 @@ interface InspectSource<T extends CardRange> {
     duplicateIds: ReadonlyMap<number, string>
     tableIdWarnings?: ReadonlyArray<{ id: number; line: number }>
     linkedRanges?: readonly CardRange[]
+    malformedLinks?: readonly MalformedLink[]
     deck?: string
     protectedSpans?: ReadonlyArray<readonly [number, number]>
     frontmatterEnd?: number
@@ -84,14 +89,15 @@ interface CardInspection<T extends CardRange> {
 
 export function isExportCardIssue(value: unknown): value is ExportCardIssue {
     if (!value || typeof value !== 'object') return false
-    const { code, line, message, id, deck, source, duplicateOrigin, otherSource, ankiCandidates } = value as Partial<ExportCardIssue>
-    return (code === 'field-conflict' || code === 'anki-note-read' || code === 'mismatched-note-type' || code === 'missing-note-type' || code === 'unknown-note-type' || code === 'unrecognized-block' ||
+    const { code, line, message, id, deck, source, duplicateOrigin, otherSource, ankiCandidates, fields } = value as Partial<ExportCardIssue>
+    return (code === 'anki-only' || code === 'bidi-collision' || code === 'field-conflict' || code === 'anki-note-read' || code === 'mismatched-note-type' || code === 'missing-note-type' || code === 'unknown-note-type' || code === 'unrecognized-block' ||
         code === 'missing-id' || code === 'unmatched-id' || code === 'duplicate-id' ||
         code === 'duplicate-first-field' || code === 'unconfirmed-response' || code === 'protected-block' ||
         code === 'conflicting-deck-directive') &&
         typeof line === 'number' && Number.isSafeInteger(line) && line > 0 && typeof message === 'string' &&
         (id === undefined || Number.isSafeInteger(id) && id > 0) &&
         (deck === undefined || typeof deck === 'string') &&
+        (fields === undefined || Array.isArray(fields) && fields.every(field => typeof field === 'string')) &&
         (duplicateOrigin === undefined || duplicateOrigin === 'anki' || duplicateOrigin === 'batch') &&
         (otherSource === undefined || otherSource !== null && typeof otherSource.path === 'string' &&
             Number.isSafeInteger(otherSource.line) && otherSource.line > 0 &&
@@ -116,6 +122,9 @@ function isDuplicateCandidate(value: DuplicateAnkiCandidate): boolean {
 export function exportCardIssueText(issue: ExportCardIssue, t: UiText): string {
     const id = issue.id
     switch (issue.code) {
+        case 'anki-only': return t(`The Anki note ${id ?? ''} has no Markdown source in this vault.`,
+            `У записи Anki ${id ?? ''} нет источника в этом хранилище.`)
+        case 'bidi-collision': return issue.message
         case 'mismatched-note-type':
         case 'field-conflict': return localizeExportError(issue.message, t)
         case 'anki-note-read': return t(issue.message, `Не удалось прочитать данные записи Anki ${id ?? ''}. Проверьте поля и тип записи.`)
@@ -128,7 +137,8 @@ export function exportCardIssueText(issue: ExportCardIssue, t: UiText): string {
             return t(issue.message, model ? `Тип записи «${model}» отсутствует в Anki. Проверьте настройки типов записей.` :
                 'Тип записи отсутствует в Anki. Проверьте настройки типов записей.')
         }
-        case 'unrecognized-block': return t(issue.message, 'Формат карточки не распознан. Проверьте её поля и закрывающий маркер.')
+        case 'unrecognized-block': return issue.message === separatorAdvice ? t(separatorAdvice,
+            'Строка карточки больше не соответствует правилу. Восстановите пробелы вокруг разделителя полей ::. Маркер ID и его дату можно оставить.') : t(issue.message, 'Формат карточки не распознан. Проверьте её поля и закрывающий маркер.')
         case 'unmatched-id': return issue.message === tableIdAdvice ? t(tableIdAdvice, 'ID находится в ячейке. Перенесите строку ID под таблицу.') : /^Damaged Anki ID marker/.test(issue.message)
             ? t(issue.message, `Повреждён маркер ID. Проверьте исходную карточку в Anki и исправьте маркер на ID: ${id ?? '…'}.`)
             : t(issue.message, `Карточка около ID ${id ?? '…'} не распознана. Проверьте разметку или регулярное выражение.`)
@@ -158,9 +168,7 @@ export function exportCardIssueText(issue: ExportCardIssue, t: UiText): string {
  * failures and verification errors after a write require explicit handling. */
 const modelMismatch = /^note (\d+) has model (.+), expected (.+)$/u
 
-export function exportPlanningIssue(message: string): { kind: 'fieldConflict' | 'ankiRead' | 'format'; code: ExportCardIssueCode; id: number } | undefined {
-    const field = fieldReviewIssue(message)
-    if (field) return { kind: 'fieldConflict', code: 'field-conflict', id: Number(field.id) }
+export function exportPlanningIssue(message: string): { kind: 'ankiRead' | 'format'; code: ExportCardIssueCode; id: number } | undefined {
     const model = modelMismatch.exec(message)
     if (model) return { kind: 'format', code: 'mismatched-note-type', id: Number(model[1]) }
     const match = /^(?:notesInfo returned invalid fields, tags or cards for note |notesInfo did not return field .+ of note )(\d+)$/u.exec(message)
@@ -190,6 +198,18 @@ export function localizeExportError(error: string, t: UiText): string {
     if (/could not be (?:opened|read)|could not read|missing\. Recheck|has moved or is missing/i.test(clean)) {
         return 'Не удалось открыть источник. Повторите проверку, чтобы обновить расположение карточки.'
     }
+    if (/export stopped before (?:submitting this file|creating new cards|saving the Anki IDs)/i.test(clean)) {
+        return 'Запись отложена до следующего запуска. Проверьте этот файл в отчёте о последнем экспорте.'
+    }
+    if (/editor changes have not reached|saved file differs from the editor/i.test(clean)) {
+        return 'Сохранённый файл отличается от текста в редакторе. Дождитесь сохранения и повторите синхронизацию.'
+    }
+    if (/Markdown changed without a file event/i.test(clean)) {
+        return 'Содержимое файла изменилось после проверки. Этот файл будет проверен заново при следующей синхронизации.'
+    }
+    if (/could not verify Anki ID ownership|Anki IDs could not be verified after files changed/i.test(clean)) {
+        return 'Не удалось проверить принадлежность ID во всех заметках. Сохраните изменения и повторите синхронизацию.'
+    }
     if (/frontmatter|invalid yaml/i.test(clean)) return 'Не удалось прочитать свойства YAML в начале файла.'
     if (/unsaved|editor has.*changes|editor changed|save editor changes/i.test(clean)) {
         return 'В редакторе остались несохранённые или конфликтующие правки. Сохраните их и повторите действие.'
@@ -214,7 +234,9 @@ export function localizeExportError(error: string, t: UiText): string {
     }
     if (/update desktop obsidian/i.test(clean)) return 'Обновите настольную версию Obsidian для безопасной записи файлов.'
     if (/invalid report format/i.test(clean)) return 'У сохранённого отчёта неизвестный формат.'
-    return uiDiagnostic(clean, t)
+    // Keep an unfamiliar diagnostic visible as plain text in the report instead of
+    // sending the user to the developer console without the reason for this file.
+    return uiDiagnostic(clean, t, 'Не удалось подтвердить экспорт. ' + clean)
 }
 
 function sourceLines(text: string): SourceLine[] {
@@ -302,7 +324,8 @@ export function typeInExplicitMatch(match: string, inline: boolean, syntax?: Dup
     if (!marker || !text.startsWith(marker)) return undefined
     const body = text.slice(marker.length)
     if (inline) return declaredInlineType(body)
-    return /^[ \t]*(?:\r\n?|\n)([^\r\n]+)(?:\r\n?|\n)/.exec(body)?.[1].trim() || undefined
+    const [opening, type] = text.split(/\r\n?|\n/u, 2)
+    return explicitNoteStartLine(opening, marker) ? type?.trim() || undefined : undefined
 }
 
 export function duplicateFirstFieldSlots(response: unknown, expectedLength: number): number[] {
@@ -386,6 +409,18 @@ const inlineIdTail = /^[ \t]*(<!--[ \t]*)?(ID[ \t]*:[ \t]*(\d+))(?=[ \t|]|-->|$)
 
 interface TableIdConflict { start: number; end: number; line: number; id: number }
 
+/** Offsets cover just the ID token, preserving neighbouring cells and Markdown. */
+export function tableMarkerTokens(row: string): Array<{id:number; start:number; end:number}> {
+    const visible = maskIdMarkerHtmlLiterals(row, true)
+    const tokens = /<!--[ \t]*ID:[^\r\n]*?-->|(?<=\|)[ \t]*ID:[^|\r\n]*/gu
+    const markers: Array<{id:number; start:number; end:number}> = []
+    for (const match of visible.matchAll(tokens)) {
+        const marker = parseAnkiIdMarker(match[0])
+        if (marker) markers.push({id:marker.id, start:match.index + marker.from, end:match.index + (marker.comment ? marker.to : marker.idTo)})
+    }
+    return markers
+}
+
 /** A formatter can move the entire ID marker into a table cell. Never infer which row owns it. */
 export function tableIdConflicts(text: string, protectedAt?: (offset: number) => boolean): TableIdConflict[] {
     if (!text.includes('ID:') || !/^[ \t]*\|[^\r\n]*?ID:[ \t]*\d/mu.test(text)) return []
@@ -401,12 +436,9 @@ export function tableIdConflicts(text: string, protectedAt?: (offset: number) =>
             const row = rows[index]
             if (!row.text.includes('ID:')) continue
             // HTML ID comments can follow existing cell content. A plain marker starts at a cell boundary.
-            const visible = maskIdMarkerHtmlLiterals(row.text, true)
-            const token = /<!--[ \t]*ID:[^\r\n]*?-->|(?<=\|)[ \t]*ID:[^|\r\n]*/gu
-            for (const match of visible.matchAll(token)) {
-                if (protectedAt?.(row.offset + match.index)) continue
-                const marker = parseAnkiIdMarker(match[0])
-                if (marker) result.push({ start: rows[header].offset, end: rows[stop - 1].end, line: row.line, id: marker.id })
+            for (const marker of tableMarkerTokens(row.text)) {
+                if (protectedAt?.(row.offset + marker.start)) continue
+                result.push({ start: rows[header].offset, end: rows[stop - 1].end, line: row.line, id: marker.id })
             }
         }
         header = stop - 1
@@ -421,6 +453,73 @@ export function mayHaveCardMarkers(text: string, syntax?: DuplicateMarkerSyntax)
     const inlineStart = syntax?.['Begin Inline Note'] ?? 'STARTI'
     return text.includes('ID:') || hasPageYamlIdText(text) || Boolean(start && text.includes(start) || inlineStart && text.includes(inlineStart)) ||
         damagedIdStart.test(text)
+}
+
+const separatorAdvice = 'The linked card no longer matches its rule. Restore the spaces around the field separator ::.'
+export interface MalformedLink {
+    id: number
+    start: number
+    end: number
+    issue: ExportCardIssue & { id: number; source: ExportCardLocation }
+}
+
+/** A date is metadata of the ID line. Diagnose the card above it using the rule for its owner. */
+export async function inspectLinkedSeparators(text: string, syntax: DuplicateMarkerSyntax | undefined,
+    expressions: Readonly<Record<string, string>>, ownerName?: (id: number) => string | undefined,
+    options?: CustomRegexpOptions): Promise<MalformedLink[]> {
+    if (!text.includes('ID:') || !/(?:[^\s:]::(?!:)|::[^\s:])/u.test(text) || !Object.values(expressions ?? {}).some(Boolean)) return []
+    const possible = findLinkedBullets(text, true, syntax, true).filter(bullet => bullet.separatorRepair)
+    if (!possible.length) return []
+    const problems: MalformedLink[] = []
+    const rules = [...new Set(Object.values(expressions).filter(Boolean))]
+    const strict = (rule: string) => isKnowledgeRule(rule) || rule === standardKnowledgeExpression
+    const acceptsOptionalSpacing = (rule: string) => currentCardExpression(rule) === remNoteExpression
+    const samples = possible.map(bullet => {
+        const owner = ownerName?.(bullet.id)
+        const candidates = owner ? [expressions[owner]].filter(Boolean) : rules
+        return {bullet, candidates, before: 0, after: 0}
+    })
+    // Test all user-defined expressions in one bounded worker job per file. A permissive
+    // rule accepting the original takes precedence when the model cannot be identified.
+    const custom = [...new Set(samples.flatMap(sample => sample.candidates))].filter(rule =>
+        !strict(rule) && !acceptsOptionalSpacing(rule) && rule.includes('::') && !rule.startsWith('@'))
+    let offset = 0
+    const lines: string[] = []
+    const matchesByRule = new Map<string, Set<number>>()
+    if (custom.length) {
+        for (const sample of samples) {
+            const {before, after} = sample.bullet.separatorRepair!
+            sample.before = offset
+            sample.after = offset + before.length + 1
+            offset = sample.after + after.length + 1
+            lines.push(before, after)
+        }
+        const patterns = custom.map(source => ({source, flags: 'gm'}))
+        const results = await matchCustomRegexps(lines.join('\n'), patterns, options)
+        const lengths = new Map<number, number>()
+        for (const {bullet, before, after} of samples) {
+            lengths.set(before, bullet.separatorRepair!.before.length)
+            lengths.set(after, bullet.separatorRepair!.after.length)
+        }
+        for (const pattern of patterns) {
+            const exact = new Set<number>()
+            const matches = results.get(customRegexpKey(pattern)) ?? []
+            for (const match of matches) if (lengths.get(match.index) === match[0].length) exact.add(match.index)
+            matchesByRule.set(pattern.source, exact)
+        }
+    }
+    for (const {bullet, candidates, before, after} of samples) {
+        if (ownerName && candidates.some(rule => acceptsOptionalSpacing(rule) || matchesByRule.get(rule)?.has(before))) continue
+        if (!candidates.some(rule => strict(rule) || matchesByRule.get(rule)?.has(after) && !matchesByRule.get(rule)?.has(before))) continue
+        const markerLine = bullet.markerLine!
+        const body = text.slice(bullet.start, bullet.end)
+        const line = markerLine - (body.match(/\n/g)?.length ?? 0)
+        const source = {line, endLine: markerLine, startColumn: 0, endColumn: body.length - body.lastIndexOf('\n') - 1,
+            digest: exportCardSourceDigest(body)}
+        problems.push({id: bullet.id, start: bullet.start, end: bullet.end,
+            issue: {code: 'unrecognized-block', id: bullet.id, line, source, message: separatorAdvice}})
+    }
+    return problems
 }
 
 export function inspectCardSources<T extends CardRange>(input: InspectSource<T>): CardInspection<T> {
@@ -447,6 +546,14 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
     const isSource = (offset: number) => isSourceRegion(offset) && !isComment(offset)
     const isAccepted = makeSpanLookup(ranges.map(range => [range.start, range.end]))
     const invalidBlocks: Array<[number, number]> = []
+    const broken = new Map((input.malformedLinks ?? []).map(link => [link.id, link]))
+    const overlapsBroken = makeSpanOverlap([...broken.values()].map(({start, end}) => [start, end]))
+    for (const range of ranges) if (range.identifier === undefined && overlapsBroken(range.start, range.end)) skippedNew.add(range)
+    for (const link of broken.values()) {
+        if (duplicateIds.has(link.id)) continue
+        issues.push(link.issue)
+        skippedIds.add(link.id)
+    }
     for (const conflict of input.tableIdWarnings ?? []) {
         issues.push({ code: 'unmatched-id', line: conflict.line, message: tableIdAdvice, id: conflict.id })
         skippedIds.add(conflict.id)
@@ -494,12 +601,12 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
         const trimmed = row.text.trim()
         const offset = row.offset + row.text.length - row.text.trimStart().length
         if (!trimmed || !isSource(offset) || /^(?:<!--|%%)/.test(trimmed)) continue
-        if (start && trimmed === start && !isAccepted(offset)) {
+        if (explicitNoteStartLine(row.text, start) && !isAccepted(offset)) {
             let after = index + 1
             let type: string | undefined
             while (after < rows.length) {
                 const next = rows[after].text.trim()
-                if (next === start || explicitNoteEndLine(rows[after].text, end, start)) break
+                if (explicitNoteStartLine(rows[after].text, start) || explicitNoteEndLine(rows[after].text, end, start)) break
                 if (type === undefined && next) type = next
                 after++
             }
@@ -635,8 +742,11 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
             if (before && markerStart - before.end <= 512 &&
                 /^(?:[ \t]*(?:\r\n?|\n)){0,2}[ \t]*$/.test(text.slice(before.end, markerStart))) predecessor = before
         }
-        if (!conflict && !accepted && !existingIds.has(marker.id) && !predecessor &&
+        // A valid source marker belongs to this vault even when its Anki note and its
+        // old parsing rule are both gone. Only heuristically detected damage needs context.
+        if (damagedMarkers.has(marker) && !conflict && !accepted && !existingIds.has(marker.id) && !predecessor &&
             !isAccepted(offset) && !isInvalidBlock(offset) && !rows[marker.line - 2]?.text.includes(' :: ')) continue
+        if (broken.get(marker.id)?.issue.source.endLine === marker.line && !conflict) continue
         if (conflict) {
             issues.push({ code: 'duplicate-id', line: marker.line, message: conflict, id: marker.id })
             skippedIds.add(marker.id)
@@ -648,7 +758,10 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
         } else if (!existingIds.has(marker.id)) {
             const linked = linkedRanges.get(marker.id)
             const linkedRange = linked && linked.start <= offset && offset < linked.end ? linked : undefined
-            issues.push(missingIssue(marker.id, marker.line, marker.column, accepted ?? linkedRange ?? predecessor))
+            const source = accepted ?? linkedRange ?? predecessor
+            if (source) issues.push(missingIssue(marker.id, marker.line, marker.column, source))
+            else issues.push({ code: 'unmatched-id', line: marker.line, id: marker.id,
+                message: `No card matched the Markdown near Anki ID ${marker.id}. Check the note type or remove the unused marker.` })
             skippedIds.add(marker.id)
         } else if (!accepted) {
             issues.push({ code: 'unmatched-id', line: marker.line,
@@ -667,7 +780,7 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
     }
     for (const [id, linked] of edits) {
         const conflict = duplicateIds.get(id)
-        if (!conflict && existingIds.has(id)) continue
+        if (!conflict && (existingIds.has(id) || broken.has(id))) continue
         const marker = `ID: ${id}`
         for (const range of linked) {
             const local = text.slice(range.start, range.end).lastIndexOf(marker)

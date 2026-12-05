@@ -7,7 +7,7 @@ import type MyPlugin from '../main'
 import type { UiText } from './interface-language'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 
-export type MigrationSource = 'yanki' | 'flashcards' | 'obsidian-to-anki' | 'deck-to-anki' | 'spaced-repetition' | 'anki-forge' | 'anki-bridge' | 'anki-ast-sync' | 'anki-exporter' | 'rudonium'
+export type MigrationSource = 'obsidanki' | 'yanki' | 'flashcards' | 'obsidian-to-anki' | 'deck-to-anki' | 'spaced-repetition' | 'anki-forge' | 'anki-bridge' | 'anki-ast-sync' | 'anki-exporter' | 'rudonium'
 export interface MigrationContext {
     syntax?: DuplicateMarkerSyntax
     source?: MigrationSource | 'auto'

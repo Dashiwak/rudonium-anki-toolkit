@@ -12,10 +12,12 @@ import { collectionDuplicateOptions } from './duplicate-preflight'
 import { isDuplicateFirstFieldErrorMessage } from './anki-transport'
 import { matchesConfirmedField, OneWayHistory, oneWayFieldDigest } from './oneway-history'
 import { BidirectionalState } from './bidirectional-state'
+import { readBidirectionalFieldRules } from './bidirectional-fields'
+import { readEditableAnkiField } from './bidirectional-markdown'
 import type { SyncRecord } from './bidirectional-state'
 
 export type AuditCardStatus = 'same' | 'obsidian-edit' | 'anki-edit' | 'conflict' | 'different' | 'unverified' |
-    'new' | 'ready' | 'duplicate' | 'blocked' | 'missing-anki' | 'missing-source' | 'other-deck' | 'outside-scope' |
+    'new' | 'ready' | 'duplicate' | 'duplicate-id' | 'blocked' | 'missing-anki' | 'missing-source' | 'untracked-anki' | 'other-deck' | 'outside-scope' |
     'pending-deletion' | 'unrecognized' | 'format'
 
 interface AuditNewNote {
@@ -43,6 +45,7 @@ export interface AuditCardRow {
     checkedNew?: boolean
     message?: string
     candidate?: AuditNewNote
+    otherSources?: readonly {path: string; line?: number}[]
 }
 
 export const auditCandidateByteLimit = 8 * 1024 * 1024
@@ -52,6 +55,41 @@ const auditBatchLimit = 25
 
 const unlinkedCards = new WeakMap<SyncAuditUnlinked, AuditUnlinkedCard[]>()
 const linkedRows = new WeakMap<SyncAuditResult, AuditCardRow[]>()
+const collisions = new WeakMap<SyncAuditResult, Map<number, string[]>>()
+const checkedCards = new WeakMap<SyncAuditResult, Map<AuditNewNote, AuditCardRow>>()
+
+export function auditCollisionFields(result: SyncAuditResult, id: number): readonly string[] | undefined {
+    return collisions.get(result)?.get(id)
+}
+
+export function auditFirstFieldDuplicates(result: SyncAuditResult): readonly AuditCardRow[] {
+    const groups = new Map<string, {path: string; line?: number; caption?: string}[]>()
+    if (result.ankiInventoryComplete && result.vaultInventoryComplete) for (const group of result.unlinked) {
+        for (const row of unlinkedCards.get(group) ?? []) {
+            if (!row.firstFieldKey) continue
+            const locations = groups.get(row.firstFieldKey) ?? []
+            locations.push({path: group.path, line: row.line, caption: row.caption})
+            groups.set(row.firstFieldKey, locations)
+        }
+    }
+    const local: AuditCardRow[] = []
+    for (const rows of groups.values()) if (rows.length > 1) {
+        local.push({ ...rows[0], status: 'duplicate', otherSources: rows.slice(1) })
+    }
+    return local.concat(Array.from(checkedCards.get(result)?.values() ?? []).filter(row => row.status === 'duplicate'))
+}
+
+export function rememberCheckedDuplicates(result: SyncAuditResult, rows: readonly AuditCardRow[]): boolean {
+    let checked = checkedCards.get(result)
+    if (!checked) checkedCards.set(result, checked = new Map())
+    let foundDuplicate = false
+    for (const row of rows) {
+        if (!row.checkedNew || !row.candidate || checked.has(row.candidate)) continue
+        checked.set(row.candidate, { ...row })
+        if (row.status === 'duplicate') foundDuplicate = true
+    }
+    return foundDuplicate
+}
 
 export function auditCardCaption(value: string | undefined): string | undefined {
     return value?.slice(0, 480).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 240) || undefined
@@ -92,6 +130,28 @@ export function auditLinkedRow(source: SyncAuditSource, status: AuditCardStatus)
 
 export function rememberAuditLinkedRows(result: SyncAuditResult, rows: AuditCardRow[]): void {
     linkedRows.set(result, rows)
+}
+
+/** Show only recorded Markdown locations for unreadable Anki notes. */
+export function auditReadSourceRows(result: SyncAuditResult, ids: ReadonlySet<number>): Map<number, SyncAuditSource[]> {
+    const byId = new Map<number, SyncAuditSource[]>()
+    const seen = new Set<string>()
+    const add = (row: Pick<AuditCardRow, 'id' | 'path' | 'line' | 'endLine' | 'markerLine'>) => {
+        if (row.id === undefined || !row.path || !ids.has(row.id)) return
+        const {id, path, line, endLine, markerLine} = row
+        const key = JSON.stringify([id, path, line, markerLine])
+        if (seen.has(key)) return
+        seen.add(key)
+        const sources = byId.get(id) ?? []
+        sources.push({id, path, line, endLine, markerLine})
+        byId.set(id, sources)
+    }
+    for (const row of linkedRows.get(result) ?? []) add(row)
+    for (const groups of [result.duplicateIds, result.outsideAnkiDeck, result.outsideObsidianScope]) {
+        for (const group of groups) if (ids.has(group.id)) for (const row of group.occurrences) add(row)
+    }
+    for (const row of result.unparsedIds) add(row)
+    return byId
 }
 
 export function classifyAuditDifference(difference: SyncAuditDifference,
@@ -144,23 +204,56 @@ export async function classifyAuditFieldChanges(plugin: MyPlugin, result: SyncAu
             OneWayHistory.open(adapter, `${parent}/one-way-history.json`, profile),
             BidirectionalState.open(adapter, `${parent}/bidirectional-sync.json`, profile),
         ])
+        const twoWayMode = plugin.settings?.BIDIRECTIONAL_SYNC === true
+        const rules = twoWayMode ? readBidirectionalFieldRules(plugin.settings.BIDIRECTIONAL_FIELDS) : []
+        const found = new Map<number, string[]>()
         for (const row of rows) {
             if (row.status !== 'different' || row.id === undefined || row.model === undefined) continue
             const change = fieldDifferences.get(row.id)
-            if (change) row.status = classifyAuditDifference(change, agreedBaseline(change, history.get(row.id, row.model)?.fields,
-                twoWay.get(row.id)))
+            if (!change) continue
+            const prior = history.get(row.id, row.model)?.fields
+            const record = twoWay.get(row.id)
+            row.status = classifyAuditDifference(change, agreedBaseline(change, prior, record))
+            if (row.status === 'conflict') row.status = 'different'
+            if (!twoWayMode || !change.complete || !record?.base || record.pending) continue
+            const names: string[] = []
+            const schema = plugin.fields_dict?.[row.model] ?? []
+            for (const field of change.fields) {
+                if (field.kind === 'missing' || field.actual === undefined) continue
+                const name = field.name
+                const role = name === 'Front' || schema[0] === name ? 'front' :
+                    name === 'Back' || schema[1] === name ? 'back' : undefined
+                const key = role ?? (`extra:${name}` as const)
+                if (record.unbasedFields?.includes(key)) continue
+                const rule = rules.find(item => item.model === row.model && item.field === name)
+                if (!role && ((rule && rule.direction !== 'both') || (!rule && record.namedFieldModel !== row.model))) continue
+                const base = role ? record.base[role] : record.base.extra?.[name]
+                if (base === undefined) continue
+                const receipt = role && record.pairReceipt?.model === row.model ? record.pairReceipt[role] : undefined
+                const common = prior?.[name]
+                if (common && (receipt ? receipt !== common : !matchesConfirmedField(common, base))) continue
+                if (receipt) {
+                    if (!matchesConfirmedField(receipt, field.expected) && !matchesConfirmedField(receipt, field.actual)) names.push(name)
+                } else {
+                    const local = readEditableAnkiField(field.expected, undefined, true)?.normalize('NFC')
+                    const remote = readEditableAnkiField(field.actual, undefined, true)?.normalize('NFC')
+                    if (local !== undefined && remote !== undefined && local !== remote &&
+                        local !== base.normalize('NFC') && remote !== base.normalize('NFC')) names.push(name)
+                }
+            }
+            if (names.length) { found.set(row.id, names); row.status = 'conflict' }
         }
+        collisions.set(result, found)
     } catch (error) {
         console.warn('[Rudonium Anki Toolkit] Не удалось прочитать историю полей для аудита', error)
     }
 }
 
-// Avoid allocating the searchable list for a closed disclosure. The two
-// missing-note groups already have their own list and actions in the audit.
+// Avoid allocating the searchable list for a closed disclosure.
 export function hasOtherAuditStatuses(result: SyncAuditResult): boolean {
     return !!((linkedRows.get(result)?.length ?? 0) || result.unlinked.length || result.duplicateIds.length ||
         result.outsideAnkiDeck.length || result.outsideObsidianScope.length || result.pendingDeletions.length ||
-        result.unparsedIds.length || result.unverifiedSourceIds.length)
+        result.unparsedIds.length || result.unverifiedSourceIds.length || result.ankiOnly.length || result.obsidianOnly.length)
 }
 
 export function auditCardRows(result: SyncAuditResult): AuditCardRow[] {
@@ -172,9 +265,10 @@ export function auditCardRows(result: SyncAuditResult): AuditCardRow[] {
         result.ankiProfile !== undefined && 'active' in result.ankiProfile &&
         (!result.ankiProfile.expected || result.ankiProfile.active === result.ankiProfile.expected)
     const groupFirstFields = new Map<string, number>()
-    if (complete) for (const group of result.unlinked) for (const card of unlinkedCards.get(group) ?? []) {
+    if (result.ankiInventoryComplete && result.vaultInventoryComplete) for (const group of result.unlinked) for (const card of unlinkedCards.get(group) ?? []) {
         if (card.firstFieldKey) groupFirstFields.set(card.firstFieldKey, (groupFirstFields.get(card.firstFieldKey) ?? 0) + 1)
     }
+    const checkedRows = checkedCards.get(result)
     let remaining = auditCandidateByteLimit
     let checkedCandidates = 0
     for (const group of result.unlinked) {
@@ -191,6 +285,8 @@ export function auditCardRows(result: SyncAuditResult): AuditCardRow[] {
                     checkedCandidates++
                 }
             }
+            const checked = candidate && checkedRows?.get(candidate)
+            if (checked) { rows.push({...checked}); continue }
             rows.push({ status: repeated ? 'duplicate' : 'new', path: group.path,
                 line: card?.line ?? (!cards && group.lines?.length === group.count ? group.lines[i] : undefined),
                 caption: card?.caption, model: card?.candidate?.modelName, candidate,
@@ -207,7 +303,8 @@ export function auditCardRows(result: SyncAuditResult): AuditCardRow[] {
     addGroup(result.outsideObsidianScope, 'outside-scope')
     for (const source of result.pendingDeletions) rows.push(auditLinkedRow(source, 'pending-deletion'))
     for (const source of result.unparsedIds) rows.push(auditLinkedRow(source, source.formatIssue ? 'format' : 'unrecognized'))
-    for (const item of result.ankiOnly) rows.push({ status: 'missing-source', id: item.id, model: item.modelName })
+    for (const item of result.ankiOnly) rows.push({ status: !item.metadataAvailable ? 'unverified' : item.markers.length ? 'missing-source' : 'untracked-anki',
+        id: item.id, model: item.modelName })
     for (const id of result.unverifiedSourceIds) rows.push({ status: 'unverified', id })
     return rows
 }

@@ -9,7 +9,7 @@ const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source)
 const load = name => stripTypeScriptTypes(readFileSync(overlay.file(name + '.ts'), 'utf8'), { mode: 'transform' })
 const presets = moduleUrl(load('card-format-presets'))
 const rules = moduleUrl(load('note-type-rules').replace("'./card-format-presets'", JSON.stringify(presets)))
-const { cardFormatPresets, pageCardExpression } = await import(presets)
+const { selectableCardFormats, knowledgeBulletExpression, pageCardExpression } = await import(presets)
 const { configuredModels, presetId, readRule, ruleProblem, withRule } = await import(rules)
 const t = en => en
 const fields = { Basic: ['Front', 'Back', 'Source'], Legacy: ['Question', 'Answer', 'Context'], Other: ['Front', 'Back'] }
@@ -54,10 +54,13 @@ test('upstream defaults for both selectors never create rules, with every combin
 
 test('rule validation rejects malformed patterns, conflicting assignments and stale fields', () => {
     const empty = readRule({}, 'Basic')
-    for (const preset of cardFormatPresets) {
+    for (const preset of selectableCardFormats) {
         assert.equal(presetId(preset.expression), preset.id)
         assert.equal(ruleProblem({}, fields, { ...empty, expression: preset.expression }, t), '')
     }
+    const savedKnowledge = withRule({}, { ...readRule({}, 'Basic'), expression: knowledgeBulletExpression })
+    assert.equal(presetId(readRule(savedKnowledge, 'Basic').expression), 'custom')
+    assert.equal(readRule(savedKnowledge, 'Basic').expression, knowledgeBulletExpression)
     assert.match(ruleProblem({}, fields, { ...empty, expression: '([' }, t), /Check the regular expression/)
     assert.match(ruleProblem({}, fields, { ...empty, expression: '^constant$' }, t), /capture group/)
     assert.match(ruleProblem({}, fields, { ...empty, file: 'removed-field' }, t), /Choose a field/)
@@ -84,4 +87,13 @@ test('optional display names are independent of the Anki model and disappear on 
     const keyed = withRule({}, { ...readRule({}, '__proto__'), name: 'Odd' })
     assert.equal(readRule(keyed, '__proto__').name, 'Odd')
     assert.equal(Object.getPrototypeOf(keyed.NOTE_TYPE_RULE_NAMES), Object.prototype)
+})
+
+test('standard expressions round-trip by ID and require only mandatory captures', async () => {
+    const { regexpTemplates } = await import(presets)
+    for (const preset of regexpTemplates) {
+        const rule = { ...readRule({}, 'Basic'), expression:preset.expression }
+        assert.equal(presetId(readRule(withRule({},rule), 'Basic').expression), preset.id)
+        assert.equal(!!ruleProblem({}, {Basic:['F','B']}, rule, t), preset.template.required === 3)
+    }
 })

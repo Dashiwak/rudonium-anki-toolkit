@@ -2,8 +2,10 @@
  * Точка входа Obsidian. При подключении новой команды проверьте регистрацию в onload, загрузку
  * сохранённых настроек и освобождение обработчиков при выгрузке плагина.
  */
+import { renderSkippedResult } from './src/skipped-result-ui'
+import { defaultResultSeconds, type SkippedResultDisplay } from './src/status-notice'
 import { uiFor } from './src/interface-language'
-import { checkAnkiOnlyBeforeSync, openAuditForExportIssue, openCompletedSyncAudit, type CompletedSyncAuditContext, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'
+import { checkAnkiOnlyBeforeSync, openAuditForExportIssue, openCompletedSyncAudit, openPausedSyncAudit, type PausedAuditTarget, type CompletedSyncAuditContext, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'
 import { registerPageMigrationCommand } from './src/page-migration-ui'
 import { registerSupportCommand } from './src/interface-settings-ui'
 import { registerFrozenFieldsCommand } from './src/frozen-fields-ui'
@@ -20,9 +22,11 @@ import { registerOpenCardInAnki } from './src/card-open-anki'
 import multimatch from 'multimatch'
 import { importUpstreamSettings } from './src/sync-profiles'
 import { pauseForMigration } from './src/plugin-migration'
+import { hasUnownedAnkiSetup } from './src/anki-profile'
 import { refreshNoteTypes } from './src/note-type-refresh'
 import { registerSetupCommand } from './src/first-connection'
 import type { CursorCardTarget } from './src/cursor-card'
+import { registerRuleChangeRecovery } from './src/rule-lifecycle'
 import { openDuplicateIdReview, previewVaultExport, registerFastScan, savePluginDataInOrder, scanVaultFast, withFastScanReadLock } from './src/fast-scan'
 import { registerCardSourceLinks } from './src/card-source-links'
 import { Notice, Plugin, addIcon } from 'obsidian'
@@ -64,8 +68,16 @@ function invalidPluginData(settings?: unknown): Error {
 
 export default class RudoniumAnkiPlugin extends Plugin {
 
+    renderSkippedResult(display: SkippedResultDisplay): () => void {
+        return renderSkippedResult(this, display)
+    }
+
     openCompletedSyncAudit(context: CompletedSyncAuditContext): Promise<void> {
         return openCompletedSyncAudit(this, context)
+    }
+
+    openPausedSyncAudit(deck: string | undefined, signal: AbortSignal, target?: PausedAuditTarget) {
+        return openPausedSyncAudit(this, deck, signal, target)
     }
 
     readonly matchIgnoredPaths = multimatch
@@ -73,6 +85,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
 	declare settings: PluginSettings
     checkSetupProfile?: (verified: string) => void
     openProfileSetup?: () => void
+    isProfileSetupOpen?: () => boolean
 	note_types: string[] = []
 	fields_dict: Record<string, string[]> = {}
 	added_media: string[]
@@ -100,10 +113,12 @@ export default class RudoniumAnkiPlugin extends Plugin {
 			REQUIRE_ANKI_PROFILE: false,
 			SYNC_CHANGE_HISTORY: false,
             SYNC_CHANGE_HISTORY_LIMIT: 1000,
+            SYNC_RESULT_AUTO_CLOSE: true,
+            SYNC_RESULT_SECONDS: defaultResultSeconds,
 			BIDIRECTIONAL_SYNC: false,
 			BIDIRECTIONAL_PREVIEW: false,
 			BIDIRECTIONAL_CONFLICT_POLICY: "latest",
-			SKIP_SYNC_ERRORS: true,
+			SKIP_SYNC_ERRORS: false,
 			INTERFACE_LANGUAGE: "en",
 			PAGE_ID_LOCATION: "yaml",
 			COLLAPSE_ANKI_IDS: false,
@@ -158,7 +173,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
         return { data, settings: data.settings, media: data["Added Media"], hashes: data["File Hashes"], fields: data.fields_dict }
     }
 
-    async loadSettings(): Promise<PluginSettings> {
+    async loadSettings(importedUpstream = false): Promise<PluginSettings> {
         const saved = await this.readSavedData()
         const defaults = await this.getDefaultSettings()
         if (!saved) {
@@ -191,8 +206,12 @@ export default class RudoniumAnkiPlugin extends Plugin {
         this.fields_dict = saved.fields
         this.added_media = saved.media
         this.file_hashes = saved.hashes
-        return { ...defaults, ...options, Syntax: { ...defaults.Syntax, ...syntax },
+        const settings = { ...defaults, ...options, Syntax: { ...defaults.Syntax, ...syntax },
             Defaults: { ...defaults.Defaults, ...values, Tag: tag } }
+        if (importedUpstream && !saved.settings.QUICK_START_STATUS && !settings.EXPECTED_ANKI_PROFILE && hasUnownedAnkiSetup({
+            settings, file_hashes: saved.hashes, added_media: saved.media,
+        })) settings.QUICK_START_STATUS = 'pending'
+        return settings
     }
 
     async loadAddedMedia(): Promise<string[]> {
@@ -281,7 +300,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
     }
 
     private async loadRudonium(): Promise<void> {
-        if (await pauseForMigration(this, () => this.startRudonium())) return
+        if (await pauseForMigration(this, (closed, imported) => this.startRudonium(closed, imported))) return
         await this.startRudonium()
     }
 
@@ -289,17 +308,18 @@ export default class RudoniumAnkiPlugin extends Plugin {
     private rudoniumStopped = false
     private starting?: Promise<void>
 
-    private async startRudonium(): Promise<void> {
+    private async startRudonium(migrationClosed?: AbortSignal, importedUpstream = false): Promise<void> {
         if (this.rudoniumStopped || this.rudoniumInitialized) return
-        this.starting ??= this.initializeRudonium().finally(() => { this.starting = undefined })
+        this.starting ??= this.initializeRudonium(migrationClosed, importedUpstream).finally(() => { this.starting = undefined })
         await this.starting
     }
 
-    private async initializeRudonium(): Promise<void> {
+    private async initializeRudonium(migrationClosed?: AbortSignal, importedUpstream = false): Promise<void> {
         if (this.rudoniumStopped) return
 
         try {
-            this.settings = await this.loadSettings()
+            this.settings = await this.loadSettings(importedUpstream)
+            if (importedUpstream && this.settings.QUICK_START_STATUS === 'pending') await this.saveAllData()
         } catch (error) {
             if (this.rudoniumStopped) return
             if (error instanceof Error && error.name === 'InvalidRudoniumPluginData') throw error
@@ -309,8 +329,9 @@ export default class RudoniumAnkiPlugin extends Plugin {
         if (this.rudoniumStopped) return
         this.note_types = Object.keys(this.settings.CUSTOM_REGEXPS)
         registerFastScan(this, (deck, repair) => { void openAuditForExportIssue(this, deck, repair) }, () => refreshNoteTypes(this),
-            scheduled => checkAnkiOnlyBeforeSync(this, scheduled))
-        registerSetupCommand(this, task => withFastScanReadLock(this, task), () => this.rudoniumStopped)
+            (scheduled, onSkipped) => checkAnkiOnlyBeforeSync(this, scheduled, onSkipped))
+        registerRuleChangeRecovery(this, action => withFastScanReadLock(this, action))
+        registerSetupCommand(this, task => withFastScanReadLock(this, task), () => this.rudoniumStopped, migrationClosed)
         registerCardPreview(this)
         registerSupportCommand(this)
         registerPageMigrationCommand(this)
@@ -341,7 +362,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
 		})
         addIcon('rudonium-anki-sync', ANKI_ICON)
         this.addRibbonIcon('rudonium-anki-sync', uiFor(this.settings)('Rudonium — Sync vault with Anki', 'Rudonium — Синхронизировать хранилище с Anki'),
-            () => this.scanVault())
+            () => this.scanVault()).classList.add('rudonium-ribbon-action')
         this.rudoniumInitialized = true
     }
 

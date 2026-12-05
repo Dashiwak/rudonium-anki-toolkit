@@ -324,3 +324,15 @@ test('migrating a foreign file with an unexplained retired YAML property require
     assert.match(item.reason,/rudonium-id/)
     assert.equal(router.inspectMigrationFile(file, '# Plain\nThe word rudonium-id.', automatic),undefined)
 })
+
+test("Obsidanki accepts only a decimal note ID shared with the vault ownership index", () => {
+    const source = { ...automatic, source: "obsidanki" };
+    for (const [literal, parsed] of [["1e3",1000],["0x10",16],["123-del","123-del"]]) {
+        const text = yaml("deck: Main\r\nanki-id: "+literal+"\r\n", { deck:"Main", "anki-id":parsed }, "A");
+        assert.equal(router.inspectMigrationFile(file,text,source).status,"review");
+        if (literal === "123-del") assert.deepEqual([...router.foreignMigrationIds(text)],[123]);
+    }
+    const text = yaml('deck: Main\r\n"anki-id": "123" # origin\r\n',{deck:"Main","anki-id":"123"},"A");
+    assert.equal(router.inspectMigrationFile(file,text,source).id,123);
+    assert.deepEqual([...router.foreignMigrationIds(text)],[123]);
+});

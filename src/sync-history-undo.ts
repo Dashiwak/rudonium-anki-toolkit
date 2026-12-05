@@ -56,8 +56,9 @@ function cardOffset(text: string, card: string, id: number, plugin: MyPlugin): n
 }
 
 async function undoMarkdown(plugin: MyPlugin, row: SyncHistoryRow, markPending: () => Promise<void>, t: UiText): Promise<void> {
-    if (row.undo.kind !== 'markdown') throw changed(t)
+    if (!row.noteId || row.undo?.kind !== 'markdown') throw changed(t)
     const { before, after } = row.undo
+    const id = row.noteId
     const { vault, workspace } = plugin.app
     const file = vault.getAbstractFileByPath(row.path)
     if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md') throw changed(t)
@@ -70,22 +71,22 @@ async function undoMarkdown(plugin: MyPlugin, row: SyncHistoryRow, markPending: 
     }
     const current = await vault.read(file)
     guard()
-    if (row.undoState === 'pending' && cardOffset(current, before, row.noteId, plugin) !== undefined) return
-    if (cardOffset(current, after, row.noteId, plugin) === undefined) throw changed(t)
+    if (row.undoState === 'pending' && cardOffset(current, before, id, plugin) !== undefined) return
+    if (cardOffset(current, after, id, plugin) === undefined) throw changed(t)
     await markPending()
     await requireExpectedAnkiProfile(plugin, row.profile)
     await vault.process(file, text => {
         guard()
-        const start = cardOffset(text, after, row.noteId, plugin)
+        const start = cardOffset(text, after, id, plugin)
         if (start === undefined) throw changed(t)
         return text.slice(0, start) + before + text.slice(start + after.length)
     })
-    if (cardOffset(await vault.read(file), before, row.noteId, plugin) === undefined) throw changed(t)
+    if (cardOffset(await vault.read(file), before, id, plugin) === undefined) throw changed(t)
 }
 
 async function undoRemote(plugin: MyPlugin, row: SyncHistoryRow, markPending: () => Promise<void>, t: UiText): Promise<void> {
     const { undo, noteId: id } = row
-    if (undo.kind === 'markdown') throw changed(t)
+    if (!id || !undo || undo.kind === 'markdown') throw changed(t)
     const fields = row.fields ?? []
     const tags = undo.kind === 'tags' ? [...undo.added, ...undo.removed] : []
     const request = undo.kind === 'fields' ? updateNoteFields(id, Object.fromEntries(fields.map(f => [f.name, f.before]))) :

@@ -6,25 +6,25 @@
  * Проверяет соединение и открывает быстрый старт. Различайте недоступность Anki, выбор профиля и
  * отсутствие настроенных форматов при переходе между экранами.
  */
-import { Modal, Notice, Setting, setIcon } from 'obsidian'
+import { Modal, Setting, setIcon } from 'obsidian'
 import type MyPlugin from '../main'
-import { AnkiProfileError, checkPinnedAnkiProfile, profileProblemText, readActiveAnkiProfile } from './anki-profile'
+import { connectAnkiProfileSelection, dismissProfileDialogs } from './anki-profile-ui'
+import { AnkiProfileError, checkPinnedAnkiProfile, hasUnownedAnkiSetup, profileProblemText, readActiveAnkiProfile, readAnkiProfiles } from './anki-profile'
 import { readAnkiDeckKind } from './anki-study-state'
 import { copyBlock } from './copy-block'
 import { installModalLayout } from './modal-layout'
+import { confirmDialog } from './dialog-confirmation'
+import { addStatusIcon, showStatusNotice } from './status-notice'
 import { rememberGroup, saveSettingsLayout } from './settings-layout'
 import { readNoteTypeSchema, updatedChoices } from './note-type-refresh'
 import { auditRead } from './sync-audit'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
-import { needsFormatSetup } from './first-run-formats'
 import { documentationBaseUrl } from './plugin-identity'
 import { renderQuickStartNoteTypeRules } from './note-type-rule-ui'
-import { applyRuleSettings } from './note-type-rules'
+import { applyRuleSettings, configuredModels, needsFormatSetup } from './note-type-rules'
+import { reviewRuleChanges } from './rule-lifecycle'
 import type { RuleSettings } from './note-type-rules'
-
-// Exposed by the Obsidian host; the pinned legacy SDK has no declaration for it.
-declare const activeWindow: Window
 
 export interface FirstConnectionSchema {
     names: string[]
@@ -34,6 +34,7 @@ export interface FirstConnectionSchema {
 interface Connection extends FirstConnectionSchema {
     profile: string
     decks: string[]
+    profiles?: string[]
 }
 
 export interface ProfileSetup {
@@ -109,14 +110,33 @@ async function checkedAnkiRead<T>(profile: string, signal: AbortSignal | undefin
     finally { if (!signal?.aborted) await checkPinnedAnkiProfile(profile, signal) }
 }
 
-export async function inspectFirstConnection(signal?: AbortSignal): Promise<Connection> {
-    const profile = await readActiveAnkiProfile(signal)
+async function availableProfiles(signal?: AbortSignal): Promise<string[] | undefined> {
+    try { return await readAnkiProfiles(signal) }
+    catch (error) {
+        if (!(error instanceof AnkiProfileError) || error.reason !== 'profileList') throw error
+        // Older versions of AnkiConnect may only report the active collection.
+    }
+}
+
+export async function inspectFirstConnection(signal?: AbortSignal, selectFirst?: (name: string) => Promise<void>): Promise<Connection> {
+    const listed = selectFirst ? await availableProfiles(signal) : undefined
+    const first = listed?.[0]
+    let profile: string
+    if (first && selectFirst) {
+        // At the profile picker no deck or schema can be inspected until a collection is open.
+        await selectFirst(first)
+        await checkPinnedAnkiProfile(first, signal)
+        profile = first
+    } else profile = await readActiveAnkiProfile(signal)
     return checkedAnkiRead(profile, signal, async () => {
         const decks = await decksFromAnki(signal)
         const { names, fields } = await readNoteTypeSchema(performance.now() + 20000, signal)
-        return { profile, decks, names, fields }
+        const profiles = selectFirst ? listed : await availableProfiles(signal)
+        return { profile, decks, names, fields, profiles }
     })
 }
+
+class SavedSetupWithPendingCards extends Error {}
 
 class ConnectionChanged extends Error {
     constructor(message: string, readonly russian: string) { super(message) }
@@ -182,6 +202,8 @@ type Status = 'checking' | 'offline' | 'problem' | 'connected'
 
 class FirstConnectionModal extends Modal {
     private connection?: Connection
+    private mismatchedConnection?: Connection
+    private openingProfile?: string
     private draft?: SetupDraft
     private controller?: AbortController
     private closeRuleEditor?: () => void
@@ -189,11 +211,49 @@ class FirstConnectionModal extends Modal {
     private busy = false
     private closed = false
     private message = ''
+    private initialDeck = ''
+    private prompting = false
+    private writing = false
+    private receipt?: string
+    private receiptWarning = false
+    private readonly lifetime = new AbortController()
 
-    constructor(private readonly plugin: MyPlugin, private readonly t: UiText, private readonly save: Save,
-        private readonly firstRun: boolean, private readonly savePreference: (dismiss: boolean) => Promise<void>) { super(plugin.app) }
+    constructor(private readonly plugin: MyPlugin, private readonly t: UiText, private readonly save: Save) {
+        super(plugin.app)
+    }
+
+    private get collectionDraftChanged(): boolean {
+        return !!this.draft && (this.draft.deck !== this.initialDeck ||
+            JSON.stringify(this.draft.rules) !== JSON.stringify(this.draft.originalRules))
+    }
+
+    close(): void {
+        if (this.writing || this.openingProfile || this.prompting || this.closed) return
+        if (this.receipt !== undefined || !this.collectionDraftChanged) { this.dispose(); return }
+        void this.confirmLoss(false).then(accepted => { if (accepted) this.dispose() })
+    }
+
+    dispose(): void { if (!this.closed) super.close() }
+
+    private async confirmLoss(switching: boolean): Promise<boolean> {
+        if (this.prompting || this.closed) return false
+        const { t } = this
+        this.prompting = true
+        try {
+            return await confirmDialog(this.app, t, {
+                title: switching ? t('Change Anki profile?', 'Сменить профиль Anki?')
+                    : t('Discard Quick Start changes?', 'Отменить изменения быстрого старта?'),
+                message: switching ? t('Choosing a different collection will discard the deck and rule edits for this profile.',
+                    'При выборе другой коллекции несохранённые изменения колоды и правил этого профиля будут потеряны.')
+                    : t('The deck and rules are saved together.', 'Колода и правила сохраняются вместе.'),
+                accept: switching ? t('Choose profile', 'Выбрать профиль') : t('Discard changes', 'Не сохранять'),
+                cancel: t('Keep editing', 'Продолжить редактирование'), destructive: true, signal: this.lifetime.signal,
+            })
+        } finally { this.prompting = false }
+    }
 
     onOpen(): void {
+        this.modalEl.classList.add('rudonium-quick-start-window')
         this.titleEl.setText(this.t('Quick Start', 'Быстрый старт'))
         installModalLayout(this, this.t)
         this.contentEl.classList.add('rudonium-quick-start')
@@ -202,6 +262,7 @@ class FirstConnectionModal extends Modal {
 
     onClose(): void {
         this.closed = true
+        this.lifetime.abort()
         this.controller?.abort()
         this.closeRuleEditor?.()
         saveSettingsLayout(this.contentEl, this.plugin)
@@ -219,7 +280,10 @@ class FirstConnectionModal extends Modal {
         catch (error) {
             if (!controller.signal.aborted) {
                 const { t } = this
-                if (error instanceof AnkiProfileError) {
+                if (error instanceof SavedSetupWithPendingCards) {
+                    this.receiptWarning = true
+                    this.receipt = error.message
+                } else if (error instanceof AnkiProfileError) {
                     this.state = error.reason === 'unreachable' ? 'offline' : 'problem'
                     this.message = this.state === 'offline' ? t(
                         'Start desktop Anki, then check the connection again. If Anki is already open, check that AnkiConnect is enabled.',
@@ -241,15 +305,26 @@ class FirstConnectionModal extends Modal {
         }
     }
 
-    private checkConnection(): void {
+    private checkConnection(switchTo?: string): void {
         if (this.busy || this.closed) return
         this.state = 'checking'
+        this.mismatchedConnection = undefined
+        this.openingProfile = switchTo
         void this.act(async signal => {
-            const connection = await inspectFirstConnection(signal)
+            if (switchTo) {
+                try { await connectAnkiProfileSelection(this.plugin, switchTo, signal) }
+                finally { this.openingProfile = undefined }
+            }
+            const firstSetup = !switchTo && !this.connection && this.plugin.settings.QUICK_START_STATUS === 'pending' &&
+                !this.plugin.settings.EXPECTED_ANKI_PROFILE && hasUnownedAnkiSetup(this.plugin)
+            const connection = await inspectFirstConnection(signal, firstSetup
+                ? name => connectAnkiProfileSelection(this.plugin, name, signal, true) : undefined)
             if (signal.aborted) return
+            if (switchTo && connection.profile !== switchTo) throw new AnkiProfileError('changed', switchTo, connection.profile)
             const settings = this.plugin.settings
             if (settings.REQUIRE_ANKI_PROFILE && settings.EXPECTED_ANKI_PROFILE &&
                 settings.EXPECTED_ANKI_PROFILE !== connection.profile) {
+                this.mismatchedConnection = connection
                 throw new AnkiProfileError('mismatch', settings.EXPECTED_ANKI_PROFILE, connection.profile)
             }
             const previous = this.connection
@@ -263,6 +338,9 @@ class FirstConnectionModal extends Modal {
             const preferred = sameCollection && existing.originalDeck === choice.deck ? existing.deck : choice.deck
             const deck = connection.decks.includes(preferred) ? preferred :
                 connection.decks.includes('Default') ? 'Default' : connection.decks[0]
+            if (!sameCollection || existing.originalDeck !== choice.deck || !connection.decks.includes(this.initialDeck)) {
+                this.initialDeck = deck
+            }
             this.draft = { deck, originalDeck: choice.deck, originalOwner: owner,
                 rules: reuseRules ? existing.rules : rules, originalRules: reuseRules ? existing.originalRules : rules }
             if (existing && ((!reuseRules && existing.rules !== existing.originalRules) ||
@@ -272,19 +350,32 @@ class FirstConnectionModal extends Modal {
             }
             this.connection = connection
             this.state = 'connected'
+        }).then(() => {
+            if (switchTo && !this.closed) {
+                this.contentEl.querySelector<HTMLSelectElement>('.rudonium-profile-select')?.focus({ preventScroll: true })
+            }
         })
     }
 
-    private showStartupPreference(parent: HTMLElement): void {
-        if (!this.firstRun && this.plugin.settings.QUICK_START_STATUS !== 'dismissed') return
-        const label = parent.createEl('label', { cls: 'rudonium-first-run-preference' })
-        const checkbox = label.createEl('input', { attr: { type: 'checkbox' } })
-        checkbox.checked = this.plugin.settings.QUICK_START_STATUS === 'dismissed'
-        checkbox.disabled = this.busy
-        label.createSpan({ text: this.t('Don’t show Quick Start automatically', 'Не показывать быстрый старт автоматически') })
-        checkbox.onchange = () => {
-            const dismiss = checkbox.checked
-            void this.act(() => this.savePreference(dismiss))
+    private renderProfileChoice(parent: HTMLElement, connection: Connection): void {
+        const { t } = this
+        const row = parent.createEl('label', { cls: 'rudonium-quick-profile' })
+        row.createSpan({ text: t('Anki profile', 'Профиль Anki'), cls: 'rudonium-profile-label' })
+        if (!connection.profiles) {
+            row.createEl('strong', { text: connection.profile })
+            row.createSpan({ text: profileProblemText(new AnkiProfileError('profileList'), t), cls: 'rudonium-text-muted' })
+            return
+        }
+        const list = row.createEl('select', { cls: 'rudonium-profile-select', attr: { 'aria-label': t('Anki profile', 'Профиль Anki') } })
+        for (const name of new Set([...connection.profiles, connection.profile])) list.createEl('option', { value: name, text: name })
+        list.value = connection.profile
+        list.disabled = this.busy
+        list.onchange = async () => {
+            const requested = list.value
+            list.value = connection.profile
+            if (requested === connection.profile || !connection.profiles?.includes(requested) || this.busy || this.closed || this.prompting) return
+            if (this.collectionDraftChanged && !await this.confirmLoss(true)) return
+            this.checkConnection(requested)
         }
     }
 
@@ -294,79 +385,118 @@ class FirstConnectionModal extends Modal {
         this.closeRuleEditor = undefined
         saveSettingsLayout(contentEl, this.plugin)
         contentEl.empty()
+        if (this.receipt !== undefined) {
+            const status = contentEl.createDiv({ cls: 'rudonium-status-row', attr: { role: 'status' } })
+            addStatusIcon(status, this.receiptWarning ? 'warning' : 'success')
+            const message = status.createDiv({ cls: 'rudonium-status-text' })
+            message.createEl('strong', { text: t('Setup saved', 'Настройки сохранены') })
+            message.createDiv({ text: this.receipt })
+            const footer = contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+            const done = footer.createEl('button', { text: t('Done', 'Готово'), cls: 'mod-cta',
+                attr: { type: 'button', 'data-rudonium-close-action': 'true' } })
+            done.onclick = () => this.dispose()
+            done.focus()
+            return
+        }
         const titles = {
-            checking: t('Checking Anki connection…', 'Проверяем соединение с Anki…'),
+            checking: this.openingProfile ? t(`Opening “${this.openingProfile}” in Anki…`, `Открываем профиль «${this.openingProfile}» в Anki…`)
+                : t('Checking Anki connection…', 'Проверяем соединение с Anki…'),
             offline: t('No connection to Anki', 'Нет соединения с Anki'),
             problem: t('Could not complete the connection check', 'Не удалось завершить проверку соединения'),
             connected: t('Connected to Anki', 'Соединение с Anki установлено'),
         }
         const status = contentEl.createDiv({ cls: ['rudonium-connection-status', 'is-' + state],
             attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' } })
-        setIcon(status.createSpan({ attr: { 'aria-hidden': 'true' } }),
-            { checking: 'loader', offline: 'circle-x', problem: 'circle-alert', connected: 'circle-check' }[state])
+        if (state === 'checking') setIcon(status.createSpan({ attr: { 'aria-hidden': 'true' } }), 'loader')
+        else addStatusIcon(status, state === 'connected' ? 'success' : state === 'problem' ? 'warning' : 'error')
         const body = status.createDiv()
         body.createEl('strong', { text: titles[state] })
-        if (state === 'checking') return
+        if (state === 'checking') {
+            const footer = contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+            const cancel = footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } })
+            cancel.disabled = !!this.openingProfile
+            cancel.onclick = () => this.close()
+            return
+        }
+        const available = state === 'connected' ? connection : state === 'problem' ? this.mismatchedConnection : undefined
+        if (available) this.renderProfileChoice(contentEl, available)
+        let apply: (() => void) | undefined
+        let label = t('Save Setup', 'Сохранить настройки')
         if (state === 'connected' && connection && draft) {
             const form = contentEl.createEl('fieldset', { cls: 'rudonium-first-connection-form' })
+            form.createEl('legend', { text: t('Synchronization settings', 'Настройки синхронизации'), cls: 'rudonium-sr-only' })
             form.disabled = this.busy
-            form.createEl('legend', { text: t(`Anki profile · ${connection.profile}`, `Профиль Anki · ${connection.profile}`) })
             new Setting(form).setName(t('Deck', 'Колода')).addDropdown(list => {
                 for (const deck of connection.decks) list.addOption(deck, deck)
                 list.setValue(draft.deck).onChange(deck => { draft.deck = deck })
             })
             this.closeRuleEditor = renderQuickStartNoteTypeRules(form, this.plugin, connection.fields,
                 () => draft.rules, rules => { draft.rules = rules })
-            if (this.message) {
-                form.createEl('p', { text: this.message, attr: { role: 'status' } })
+            if (this.writing || this.message) {
+                form.createEl('p', { text: this.writing && this.busy ? t('Saving settings…', 'Сохраняем настройки…') : this.message,
+                    attr: { role: 'status' } })
             }
-            const actions = form.createDiv({ cls: 'modal-button-container' })
-            actions.createEl('button', { text: t('Save Setup', 'Сохранить настройки'), cls: 'mod-cta' }).onclick =
-                () => void this.act(async signal => {
-                    await this.save(connection, draft, signal)
-                    if (!this.closed) this.close()
-                })
+            apply = () => this.store(() => this.act(async signal => {
+                await this.save(connection, draft, signal)
+                if (this.closed || signal.aborted) return
+                const models = configuredModels(this.plugin.settings, connection.fields)
+                this.receipt = models.length ? t(models.length === 1 ? 'Anki note type: ' : 'Anki note types: ',
+                    models.length === 1 ? 'Тип записи Anki: ' : 'Типы записей Anki: ') + models.join(', ')
+                    : t(`Deck: ${draft.deck}. No note-type rules selected.`, `Колода: ${draft.deck}. Правила типов записей не выбраны.`)
+            }))
         } else {
             if (this.message) body.createEl('p', { text: this.message })
-            const actions = contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-connection-actions'] })
-            const retry = actions.createEl('button', { text: t('Check Connection', 'Проверить соединение'), cls: 'mod-cta' })
-            retry.disabled = this.busy
-            retry.onclick = () => this.checkConnection()
+            label = t('Check Connection', 'Проверить соединение')
+            apply = () => this.checkConnection()
             const guide = contentEl.createEl('details')
             rememberGroup(guide, this.plugin, 'quick-start-connection-help')
             guide.createEl('summary', { text: t('Set up AnkiConnect', 'Как настроить AnkiConnect') })
             addAnkiConnectGuide(guide, t)
         }
-        this.showStartupPreference(contentEl)
         const links = contentEl.createDiv({ cls: 'rudonium-quick-start-links' })
         links.createEl('a', { text: t('Quick Start guide', 'Руководство по быстрому старту'),
             attr: { href: documentationBaseUrl + t('en', 'ru') + '/quick-start.md' } })
+        const footer = contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const primary = footer.createEl('button', { text: label, cls: 'mod-cta' })
+        primary.disabled = this.busy
+        primary.onclick = apply
+        const cancel = footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } })
+        cancel.disabled = this.writing && this.busy
+        cancel.onclick = () => this.close()
+    }
+
+    private store(action: () => Promise<void>): void {
+        if (this.busy || this.writing || this.closed) return
+        this.writing = true
+        void action().finally(() => { this.writing = false })
     }
 }
 
-function open(plugin: MyPlugin, t: UiText, save: Save, firstRun: boolean, savePreference: (dismiss: boolean) => Promise<void>): void {
+function open(plugin: MyPlugin, t: UiText, save: Save): void {
     if (running.has(plugin)) return
     if (!registeredCleanup.has(plugin)) {
         plugin.register(() => {
-            running.get(plugin)?.close()
+            running.get(plugin)?.dispose()
             registeredCleanup.delete(plugin)
         })
         registeredCleanup.add(plugin)
     }
-    const modal = new FirstConnectionModal(plugin, t, save, firstRun, savePreference)
+    const modal = new FirstConnectionModal(plugin, t, save)
     running.set(plugin, modal)
     modal.open()
 }
 
 type SetupLock = (task: () => Promise<void>) => Promise<void>
 
-export function registerSetupCommand(plugin: MyPlugin, withLock: SetupLock, stopped: () => boolean): void {
+export function registerSetupCommand(plugin: MyPlugin, withLock: SetupLock, stopped: () => boolean, migrationClosed?: AbortSignal): void {
+    plugin.isProfileSetupOpen = () => running.has(plugin)
     plugin.openProfileSetup = () => openSetup(plugin, withLock)
     plugin.checkSetupProfile = active => {
         const settings = plugin.settings
         const owner = setupOwner(settings)
-        if (owner && owner !== active) {
-            plugin.openProfileSetup?.()
+        // A vault with export history and no recorded owner needs an explicit choice.
+        // Merely opening another Anki collection must never adopt that collection.
+        if ((owner && owner !== active) || (!owner && Object.keys(plugin.file_hashes ?? {}).length > 0)) {
             throw new AnkiProfileError('setup', owner, active)
         }
         if (!settings.ACTIVE_SETUP_PROFILE && !needsFormatSetup(settings, plugin.fields_dict)) {
@@ -375,38 +505,25 @@ export function registerSetupCommand(plugin: MyPlugin, withLock: SetupLock, stop
             settings.ACTIVE_SETUP_PROFILE = active
             void plugin.saveAllData().catch(error => {
                 if (settings.ACTIVE_SETUP_PROFILE === active) delete settings.ACTIVE_SETUP_PROFILE
-                new Notice(uiDiagnostic(error, uiFor(settings)))
+                showStatusNotice(uiDiagnostic(error, uiFor(settings)), uiFor(settings), 'error')
             })
         }
     }
-    // AnkiConnect does not send profile-change events. Recheck when the user
-    // returns from Anki, and independently at operation entry before any writes.
-    let focusRead = 0
-    const onFocus = async () => {
-        const request = ++focusRead
-        if (stopped() || running.has(plugin)) return
-        let active: string
-        try { active = await readActiveAnkiProfile() } catch { return }
-        if (request !== focusRead || stopped() || running.has(plugin)) return
-        if (plugin.settings.REQUIRE_ANKI_PROFILE && plugin.settings.EXPECTED_ANKI_PROFILE !== active) return
-        try { plugin.checkSetupProfile?.(active) }
-        catch (error) { if (!(error instanceof AnkiProfileError) || error.reason !== 'setup') throw error }
-    }
-    if (typeof activeWindow !== 'undefined') plugin.registerDomEvent(activeWindow, 'focus', () => { void onFocus() })
     plugin.addCommand({ id: 'ankiconnect-first-run', name: uiFor(plugin.settings)('Quick Start', 'Быстрый старт'),
         callback: () => openSetup(plugin, withLock) })
-    plugin.app.workspace.onLayoutReady(() => {
+    const openWhenReady = () => {
         if (!stopped() && !registeredCleanup.has(plugin) && needsFormatSetup(plugin.settings, plugin.fields_dict)) {
             openSetup(plugin, withLock)
-        } else if (!stopped() && !needsFormatSetup(plugin.settings, plugin.fields_dict) && plugin.settings.QUICK_START_STATUS !== 'dismissed') {
-            void onFocus()
         }
+    }
+    plugin.app.workspace.onLayoutReady(() => {
+        if (migrationClosed && !migrationClosed.aborted) migrationClosed.addEventListener('abort', openWhenReady, { once: true })
+        else openWhenReady()
     })
 }
 
 export function installFirstRunSetting(container: HTMLElement, plugin: MyPlugin, withLock: SetupLock, redraw: () => void): void {
-    // Switches detected on return from Anki may open the wizard over an existing
-    // settings tab. Its old deck and note-type controls must be rebuilt on save.
+    // Refresh visible deck and note-type controls after a new profile is saved.
     settingsRefresh.set(plugin, () => { if (container.isConnected) redraw() })
     const t = uiFor(plugin.settings)
     new Setting(container).setName(t('Quick Start', 'Быстрый старт'))
@@ -417,7 +534,7 @@ export function installFirstRunSetting(container: HTMLElement, plugin: MyPlugin,
 
 export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => void): void {
     const t = uiFor(plugin.settings)
-    const first = needsFormatSetup(plugin.settings, plugin.fields_dict) || plugin.settings.QUICK_START_STATUS === 'dismissed'
+    dismissProfileDialogs(plugin)
     open(plugin, t, (connection, draft, signal) => withLock(async () => {
         if (signal.aborted) return
         await verifyFirstConnection(connection, draft.deck, signal)
@@ -454,6 +571,9 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
                 BIDIRECTIONAL_FIELDS: choice.directions, FOLDER_DECKS: choice.folderDecks ?? {},
                 FOLDER_DEFAULT_DECKS: choice.forceFolderDefaults })
         }
+        const applyReviewedRules = edited ? await reviewRuleChanges(plugin, draft.originalRules,
+            { ...draft.originalRules, ...updates }, connection.fields, signal, connection.profile, switching) : undefined
+        signal.throwIfAborted()
         const previousSettings = { ...settings }
         const previousMedia = plugin.added_media
         const previousHashes = plugin.file_hashes
@@ -479,17 +599,8 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
             settings.Defaults.Deck = previousDeck
             throw error
         }
-        const refresh = redraw ?? settingsRefresh.get(plugin)
-        refresh?.()
-    }), first, dismiss => withLock(async () => {
-        const settings = plugin.settings
-        const before = settings.QUICK_START_STATUS
-        settings.QUICK_START_STATUS = dismiss ? 'dismissed' : 'pending'
-        try { await plugin.saveAllData() }
-        catch (error) {
-            if (before === undefined) delete settings.QUICK_START_STATUS
-            else settings.QUICK_START_STATUS = before
-            throw error
-        }
+        try { await applyReviewedRules?.() }
+        catch (error) { throw new SavedSetupWithPendingCards(uiDiagnostic(error, t)) }
+        finally { (redraw ?? settingsRefresh.get(plugin))?.() }
     }))
 }

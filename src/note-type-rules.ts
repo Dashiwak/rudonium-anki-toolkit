@@ -3,8 +3,24 @@
  * Читает и сохраняет правила формата и полей для модели Anki. При миграции старых настроек
  * учитывается выбор первого поля, который старый плагин подставлял по умолчанию.
  */
-import { currentCardExpression, cardFormatPresets, isHeadingFormat, sectionCardExpression, pageCardExpression } from './card-format-presets'
+import { currentCardExpression, selectableCardFormats, isHeadingFormat, sectionCardExpression, pageCardExpression } from './card-format-presets'
 import type { UiText } from './interface-language'
+
+import type { PluginSettings } from './interfaces/settings-interface'
+
+type FormatSettings = Pick<PluginSettings, 'QUICK_START_STATUS' | 'CUSTOM_REGEXPS' | 'FILE_LINK_FIELDS' |
+    'CONTEXT_FIELDS' | 'NOTE_TYPE_RULE_MODELS'>
+
+export function needsFormatSetup(settings: FormatSettings, fields: Readonly<Record<string, readonly string[]>>): boolean {
+    if (settings.QUICK_START_STATUS === 'pending') return true
+    if (settings.QUICK_START_STATUS === 'complete' || settings.QUICK_START_STATUS === 'dismissed') return false
+
+    // Profiles saved before Quick Start tracked completion already contain their Anki models.
+    // An empty regexp for a known model is valid: the user may be using START/END.
+    return !Object.keys(fields).length && !Object.keys(settings.CUSTOM_REGEXPS ?? {}).length &&
+        !Object.keys(settings.FILE_LINK_FIELDS ?? {}).length && !Object.keys(settings.CONTEXT_FIELDS ?? {}).length &&
+        !settings.NOTE_TYPE_RULE_MODELS?.length
+}
 
 type Strings = Record<string, string>
 export interface RuleSettings {
@@ -47,7 +63,7 @@ export function configuredModels(settings: RuleSettings, fields: Record<string, 
 }
 
 export function presetId(expression: string): string {
-    return cardFormatPresets.find(item => item.expression === currentCardExpression(expression))?.id ?? 'custom'
+    return selectableCardFormats.find(item => item.expression === currentCardExpression(expression))?.id ?? 'custom'
 }
 
 export function customExpressionProblem(expression: string, t: UiText): string {
@@ -57,10 +73,20 @@ export function customExpressionProblem(expression: string, t: UiText): string {
     return ''
 }
 
+/** The first, empty alternative always succeeds. Captures can be counted without
+ * running the user's expression against any text on the UI thread. */
+export function ruleCaptureCount(expression: string): number {
+    new RegExp(expression, 'gm')
+    return (new RegExp('(?:)|(?:' + expression + ')', 'm').exec('')?.length ?? 1) - 1
+}
+
 export function ruleProblem(settings: RuleSettings, fields: Record<string, string[]>, rule: NoteTypeRule, t: UiText): string {
     if (!Object.prototype.hasOwnProperty.call(fields, rule.model)) return t('Refresh note types and select a current model.', 'Обновите типы записей и выберите существующий тип.')
     const names = fields[rule.model]
     if ([rule.file, rule.context].some(value => value && !names.includes(value))) return t('Choose a field from this note type.', 'Выберите поле из этого типа записи.')
+    const required = selectableCardFormats.find(preset => preset.expression === rule.expression)?.template?.required
+    if (required && names.length < required) return t(`This template requires ${required} fields. This note type has ${names.length}.`,
+        `Для шаблона требуется полей: ${required}. В этом типе записи: ${names.length}.`)
     if (isHeadingFormat(rule.expression) && names.length < 2) return t('A page card needs two fields.', 'Для карточки-страницы нужны два поля.')
     if (rule.expression && Object.entries(settings.CUSTOM_REGEXPS ?? {}).some(([model, expression]) =>
         model !== rule.model && currentCardExpression(expression) === currentCardExpression(rule.expression))) {
@@ -69,10 +95,7 @@ export function ruleProblem(settings: RuleSettings, fields: Record<string, strin
     if (rule.expression && !isHeadingFormat(rule.expression)) {
         if (rule.expression.length > 65536) return t('The expression exceeds 65,536 characters.', 'Длина выражения превышает 65 536 символов.')
         try {
-            new RegExp(rule.expression, 'gm')
-            // The empty first branch always wins. Count captures without running user code on the UI thread.
-            const empty = new RegExp('(?:)|(?:' + rule.expression + ')', 'm').exec('')
-            if (!empty || empty.length < 2) return t('Add a capture group for the first Anki field.', 'Добавьте группу захвата для первого поля Anki.')
+            if (!ruleCaptureCount(rule.expression)) return t('Add a capture group for the first Anki field.', 'Добавьте группу захвата для первого поля Anki.')
         } catch (error) {
             return t('Check the regular expression. ', 'Проверьте регулярное выражение. ') + String(error)
         }

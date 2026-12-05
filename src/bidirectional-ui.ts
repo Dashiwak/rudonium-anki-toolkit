@@ -6,9 +6,9 @@
  * Показывает различия по полям и выбранное направление. Подтверждённые пользователем решения
  * передаются исполнителю синхронизации вместе с контекстом предпросмотра.
  */
-import { showSyncResultNotice } from './sync-result-notice'
-import { checkedCount } from './sync-outcome'
-import { Modal, Notice } from 'obsidian'
+import { addStatusIcon, showStatusNotice, type StatusKind } from './status-notice'
+import { checkedCount, issueKinds } from './sync-outcome'
+import { Modal } from 'obsidian'
 import type { App } from 'obsidian'
 import { openAuditAnkiNote, openAuditSource, renderFieldComparison } from './sync-difference-ui'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
@@ -28,6 +28,8 @@ export interface BidirectionalPreviewChange {
     decision: BidirectionalSide | 'merge' | 'conflict'
     merged?: string
     reviewReason?: string
+    collision?: boolean
+    skipByDefault?: boolean
     recommendedSide?: BidirectionalSide
     canChooseDirection?: boolean
     canSkip?: boolean
@@ -55,6 +57,8 @@ export interface BidirectionalPreview {
     profile: string
     scopeLabel: string
     scanned: number
+    showResult?: (message: string, kind: StatusKind, audit?: () => void) => void
+    resultNeedsReview?: () => boolean
     auditSkippedResult?: () => (() => void) | undefined
     previewNewCard?: () => Promise<void>
     mountPreference?: (container: HTMLElement) => () => void
@@ -85,6 +89,7 @@ class BidirectionalPreviewModal extends Modal {
     private readonly directionButtons = new Set<HTMLButtonElement>()
     private removePreference?: () => void
     private closed = false
+    private exit?: HTMLButtonElement
     private applied = false
     private busy = false
 
@@ -113,7 +118,8 @@ class BidirectionalPreviewModal extends Modal {
                 counts[change.decision]++
                 if (change.decision === 'conflict' || change.canChooseDirection || change.canSkip) editable.set(change.key, change)
                 if (change.decision !== 'conflict') continue
-                if (change.recommendedSide && (!change.allowedSide || change.allowedSide === change.recommendedSide)) {
+                if (change.skipByDefault) this.choices.set(change.key, 'skip')
+                else if (change.recommendedSide && (!change.allowedSide || change.allowedSide === change.recommendedSide)) {
                     this.choices.set(change.key, change.recommendedSide)
                 }
                 // Pauses are independently applicable. All conflicting text fields of a note are committed together.
@@ -134,7 +140,6 @@ class BidirectionalPreviewModal extends Modal {
             this.contentEl.createEl('p', { text: t('Apply Sync remembers the checked values for the next sync.', 'Кнопка «Применить синхронизацию» сохранит проверенные значения для следующей сверки.') })
         }
         showIssues(this.contentEl, preview.issues ?? [], t)
-        const status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
         let submit: HTMLButtonElement | undefined
         const update = () => {
             const totals = { ...counts, skip: 0 }
@@ -175,14 +180,18 @@ class BidirectionalPreviewModal extends Modal {
                 this.showRows(details, skipped, update)
             }
         }
-        const actions = this.contentEl.createDiv({ cls: 'modal-button-container' })
         if (preview.previewNewCard) {
             const open = preview.previewNewCard
-            const button = actions.createEl('button', { text: t('Preview new card at cursor', 'Новая карточка под курсором…') })
+            const button = this.contentEl.createEl('button', { text: t('Preview new card at cursor', 'Новая карточка под курсором…') })
             this.controls.push(button)
             button.onclick = () => void this.navigate(button, open)
         }
-        submit = apply ? actions.createEl('button', { text: t('Apply Sync', 'Применить синхронизацию'), cls: 'mod-cta' }) : undefined
+        const status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
+        const actions = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        submit = apply ? actions.createEl('button', { text: t('Apply Sync', 'Применить синхронизацию'), cls: 'mod-cta', attr: { type: 'button' } }) : undefined
+        this.exit = actions.createEl('button', { text: apply ? t('Cancel', 'Отмена') : t('Close', 'Закрыть'),
+            attr: { type: 'button', 'data-rudonium-close-action': 'true' } })
+        this.exit.onclick = () => this.close()
         update()
         if (submit && apply) submit.onclick = () => {
             if (submit.disabled) return
@@ -261,6 +270,7 @@ class BidirectionalPreviewModal extends Modal {
         const section = parent.createEl('section')
         const decisions = { anki: 'Anki → Obsidian', obsidian: 'Obsidian → Anki', conflict: t('Conflict', 'Конфликт'), merge: t('Merge both sides', 'Объединить обе версии') }
         const heading = section.createEl('strong', { text: `${change.field} · ${decisions[change.decision]}` })
+        if (change.collision) section.createEl('p', { text: t(...issueKinds.collision) })
         renderFieldComparison(section, change.obsidian, change.anki, t)
         if (change.markdown) {
             const detail = section.createEl('details')
@@ -301,7 +311,7 @@ class BidirectionalPreviewModal extends Modal {
         const add = (side: BidirectionalChoice, label: string) => {
             const action = side === 'obsidian' ? t('Use the Obsidian value in Anki', 'Перенести значение из Obsidian в Anki') :
                 side === 'anki' ? t('Use the Anki value in Obsidian', 'Перенести значение из Anki в Obsidian') : t('Keep both values for this sync', 'Оставить оба значения при этой синхронизации')
-            const button = group.createEl('button', { text: label, title: action, attr: { type: 'button', 'aria-label': `${change.field} · ${side === 'skip' ? label : action}` } })
+            const button = group.createEl('button', { text: label, attr: { type: 'button', 'aria-label': `${change.field} · ${side === 'skip' ? label : action}` } })
             buttons.set(side, button)
             this.directionButtons.add(button)
             this.controls.push(button)
@@ -326,7 +336,7 @@ class BidirectionalPreviewModal extends Modal {
         try {
             await open()
         } catch (error) {
-            if (!this.closed) new Notice(uiDiagnostic(error, this.t))
+            if (!this.closed) showStatusNotice(uiDiagnostic(error, this.t), this.t, 'error')
         } finally {
             button.disabled = this.busy
         }
@@ -337,8 +347,13 @@ class BidirectionalPreviewModal extends Modal {
         if (this.applied || this.busy || this.closed) return
         this.applied = this.busy = true
         submit.disabled = true
+        submit.hidden = true
+        submit.classList.add('rudonium-hidden')
         for (const control of this.controls) control.disabled = true
-        status.setText(t('Applying bidirectional sync…', 'Выполняется двусторонняя синхронизация…'))
+        this.exit?.setText(t('Hide', 'Скрыть'))
+        this.exit?.focus?.({ preventScroll: true })
+        status.setText(t('Applying bidirectional sync. You can hide this window and the sync will continue.',
+            'Выполняется двусторонняя синхронизация. Можно скрыть окно, синхронизация продолжится.'))
         let message: string
         let complete = true
         try {
@@ -347,19 +362,23 @@ class BidirectionalPreviewModal extends Modal {
             complete = false
             const reason = uiDiagnostic(error, t)
             message = t(`${reason} Run Bidirectional Sync again to refresh the preview.`, `${reason} Повторно запустите двустороннюю синхронизацию, чтобы обновить предпросмотр.`)
-            status.classList.add('rudonium-text-error')
         } finally {
             this.busy = false
             if (this.closed && previews.get(this.app) === this) previews.delete(this.app)
         }
         if (complete && !this.closed) this.close()
         const audit = this.preview.auditSkippedResult?.()
+        const kind: StatusKind = !complete ? 'error' : audit || this.preview.resultNeedsReview?.() ? 'warning' : 'success'
         if (this.closed) {
-            if (audit) showSyncResultNotice(message, t, audit)
-            else new Notice(message)
+            if (this.preview.showResult) this.preview.showResult(message, kind, audit)
+            else showStatusNotice(message, t, kind, { audit })
         } else {
-            status.classList.add('rudonium-text-error')
-            status.setText(message)
+            this.exit?.setText(t('Close', 'Закрыть'))
+            status.empty()
+            status.classList.add('rudonium-status-row')
+            status.setAttribute('role', 'alert')
+            addStatusIcon(status, kind)
+            status.createEl('span', { text: message, cls: 'rudonium-status-text' })
             if (audit) status.createEl('button', { text: t('Run Audit', 'Провести аудит') }).onclick = audit
             for (const control of this.controls) if (!this.directionButtons.has(control)) control.disabled = false
         }
@@ -369,7 +388,7 @@ class BidirectionalPreviewModal extends Modal {
 export function openBidirectionalPreview(app: App, preview: BidirectionalPreview, apply?: ApplyPreview, t: UiText = englishUi): void {
     const active = previews.get(app)
     if (active?.isApplying()) {
-        new Notice(t('Bidirectional Sync is still applying changes.', 'Двусторонняя синхронизация ещё применяет изменения.'))
+        showStatusNotice(t('Bidirectional Sync is still applying changes.', 'Двусторонняя синхронизация ещё применяет изменения.'), t, 'info')
         return
     }
     active?.close()

@@ -10,7 +10,7 @@ import { confirmNoteSearch } from './note-existence'
  */
 import * as AnkiConnect from './anki'
 import { sameFieldValue } from './anki-delta'
-import { findFilteredAnkiCards, isProtectedAnkiTag, readAnkiDeckEntries, readAnkiDeckKind } from './anki-study-state'
+import { findAnkiDeckCardIds, findFilteredAnkiCards, isProtectedAnkiTag, readAnkiDeckEntries, readAnkiDeckKind } from './anki-study-state'
 import { isRecoveryTag } from './export-recovery'
 import type { DeckRouteOrigin } from './deck-routes'
 import { rememberAttachmentDeckMembers } from './audit-attachment-check'
@@ -420,7 +420,7 @@ function compareNote(source: SyncAuditSource, actual: Snapshot, deckOnly?: strin
         const body = local?.body ?? value
         if (stored === undefined) difference.fields.push({ name, kind: 'missing', expected: body })
         else {
-            const remote = local ? sourceFieldParts(policy!, name, stored, true)!.body : stored
+            const remote = policy && local ? sourceFieldParts(policy, name, stored, true)?.body ?? stored : stored
             if (!sameFieldValue(remote, body)) difference.fields.push({ name, kind: 'different', expected: body, actual: remote })
         }
     }
@@ -475,9 +475,7 @@ async function readDetails(
                     else if (row) errors.push(`notesInfo: invalid fields or metadata for note ${id}`)
                     else unavailable.push(id)
                 }
-                if (unavailable.length) {
-                    errors.push(`notesInfo: unavailable or ambiguous details for ${unavailable.length} notes (${unavailable.slice(0, 5).join(', ')})`)
-                }
+                for (const id of unavailable) errors.push(`notesInfo: unavailable or ambiguous details for note ${id}`)
             } catch (error) {
                 checkAbort(signal)
                 errors.push(`notesInfo: notes ${offset + 1}–${offset + batch.length} of ${ids.length}: ${String(error)}`)
@@ -662,7 +660,6 @@ interface AnkiDeckInventory {
     numericSearch?: boolean
     namedSearch?: boolean
     kind?: 'ordinary' | 'filtered'
-    locationReadFailed?: boolean
     changed?: boolean
 }
 
@@ -690,6 +687,39 @@ function studyRead(signal?: AbortSignal) {
 function exactNamedDeckQuery(deck: string): string | undefined {
     return /^(?:current|filtered)$/i.test(deck) || /["\\*_\r\n]/.test(deck)
         ? undefined : `deck:"${deck}" -deck:"${deck}::*"`
+}
+
+async function confirmDeckMembership(query: string, cards: readonly number[], result: AnkiDeckInventory,
+    errors: string[], signal?: AbortSignal): Promise<boolean> {
+    const current = new Set(checkedIds(await auditRead('findCards', { query }, signal), 'findCards'))
+    if (current.size === cards.length && cards.every(id => current.has(id))) return result.complete
+    result.complete = false
+    result.changed = true
+    errors.push('Anki deck membership changed during the audit. Recheck to refresh the result.')
+    return false
+}
+
+async function findAmbiguousChildPlacement(deck: string, names: readonly string[], signal?: AbortSignal):
+    Promise<{ card: number; deck: string } | undefined> {
+    const key = syncAuditDeckKey(deck)
+    if (!names.some(name => syncAuditDeckKey(name).startsWith(key + '::'))) return
+    // A named search matches both the current and original deck. Excluding descendants
+    // can hide a parent's card temporarily studied in its own child (or vice versa).
+    const query = `deck:filtered deck:"${deck}::*"`
+    const filtered = checkedIds(await auditRead('findCards', { query }, signal), 'findCards')
+    for (let offset = 0; offset < filtered.length; offset += batchSize) {
+        const cards = filtered.slice(offset, offset + batchSize)
+        const rows = await auditRead('getDecks', { cards }, signal)
+        if (!isRecord(rows)) throw new Error('getDecks: invalid location data for filtered cards')
+        const requested = new Set(cards)
+        for (const [name, ids] of Object.entries(rows)) {
+            const placed = checkedIds(ids, 'getDecks')
+            if (!name || !placed.every(id => requested.delete(id))) throw new Error('getDecks: unexpected filtered card')
+            const current = syncAuditDeckKey(name)
+            if (placed.length && (current === key || current.startsWith(key + '::'))) return { card: placed[0], deck: name }
+        }
+        if (requested.size) throw new Error('getDecks: unavailable location for filtered cards')
+    }
 }
 
 async function readDeckInventory(deck: string, errors: string[], progress?: Progress,
@@ -729,11 +759,13 @@ async function readDeckInventory(deck: string, errors: string[], progress?: Prog
             checkAbort(signal)
         }
         const numericId = result.deckIds?.get(syncAuditDeckKey(canonical))?.id
+        let emptyNumericQuery: string | undefined
         if (numericId !== undefined) {
             const query = `did:${numericId}`
             let candidates: number[] = []
             try {
                 candidates = checkedIds(await auditRead('findCards', { query }, signal), 'findCards')
+                if (!candidates.length) emptyNumericQuery = query
             } catch (error) {
                 checkAbort(signal)
                 if (isTimeout(error)) throw error
@@ -747,18 +779,20 @@ async function readDeckInventory(deck: string, errors: string[], progress?: Prog
                     result.ids.clear()
                     result.cards = 0
                     result.filtered = 0
-                    const responsive = await readCardsInfoInventory(candidates, canonical, result, errors, progress, signal)
-                    if (!responsive) return result
-                    if (result.locationReadFailed && !result.complete) {
-                        await readNumericInventoryWithoutLocations(candidates, result, progress, signal)
+                    const locationErrors: string[] = []
+                    const errorsBefore = errors.length
+                    try {
+                        const responsive = await readCardsInfoInventory(candidates, canonical, result, errors, progress, signal, locationErrors)
+                        if (!responsive) return result
+                        if (locationErrors.length && errors.length === errorsBefore) {
+                            await readNumericInventoryWithoutLocations(query, candidates, result, progress, signal)
+                            locationErrors.length = 0
+                        }
+                    } finally {
+                        errors.push(...locationErrors)
                     }
                 }
-                const current = new Set(checkedIds(await auditRead('findCards', { query }, signal), 'findCards'))
-                if (current.size !== candidates.length || candidates.some(id => !current.has(id))) {
-                    result.complete = false
-                    result.changed = true
-                    errors.push('Anki deck membership changed during the audit. Recheck to refresh the result.')
-                } else result.numericSearch = result.complete
+                result.numericSearch = await confirmDeckMembership(query, candidates, result, errors, signal)
                 return result
             }
         }
@@ -768,8 +802,20 @@ async function readDeckInventory(deck: string, errors: string[], progress?: Prog
             return result
         }
         const cards = checkedIds(await auditRead('findCards', { query }, signal), 'findCards')
-        await readCardsInfoInventory(cards, canonical, result, errors, progress, signal)
-        result.namedSearch = result.complete
+        if (!await readCardsInfoInventory(cards, canonical, result, errors, progress, signal)) return result
+        const ambiguous = await findAmbiguousChildPlacement(canonical, names, signal)
+        if (ambiguous) {
+            const physical = result.deckIds?.get(syncAuditDeckKey(ambiguous.deck))
+            if (emptyNumericQuery && !cards.length && physical &&
+                (await findAnkiDeckCardIds(physical.id, [ambiguous.card], read)).has(ambiguous.card)) {
+                // A positive match in the physical deck proves this server understands did: searches.
+                result.numericSearch = await confirmDeckMembership(emptyNumericQuery, cards, result, errors, signal)
+                return result
+            }
+            result.complete = false
+            errors.push('findCards: exact home deck of filtered cards could not be verified')
+        }
+        result.namedSearch = await confirmDeckMembership(query, cards, result, errors, signal)
     } catch (error) {
         checkAbort(signal)
         result.changed = result.complete
@@ -784,6 +830,31 @@ export async function readSyncAuditNoteInventory(deck: string, signal?: AbortSig
     return inventory.complete && inventory.exists ? inventory.ids : undefined
 }
 
+function sourceMarkers(snapshot: Snapshot, tags: ReadonlyMap<string, string>, vaultName: string): SyncAuditAnkiOnly['markers'] {
+    const markers: SyncAuditAnkiOnly['markers'] = []
+    if (Array.from(indexTags(snapshot.tags).keys()).some(tag => tags.has(tag))) markers.push('configured-tag')
+    if (hasVaultLink(snapshot.fields, vaultName)) markers.push('vault-link')
+    return markers
+}
+
+/** The sync command needs only missing owners. Field and home-deck comparisons belong to the requested audit. */
+export async function readAnkiOnlyCandidates(deck: string, known: ReadonlySet<number>, vaultName: string, exportTag: string) {
+    const ankiErrors: string[] = []
+    const inventory = await readDeckInventory(deck, ankiErrors)
+    const ankiOnly: SyncAuditAnkiOnly[] = []
+    if (inventory.complete) {
+        const unmatched = Array.from(inventory.ids).filter(id => !known.has(id)).sort((left, right) => left - right)
+        const tags = indexTags([exportTag])
+        await readDetails(unmatched, (id, snapshot) => {
+            // Interrupted creations still belong to their recovery marker. Do not offer a second source.
+            if (snapshot.tags.some(isRecoveryTag)) return
+            const markers = sourceMarkers(snapshot, tags, vaultName)
+            if (markers.length) ankiOnly.push({id, modelName: snapshot.modelName, metadataAvailable: true, markers})
+        }, ankiErrors)
+    }
+    return { ankiInventoryComplete: inventory.complete, ankiOnly, ankiErrors }
+}
+
 async function detectPhysicalDeckKind(card: number | undefined, result: AnkiDeckInventory, signal?: AbortSignal): Promise<void> {
     if (card === undefined || result.kind !== undefined) return
     try {
@@ -791,7 +862,7 @@ async function detectPhysicalDeckKind(card: number | undefined, result: AnkiDeck
     } catch { checkAbort(signal) }
 }
 
-async function readNumericInventoryWithoutLocations(cards: readonly number[], result: AnkiDeckInventory,
+async function readNumericInventoryWithoutLocations(query: string, cards: readonly number[], result: AnkiDeckInventory,
     progress?: Progress, signal?: AbortSignal): Promise<void> {
     result.ids.clear()
     result.cards = 0
@@ -805,6 +876,11 @@ async function readNumericInventoryWithoutLocations(cards: readonly number[], re
         result.cards += batch.length
         result.filtered += filtered
         progress?.({ phase: 'decks', completed: offset + batch.length, total: cards.length })
+    }
+    // Several study cards can share a note. Verify the deduplicated mapping before accepting it.
+    const notes = checkedIds(await auditRead('findNotes', { query }, signal), 'findNotes')
+    if (notes.length !== result.ids.size || notes.some(id => !result.ids.has(id))) {
+        throw new Error('cardsToNotes: note IDs do not match the exact deck search')
     }
     result.complete = true
 }
@@ -875,16 +951,17 @@ async function readLightweightInventory(
 
 async function readCardsInfoInventory(
     cards: readonly number[], canonical: string, result: AnkiDeckInventory, errors: string[],
-    progress?: Progress, signal?: AbortSignal,
+    progress?: Progress, signal?: AbortSignal, locationErrors = errors,
 ): Promise<boolean> {
     result.complete = true
     if (cards.length) progress?.({ phase: 'decks', completed: 0, total: cards.length })
     for (let offset = 0; offset < cards.length; offset += batchSize) {
         const batch = cards.slice(offset, offset + batchSize)
         const requested = new Set(batch)
+        let locationFailed = false
         try {
             const response = await auditRead('cardsInfo', { cards: batch }, signal).catch(error => {
-                result.locationReadFailed = true
+                locationFailed = true
                 throw error
             })
             checkAbort(signal)
@@ -927,7 +1004,8 @@ async function readCardsInfoInventory(
         } catch (error) {
             checkAbort(signal)
             result.complete = false
-            errors.push(`cardsInfo: deck inventory cards ${offset + 1}–${offset + batch.length} of ${cards.length}: ${String(error)}`)
+            const issues = locationFailed ? locationErrors : errors
+            issues.push(`cardsInfo: deck inventory cards ${offset + 1}–${offset + batch.length} of ${cards.length}: ${String(error)}`)
             if (isTimeout(error)) return false
         }
         progress?.({ phase: 'decks', completed: offset + batch.length, total: cards.length })
@@ -967,29 +1045,6 @@ export async function checkAnkiNoteExistence(ids: readonly number[], errors: str
             if (isTimeout(error)) break
         }
     }
-    return result
-}
-
-export async function checkWarmAnkiNoteExistence(ids: readonly number[], errors: string[], signal?: AbortSignal,
-    onLookup?: () => void): Promise<Map<number, boolean>> {
-    if (ids.length < batchSize * 8 || ids.length > 30_000) return checkAnkiNoteExistence(ids, errors, signal, onLookup)
-    let present: Set<number> | undefined
-    try {
-        onLookup?.()
-        const response = await auditRead('findNotes', { query: '' }, signal, 5_000)
-        checkAbort(signal)
-        if (Array.isArray(response) && response.length <= 30_000) present = new Set(checkedIds(response, 'findNotes'))
-    } catch {
-        checkAbort(signal)
-    }
-    if (!present) return checkAnkiNoteExistence(ids, errors, signal, onLookup)
-
-    const missing = ids.filter(id => !present.has(id))
-    if (missing.length === ids.length) return checkAnkiNoteExistence(ids, errors, signal, onLookup)
-    const result = new Map<number, boolean>()
-    for (const id of ids) if (present.has(id)) result.set(id, true)
-    const verified = await checkAnkiNoteExistence(missing, errors, signal, onLookup)
-    for (const [id, exists] of verified) result.set(id, exists)
     return result
 }
 
@@ -1069,26 +1124,15 @@ export async function runSyncAudit(
         for (const group of result.deckAssignments) group.deck = names.get(syncAuditDeckKey(group.deck)) ?? group.deck
         result.deckAssignments.sort((left, right) => left.deck.localeCompare(right.deck))
     }
-    // A marker outside a recognised block still proves that an ID exists locally.
-    // Check its note globally before labelling it “Only in Obsidian”; it might
-    // belong to an existing note in this deck or in a different deck.
-    const missing = [...new Set([...scopedIds, ...unparsed.filter(inScope).map(row => row.id)])].filter(id => !ankiIds.has(id))
+    // Only a parsed, in-scope card can be classified as missing from Anki.
+    // An orphaned marker has no known card format, even if the remote ID is absent.
+    const missing = scopedIds.filter(id => !ankiIds.has(id))
     const existence = await checkAnkiNoteExistence(missing, result.ankiErrors, signal)
     result.ankiInventoryComplete = inventory.complete && existence.size === missing.length
 
     const inScopeOrAnki = (item: SyncAuditSource) => inScope(item) || ankiIds.has(item.id)
     result.pendingDeletions = pending.filter(inScopeOrAnki).map(location)
-    const unparsedMissing = new Map<number, SyncAuditSource[]>()
-    result.unparsedIds = []
-    for (const source of unparsed.filter(inScopeOrAnki)) {
-        if (existence.get(source.id) !== false || !inventory.complete) {
-            result.unparsedIds.push(location(source))
-            continue
-        }
-        const group = unparsedMissing.get(source.id) ?? []
-        group.push(location(source))
-        unparsedMissing.set(source.id, group)
-    }
+    result.unparsedIds = unparsed.filter(inScopeOrAnki).map(location)
     result.counts.pendingDeletions = result.pendingDeletions.length
     result.counts.unparsedIds = result.unparsedIds.length
     onProgress?.({ phase: 'ids', completed: 1, total: 1 })
@@ -1102,7 +1146,7 @@ export async function runSyncAudit(
         if (ankiIds.has(id)) {
             result.counts.matchedIds++
             for (const source of occurrences) {
-                const row = auditLinkedRow(source, conflictingIds.has(id) ? 'duplicate' : 'unverified')
+                const row = auditLinkedRow(source, conflictingIds.has(id) ? 'duplicate-id' : 'unverified')
                 indexedRows.push(row)
                 indexedById.set(id, row)
             }
@@ -1114,12 +1158,6 @@ export async function runSyncAudit(
         } else {
             for (const source of occurrences) indexedRows.push(auditLinkedRow(source, 'unverified'))
         }
-    }
-    const parsedMissing = new Map(result.obsidianOnly.map(group => [group.id, group]))
-    for (const [id, occurrences] of unparsedMissing) {
-        const parsed = parsedMissing.get(id)
-        if (parsed) parsed.occurrences.push(...occurrences)
-        else result.obsidianOnly.push({ id, occurrences })
     }
     const unresolvedIds = new Set<number>()
     for (const item of pending) unresolvedIds.add(item.id)
@@ -1160,8 +1198,7 @@ export async function runSyncAudit(
             const row = ankiOnly.get(id)!
             row.modelName = snapshot.modelName
             row.metadataAvailable = true
-            if (Array.from(indexTags(snapshot.tags).keys()).some(tag => tags.has(tag))) row.markers.push('configured-tag')
-            if (hasVaultLink(snapshot.fields, input.vaultName)) row.markers.push('vault-link')
+            row.markers = sourceMarkers(snapshot, tags, input.vaultName)
         }
     }, result.ankiErrors, onProgress, signal, input.linkedDetails)
     const allComparisons = [...comparisons, ...outsideComparisons.values()]

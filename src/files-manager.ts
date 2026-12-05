@@ -26,7 +26,7 @@ import { applyMedia, hasMediaAlias, mediaNames, mediaNeedsReview, mediaWillWrite
 import type { MediaIndex, MediaPlan } from './media-sync'
 import type { ImageOptimizationSettings } from './image-optimizer'
 import * as diagnosticPatterns from './constants'
-import { duplicateFirstFieldSlots, duplicateFirstFieldSources, inspectCardSources, mayHaveCardMarkers } from './card-export-diagnostics'
+import { duplicateFirstFieldSlots, duplicateFirstFieldSources, inspectLinkedSeparators, inspectCardSources, mayHaveCardMarkers } from './card-export-diagnostics'
 import type { CardRange, ExportCardIssue } from './card-export-diagnostics'
 import { collectionDuplicateOptions, DuplicatePreflight } from './duplicate-preflight'
 import { ankiIdNumberTokens, dateLinkedMarkers, formatLocalIdDate } from './anki-id-marker'
@@ -150,6 +150,7 @@ export class FileManager {
     private absentDeletes = new Set<number>()
     private readonly deleteEffects = new WeakMap<AllFile, ReadonlyMap<number, LocalDeleteEffect>>()
     planningIssuePolicy?: (message: string) => { id: number; code: ExportCardIssue["code"]; stop: boolean } | undefined
+    reviewBeforeWrite?: () => Promise<boolean>
     checkIssuesBeforeMedia = false
     planningStopped = false
     beforeMutation?: () => Promise<BackupCheck>
@@ -207,7 +208,7 @@ export class FileManager {
     private readonly previewFieldConflicts = new Map<string, OneWayFieldConflict[]>()
     private readonly previewKeptAnkiFields = new Map<string, ExportFieldPreview[]>()
     getRecovery?: () => Promise<ExportRecovery>
-    onMarkdownWriteVerified?: (path: string, pendingMarker: boolean) => void
+    onMarkdownWriteVerified?: (path: string, pendingMarker: boolean, written?: string) => void
     stopAfterPacket?: () => boolean
     writeUncertain?: string
     blockedUpdates = new Map<string, string>()
@@ -290,7 +291,7 @@ export class FileManager {
         this.recoverySources.clear();
         const changed: Array<{
             file: TFile; path: string; content: string; hash: string; mtime: number; size: number;
-            tags: string[]; bullets: LinkedBullet[]; ids: number[];
+            tags: string[]; bullets: LinkedBullet[]; linkedIds: number[]; ids: number[];
         }> = [];
         const readLimit = 8;
         for (let offset = 0; offset < this.files.length; offset += readLimit) {
@@ -355,8 +356,10 @@ export class FileManager {
                     return undefined;
                 }
                 try {
-                    return { file, path, content, hash, mtime, size, tags,
-                        bullets: findLinkedBullets(content, false, this.diagnosticSyntax), ids: collectNoteIds(content) };
+                    const inspected = findLinkedBullets(content, false, this.diagnosticSyntax, true);
+                    return { file, path, content, hash, mtime, size, tags, ids: collectNoteIds(content),
+                        bullets: inspected.filter(bullet => !bullet.requiresExportMatch),
+                        linkedIds: inspected.filter(bullet => !bullet.requiresExportMatch || bullet.separatorRepair).map(bullet => bullet.id) };
                 } catch (error) {
                     // An unresolved link in this file must not cancel the other reads in this batch.
                     this.scanErrors.push(path + ": " + String(error));
@@ -375,18 +378,20 @@ export class FileManager {
         const linkedIds = new Set<number>();
         for (const entry of changed) {
             for (const id of entry.ids) if (!this.cursorCard || this.cursorCard.id === id) requested.add(id);
-            for (const bullet of entry.bullets) if (!this.cursorCard || this.cursorCard.id === bullet.id) linkedIds.add(bullet.id);
+            for (const id of entry.linkedIds) if (!this.cursorCard || this.cursorCard.id === id) linkedIds.add(id);
         }
         let existingIds: Set<number> | undefined;
+        const ownerNames = new Map<number, string>();
         let linkedModels: Map<number, LinkedBulletModel>;
         try {
-            linkedModels = await readLinkedBulletModels(linkedIds, this.linkedSnapshots);
+            linkedModels = await readLinkedBulletModels(linkedIds, this.linkedSnapshots, undefined, ownerNames);
         } catch {
             this.linkedSnapshots.clear();
+            ownerNames.clear();
             const confirmed = new Set(await resolveIds(requested));
             existingIds = confirmed;
             const knownLinks = new Set(Array.from(linkedIds).filter(id => confirmed.has(id)));
-            linkedModels = await readLinkedBulletModels(knownLinks, this.linkedSnapshots);
+            linkedModels = await readLinkedBulletModels(knownLinks, this.linkedSnapshots, undefined, ownerNames);
         }
         if (!existingIds) {
             const confirmed = new Set(linkedModels.keys());
@@ -468,6 +473,7 @@ export class FileManager {
                         text: parsingText, ranges: scanned.previewCandidates ?? [], syntax: this.diagnosticSyntax,
                         noteTypes, existingIds, duplicateIds: scan.duplicates, deck: scanned.target_deck || undefined,
                         tableIdWarnings: scanned.tableIdWarnings,
+                        malformedLinks: await inspectLinkedSeparators(parsingText, this.diagnosticSyntax, this.data.custom_regexps, id => ownerNames.get(id) ?? linkedModels.get(id)?.name, {shouldStop: this.stopAfterPacket}),
                         linkedRanges: bullets.map(({ id, start, end }) => ({ identifier: id, start, end })),
                         protectedSpans: code.concat(math), frontmatterEnd: frontmatterBounds(content)?.end,
                     });
@@ -1391,6 +1397,7 @@ export class FileManager {
         }).map(file => file.path));
         const duplicateSources = await this.checkNewFirstFields(allowed.filter(file => ready.has(file.path) &&
             !mediaProblems.has(file.path) && !blockedCreations.has(file.path) && !pendingCreations.has(file.path)), media);
+        if (await this.reviewBeforeWrite?.() === false) return new Set<string>();
         const duplicateMediaOnly = new Set(allowed.filter(file => duplicateSources.has(file.path) &&
             !file.all_notes_to_add.length && !file.notes_to_edit.length).map(file => file.path));
         const writableMedia = (plan: MediaPlan) => plan.notes.some(path =>
@@ -1399,7 +1406,7 @@ export class FileManager {
         const writesMedia = (this.beforeMutation || this.checkIssuesBeforeMedia) && media.some(plan => writableMedia(plan) && mediaWillWrite(plan));
         if (writesMedia && this.checkIssuesBeforeMedia && !this.stopAfterPacket?.()) {
             await this.prepareExistingUpdates();
-            if (this.planningStopped) return new Set<string>();
+            if (this.planningStopped || await this.reviewBeforeWrite?.() === false) return new Set<string>();
         }
         if (this.beforeMutation && !this.stopAfterPacket?.() && writesMedia) {
             await verifyProfile();
@@ -1432,7 +1439,7 @@ export class FileManager {
         this.applyMediaAliases(verifiedMedia, allowed);
         if (media.length) this.linkedSnapshots.clear();
         await this.prepareExistingUpdates();
-        if (this.planningStopped) return sentPaths;
+        if (this.planningStopped || await this.reviewBeforeWrite?.() === false) return sentPaths;
         const eligible = () => allowed.filter(file => ready.has(file.path) && !mediaProblems.has(file.path) &&
             !this.blockedUpdates.has(file.path) && current(file));
         let exportFiles = eligible();
@@ -1459,7 +1466,7 @@ export class FileManager {
             if (check.created) {
                 this.linkedSnapshots.clear();
                 await this.prepareExistingUpdates();
-                if (this.planningStopped) return sentPaths;
+                if (this.planningStopped || await this.reviewBeforeWrite?.() === false) return sentPaths;
                 exportFiles = eligible();
             }
         }
@@ -1629,7 +1636,7 @@ export class FileManager {
                     throw new Error("could not verify the pending Markdown creation marker");
                 }
                 this.recoverySources.set(plan.path, { token, raw: marked, cleanHash: plan.sourceHash });
-                this.onMarkdownWriteVerified?.(plan.path, true);
+                this.onMarkdownWriteVerified?.(plan.path, true, marked);
                 plannedAdds.add(plan.path);
             } catch (error) {
                 this.retry(plan.path, String(error));
@@ -1957,7 +1964,7 @@ export class FileManager {
                     });
                 }
                 recordCleanup();
-                this.onMarkdownWriteVerified?.(own.path, false);
+                this.onMarkdownWriteVerified?.(own.path, false, own.file);
                 if (writtenHash || clean) {
                     if (resumes.has(own.path)) {
                         const recovered = own.note_ids.filter((id): id is number => id !== null);

@@ -12,6 +12,8 @@ test("card field preview sanitizes host HTML before filtering offline content, w
         return {
             localName,
             get attributes() { return Array.from(attrs, ([name, value]) => ({ name, value })); },
+            setAttribute(name, value) { attrs.set(name, value); },
+            hasAttribute(name) { return attrs.has(name); },
             get alt() { return attrs.get("alt"); },
             remove() { removed.push(localName); },
             removeAttribute(name) { attrs.delete(name); },
@@ -64,7 +66,7 @@ test("card field preview sanitizes host HTML before filtering offline content, w
     assert.deepEqual(bold.attributes, [{ name: "class", value: "emphasis" }]);
     assert.deepEqual(image.attributes, [{ name: "alt", value: "Station" }]);
     assert.equal(dataImage.attributes[0].value, "data:image/png;base64,iVBORw==");
-    assert.deepEqual(link.attributes, [{ name: "title", value: "City" }]);
+    assert.deepEqual(link.attributes, [{ name: "aria-description", value: "City" }]);
     assert.equal(previewFieldText(undefined, original, "[Image]"), original);
     assert.equal(adopted, true);
     assert.equal(sanitized, 1);

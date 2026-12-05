@@ -106,7 +106,7 @@ export function installCardLifecycleSettings(container: HTMLElement, plugin: MyP
             if (event.key === 'Escape') text.setValue(current())
             if (event.key === 'Enter' || event.key === 'Escape') text.inputEl.blur()
         })
-        text.inputEl.addEventListener('blur', async () => {
+        const saveLabel = async () => {
             const label = text.getValue()
             if (label === current()) { describe(current()); return }
             text.setDisabled(true)
@@ -120,7 +120,8 @@ export function installCardLifecycleSettings(container: HTMLElement, plugin: MyP
                 text.setValue(current()).setDisabled(false)
                 describe(current())
             }
-        })
+        }
+        text.inputEl.addEventListener('blur', () => { void saveLabel() })
     })
     new Setting(body).setName(legacySettingLabel('Delete Note Line', t))
         .addText(text => bindSyntaxEdit(text, plugin, 'Delete Note Line', 'DELETE'))

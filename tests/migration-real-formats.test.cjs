@@ -418,3 +418,84 @@ test("migration rechecks the saved file once per phase when many records from th
     assert.deepEqual([...result.converted], [doc.path]);
     assert.equal(reads, 2, "verify the selected file before and after backup");
 });
+
+test("Obsidanki linked Basic page keeps its nested deck, ID, tags, both fields and unrelated properties", async () => {
+    const doc = file("Atlas/Austria.md", '\uFEFF---\r\ndeck: Europe/States\r\nanki-id: 4021\r\nanki-front: Capital?\r\ntags: places/europe capital\r\naliases: ["Wien"]\r\n---\r\n# Old title\r\n\r\nVienna\r\n');
+    const before = doc.text;
+    const h = await setup([doc], [remote(4021, "Basic", "Europe::States", "Capital?", "Vienna", ["original"])]);
+    const preview = () => h.engine.previewPageMigration(h.plugin, {model:"Basic", source:"auto"});
+    const plan = await preview();
+    assert.equal(plan.rows.length, 1);
+    const row = plan.rows[0];
+    assert.equal(row.status, "ready", row.reason);
+    assert.equal(row.source, "obsidanki"); assert.equal(row.range, undefined);
+    const result = await h.apply(plan, [doc.path]);
+    assert.equal(result.stopped, undefined);
+    assert.ok(doc.text.startsWith('\uFEFF---\r\n'));
+    assert.ok(doc.text.includes('aliases: ["Wien"]\r\n'));
+    assert.ok(!doc.text.includes('anki-id:') && !doc.text.includes('deck: Europe'));
+    const card = (await h.portable(doc)).previewCandidates[0];
+    assert.equal(card.identifier, 4021); assert.equal(card.note.deckName, "Europe::States");
+    assert.deepEqual([card.note.fields.Front, card.note.fields.Back], ["Capital?", "Vienna"]);
+    assert.ok(["places::europe","capital","original"].every(tag => card.note.tags.includes(tag)));
+    assert.equal((await preview()).rows[0].status, "already");
+    assert.ok(h.backups.length === 1 && doc.text !== before);
+});
+
+test("Obsidanki distinguishes an explicitly selected new page from generic YAML, pending deletes and inline Cloze", async () => {
+    const plain = file("Study/Filename.md", '---\ndeck: Knowledge\n---\n# Heading\n\nBody');
+    const h = await setup([plain], []);
+    const get = (text, source) => [...h.records.inspectMigrationRecords(plain.path, text, {source,t:s=>s})];
+    assert.equal(get(plain.text,"auto").length, 0);
+    const [page] = get(plain.text,"obsidanki");
+    assert.equal(page.candidate.front,"Filename"); assert.equal(page.range,undefined);
+    assert.equal(get(plain.text.replace("deck:", "anki-id: 1942-del\ndeck:"),"auto")[0].candidate.status,"review");
+    assert.equal(get(plain.text+"\n|> [Cloze] A {{c1::B}} <|","obsidanki")[0].candidate.status,"review");
+    assert.equal(get('|> [Custom] Context: One <|',"obsidanki")[0].candidate.status,"review");
+    const plan = await h.engine.previewPageMigration(h.plugin,{model:"Basic",source:"obsidanki",checkMissingIds:true});
+    assert.equal(plan.rows[0].status,"ready",plan.rows[0].reason);
+    const result = await h.engine.applyPageMigration(h.plugin,plan,new Set([plain.path]),undefined,undefined,undefined,true);
+    assert.equal(result.stopped,undefined); assert.equal(h.read(plain.text).front,"Filename");
+    assert.equal(h.read(plain.text).back,"Body");
+});
+
+test("Spaced Repetition keeps reversible and cloze forms for review and replaces only the selected multiline paragraph", async () => {
+    const local = "<!--SR:!2025-01-20,1,220-->";
+    const section = "First line\r\nSecond line\r\n?\r\nAnswer one\r\nAnswer two "+local;
+    const text = ["Intro",section,"Left:::Right","Reverse\r\n??\r\nBack","A {{c1::cloze}}", "Single::Answer","Tail"].join("\r\n\r\n");
+    const doc = file("Mixed.md",text), h = await setup([doc],[],true);
+    const preview = () => h.engine.previewPageMigration(h.plugin,{model:"Basic",source:"spaced-repetition",checkMissingIds:true});
+    const rows = [...(await preview()).rows];
+    assert.deepEqual(rows.map(row=>row.status),["ready","review","review","review","ready"]);
+    const selected = rows[0], plan = await preview();
+    const result = await h.engine.applyPageMigration(h.plugin,plan,new Set([selected.key]),undefined,undefined,undefined,true);
+    assert.equal(result.stopped,undefined);
+    assert.equal(doc.text,text.replace(section,["START","Basic","Front: First line","Second line","Back: Answer one","Answer two","END",local].join("\r\n")));
+    assert.equal(h.backups.length,1);
+});
+
+test("Obsidanki applies only selected inline Basic records and leaves cloze, prose, code and another card verbatim", async () => {
+    const source = "|> [Basic] Front: Capital? Back: Vienna <|";
+    const text = ["Preface",source,"|> [Basic] River? Back: Danube <|","|> [Cloze] The {{c1::Danube}} <|",
+        '~~~','|> [Basic] Example Back: Keep <|','~~~','End'].join("\n");
+    const doc = file("Inline.md",text), h = await setup([doc],[],true);
+    const plan = await h.engine.previewPageMigration(h.plugin,{model:"Basic",source:"obsidanki",checkMissingIds:true});
+    const rows = [...plan.rows]; assert.deepEqual(rows.map(row=>row.status),["ready","ready","review"]);
+    const result = await h.engine.applyPageMigration(h.plugin,plan,new Set([rows[0].key]),undefined,undefined,undefined,true);
+    assert.equal(result.stopped,undefined);
+    assert.equal(doc.text,text.replace(source,"START\nBasic\nFront: Capital?\nBack: Vienna\nEND"));
+});
+
+test("AST section inheritance keeps a custom note type out of Basic and isolates a sibling's hierarchical tags", async () => {
+    const source = ["---","AnkiSync: on","---","## Languages #anki/noteType/Vocab","#### Word",":::","Translation",
+        "#### Exception #anki/cardType/basic",":::","Simple","## Biology #exam","### Genetics","#### Trait",":::","Color"];
+    const doc = file("Sections.md",source.join("\n")), h = await setup([doc],[],true);
+    const plan = await h.engine.previewPageMigration(h.plugin,{model:"Basic",source:"anki-ast-sync",checkMissingIds:true});
+    const rows = [...plan.rows]; assert.deepEqual(rows.map(row=>row.status),["review","ready","ready"]);
+    assert.match(rows[0].reason,/inherited/);
+    const result = await h.engine.applyPageMigration(h.plugin,plan,new Set([rows[2].key]),undefined,undefined,undefined,true);
+    assert.equal(result.stopped,undefined);
+    assert.ok(doc.text.includes("Tags: exam Biology::Genetics"));
+    assert.ok(doc.text.includes("#### Word\n:::\nTranslation"));
+    assert.ok(!doc.text.includes("Tags: anki"));
+});

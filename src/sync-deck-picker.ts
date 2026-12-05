@@ -51,11 +51,10 @@ export class SyncAuditDeckPicker extends Modal {
         const selected = this.contentEl.createEl('p')
         selected.classList.add('rudonium-wrap-anywhere')
         const status = this.contentEl.createEl('p', { text: this.selection === 'affected' ? '' : t('Loading deck names from Anki…', 'Загружаю список колод из Anki…'), attr: { role: 'status' } })
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        const typed = footer.createEl('button', { text: t('Check Typed Name', 'Проверить введённую колоду') })
+        const typed = this.contentEl.createEl('button', { text: t('Check Typed Name', 'Проверить введённую колоду') })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         const check = footer.createEl('button', { text: t('Check Deck', 'Проверить колоду'), cls: 'mod-cta' })
-        footer.createEl('button', { text: t('Cancel', 'Отмена') }).onclick = () => this.close()
+        footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
 
         const byKey = new Map<string, string>()
         let choices: Array<[string, string]> = []
@@ -74,7 +73,7 @@ export class SyncAuditDeckPicker extends Modal {
             const query = syncAuditDeckKey(search.value.trim())
             visible = choices.filter(([key]) => key.includes(query)).map(([, name]) => name)
             list.empty()
-            for (const name of visible) list.createEl('option', { text: name, value: name, title: name })
+            for (const name of visible) list.createEl('option', { text: name, value: name })
             const current = chosen && byKey.get(syncAuditDeckKey(chosen))
             const exact = byKey.get(syncAuditDeckKey(search.value))
             selectDeck(current && visible.includes(current) ? current : exact)

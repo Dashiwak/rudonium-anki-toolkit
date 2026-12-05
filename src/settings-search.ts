@@ -95,10 +95,9 @@ export function installIgnoredFilesSetting(container: HTMLElement, plugin: MyPlu
     const initial = plugin.settings.LEGACY_IGNORED_FILE_GLOBS
     if (!Array.isArray(initial)) return
     const t = uiFor(plugin.settings)
-    const body = createSettingsGroup(container, plugin, 'ignored-files', t('Ignored files', 'Исключённые файлы'))
-    new Setting(body).setName(t('File patterns to exclude', 'Шаблоны исключаемых файлов'))
-        .setDesc(t('Patterns imported from Obsidian To Anki. Enter one glob pattern per line.',
-            'Шаблоны из Obsidian To Anki. Введите по одному glob-шаблону пути в каждой строке.'))
+    new Setting(container).setName(t('File exclusion patterns', 'Шаблоны исключения файлов'))
+        .setDesc(t('These patterns apply to all folder profiles. Enter one path pattern per line. For example, **/*.excalidraw.md skips Excalidraw notes in any folder.',
+            'Действуют во всех профилях папок. Введите по одному шаблону пути на строку. Например, **/*.excalidraw.md исключает заметки Excalidraw в любой папке.'))
         .addTextArea(area => {
             area.setValue(initial.join('\n'))
             area.inputEl.rows = 4

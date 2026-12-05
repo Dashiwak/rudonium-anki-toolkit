@@ -9,7 +9,7 @@
  */
 "use strict";
 
-function patchAcceptedMatches(searchCode) {
+function patchAcceptedMatches(searchCode, verifySeparators = false) {
     const nativeMatches = /\bfindignore\(\s*regexp\s*,\s*this\.file\s*,\s*this\.ignore_spans\s*\)/g;
     const directMatches = /this\.file\.matchAll\(\s*regexp\s*\)/g;
     const nativeCount = Array.from(searchCode.matchAll(nativeMatches)).length;
@@ -20,7 +20,7 @@ function patchAcceptedMatches(searchCode) {
     const excluded = "(start, end) => this.tableOwnsRange?.(start, end) || this.multilineOwnsRange?.(start, end, note_type) || this.presetStartBlocked?.(start) || this.linkedBulletOverlap(start, end)" +
         (usesClaimedSpans ? "" : " || this.ignore_spans.some(([from, to]) => from <= start && start < to)");
     const code = searchCode.replace(usesClaimedSpans ? nativeMatches : directMatches,
-        () => `checkedCustomAnkiMatches(${candidates}, this.file, search_id, this.idDateWarnings, ${excluded})`)
+        () => `checkedCustomAnkiMatches(${candidates}, this.file, search_id, this.idDateWarnings, ${verifySeparators ? "excluded" : excluded})`)
         .replace(/(\bnew\s+RegexNote\s*\(\s*)match(?=\s*[,)])/g, "$1copyMatchForRegexNote(match)");
     return { code, usesClaimedSpans };
 }
@@ -29,6 +29,7 @@ function pageMethods() {
     return `
     tableIdWarnings?: Array<{ line: number; id: number }>
     private tableOwnsRange?: (start: number, end: number) => boolean
+    private visibleSeparator: (offset: number, token: string) => boolean
     private presetStartBlocked?: (start: number) => boolean
     private multilineOwnsRange?: MultilineOwnership
     pageCard?: PageCard | null
@@ -178,10 +179,20 @@ function patchCustomRegexpIsolation(source, ts) {
         indent + 'const pattern = this.customRegexpPattern(regexp_str, search_id, search_tags);' +
         '\n' + indent + 'const matches = matchesByPattern.get(customRegexpKey(pattern));' +
         '\n' + indent + 'if (!matches) throw new Error("Missing Custom Regexp worker result.");');
-    const loop = patchAcceptedMatches(searchCode);
-    searchCode = loop.code.replace('this.ignore_spans.push([match.index, match.index + match[0].length])', match =>
-        String.raw`const spacingRule = isKnowledgeRule(regexp_str) || currentCardExpression(regexp_str) === remNoteExpression
-                    const line = spacingRule ? match[0].split(/[\r\n]/u, 1)[0] : ''
+    const loop = patchAcceptedMatches(searchCode, true);
+    const searchSetup = `
+        const spacingRule = isKnowledgeRule(regexp_str) || currentCardExpression(regexp_str) === remNoteExpression
+        const wizard = readDelimitedRule(regexp_str)
+        const template = regexpTemplates.find(preset => preset.expression === regexp_str)?.template
+        const customColon = !spacingRule && !wizard && !template && regexp_str.includes('::')
+        const token = template ? template.separators[0] : spacingRule || customColon ? '::' : wizard && !wizard.multiline ? wizard.separator : undefined
+        const excluded = (start: number, end: number, match: RegExpMatchArray) => {
+            if (token && !hasCardFieldSeparators(match, token, this.visibleSeparator, customColon)) return true
+            return this.tableOwnsRange?.(start, end) || this.multilineOwnsRange?.(start, end, note_type) ||
+                this.presetStartBlocked?.(start) || this.linkedBulletOverlap(start, end)${loop.usesClaimedSpans ? '' : ' || this.ignore_spans.some(([from, to]) => from <= start && start < to)'}
+        }`;
+    searchCode = loop.code.replace('{', () => '{' + searchSetup).replace('this.ignore_spans.push([match.index, match.index + match[0].length])', match =>
+        String.raw`const line = spacingRule ? match[0].split(/[\r\n]/u, 1)[0] : ''
                     if (isKnowledgeRule(regexp_str) && !knowledgeMatchAllowed(line, search_id)) continue
                     ` + match).replace('if (search_id) {', match =>
         `const repair = spacingRule && separatorRepair(line, search_id)
@@ -194,7 +205,7 @@ function patchCustomRegexpIsolation(source, ts) {
 
     const scanStart = scan.getStart(tree);
     const scanEnd = scan.body.end;
-    let scanCode = source.slice(scanStart, scanEnd);
+    let scanCode = source.slice(scanStart, scanEnd).replace('{', '{\n        this.visibleSeparator = cardSeparatorVisible(this.file)');
     const scanSignature = /^scanFile\(\s*\)(?:\s*:\s*void)?/;
     const stockLoop = /^[ \t]*for\s*\((?:let|const) note_type in this\.custom_regexps\)\s*\{/m;
     const stockCall = /this\.search\(\s*note_type\s*,\s*regexp_str\s*\)/;
@@ -226,7 +237,7 @@ function patchCustomRegexpIsolation(source, ts) {
             "            });",
             line,
             "            if (pageOnly || isHeadingFormat(this.custom_regexps[note_type])) continue;",
-            "            this.presetStartBlocked = readDelimitedRule(this.custom_regexps[note_type])",
+            "            this.presetStartBlocked = readDelimitedRule(this.custom_regexps[note_type]) || regexpTemplates.some(preset => preset.expression === this.custom_regexps[note_type])",
             "                ? (wizardGuard ??= wizardStartGuard(this.file, this.ignore_spans, [this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]))",
             "                : (isKnowledgeRule(this.custom_regexps[note_type]) || namedCardExpressions.has(currentCardExpression(this.custom_regexps[note_type])))",
             "                ? (guard ??= presetStartGuard(this.file, this.ignore_spans)) : undefined;",
@@ -277,10 +288,11 @@ function patchCustomRegexpIsolation(source, ts) {
         "import { readDelimitedRule } from './delimited-rule'\n" +
         "import { insertPageFooterId, validatePageYamlPlacement, readPageCard, writePageId, isLinkedPageSchema, needsLinkedPageLayout, pageSourceContext, pageExportFieldNames, pageContentTags } from './page-card'\n" +
         "import type { PageCard } from './page-card'\n" +
-        "import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, namedCardExpressions, isHeadingFormat } from './card-format-presets'\n" +
+        "import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, regexpTemplates, namedCardExpressions, isHeadingFormat } from './card-format-presets'\n" +
         "import { presetStartGuard, wizardStartGuard, tableIdConflicts } from './card-export-diagnostics'\n" +
         "import { checkedCustomAnkiMatches, copyMatchForRegexNote } from './anki-id-marker'\n" +
         "import type { AnkiIdDateWarning } from './anki-id-marker'\n" +
+        "import { cardSeparatorVisible, hasCardFieldSeparators } from './id-marker-literals'\n" +
         "import { customRegexpKey, matchCustomRegexps } from './custom-regexp-worker'\n" +
         "import type { CustomRegexpOptions, CustomRegexpPattern } from './custom-regexp-worker'\n" + source;
 }

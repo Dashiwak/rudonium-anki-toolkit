@@ -172,6 +172,7 @@ export function applyIdMarkerConversion(plugin: MyPlugin, plan: IdMarkerConversi
             } finally { await fs.unlink(temporary).catch(() => undefined) }
         }
         const attempted: Source[] = []
+        let backupVerified = false
         try {
             for (const source of sources) {
                 const filename = path.join(staging, ...source.path.split('/'))
@@ -180,6 +181,7 @@ export function applyIdMarkerConversion(plugin: MyPlugin, plan: IdMarkerConversi
             }
             await writeVaultZip(staging, backupPath)
             await verifyVaultZip(backupPath)
+            backupVerified = true
             await writeManifest()
             for (const source of sources) await check(source)
             if (stored.signature !== signature(plugin)) throw new Error(t('Settings changed. Preview again.', 'Настройки изменились. Откройте предпросмотр заново.'))
@@ -214,6 +216,8 @@ export function applyIdMarkerConversion(plugin: MyPlugin, plan: IdMarkerConversi
             manifest.state = manifest.unresolved.length ? 'needs-review' : 'rolled-back'
             await writeManifest().catch(() => undefined)
             const message = failure instanceof Error ? failure.message : String(failure)
+            if (!backupVerified) throw new Error(t(`Conversion stopped before any note was changed. The backup could not be verified. ${message}`,
+                `Преобразование остановлено до записи в заметки. Резервную копию подтвердить не удалось. ${message}`))
             throw new Error(t(`Conversion stopped. ${message}\nBackup: ${backupPath}${manifest.unresolved.length ? '\nReview these files: ' + manifest.unresolved.join(', ') : ''}`,
                 `Преобразование остановлено. ${message}\nРезервная копия: ${backupPath}${manifest.unresolved.length ? '\nПроверьте файлы: ' + manifest.unresolved.join(', ') : ''}`))
         } finally { await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined) }

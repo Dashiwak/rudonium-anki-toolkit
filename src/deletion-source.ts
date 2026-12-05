@@ -18,7 +18,7 @@ import { deletionLabelProblem } from './suspend-label'
 import { pageFooterMarker, parseAnkiIdMarker } from './anki-id-marker'
 import { findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
-import { cardFormatPresets } from './card-format-presets'
+import { selectableCardFormats } from './card-format-presets'
 import { maskLegacyFieldSections } from './legacy-field-sections'
 import { findBidirectionalBlocks } from './bidirectional-blocks'
 import { findLinkedBullets } from './linked-bullets'
@@ -186,7 +186,7 @@ export function explicitDeletes(text: string, syntax: DuplicateMarkerSyntax, exp
         const candidates = byId.get(d.id)
         if (!candidates) {
             if (d.start > 0 && Object.values(expressions).some(expression => expression &&
-                !cardFormatPresets.some(preset => preset.expression === expression))) d.detached = false
+                !selectableCardFormats.some(preset => preset.expression === expression))) d.detached = false
             continue
         }
         const ranges = candidates.map(c => sourceRemoval(projection, c))

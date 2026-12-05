@@ -19,7 +19,7 @@ export interface CursorCardTarget {
 }
 
 export function cursorConfiguration(plugin: MyPlugin): string {
-    const { BIDIRECTIONAL_PREVIEW, ...settings } = plugin.settings
+    const { BIDIRECTIONAL_PREVIEW, SYNC_RESULT_AUTO_CLOSE, SYNC_RESULT_SECONDS, ...settings } = plugin.settings
     return JSON.stringify([settings, plugin.fields_dict])
 }
 

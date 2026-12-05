@@ -10,7 +10,7 @@ import { Notice, Setting, setIcon } from 'obsidian'
 import type MyPlugin from '../main'
 import { interfaceLanguage, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
-import { redrawSettingsPreservingLayout, setAllSettingsGroupsOpen } from './settings-layout'
+import { installSettingsFilter, redrawSettingsPreservingLayout, setAllSettingsGroupsOpen } from './settings-layout'
 import { supportUrl } from './plugin-identity'
 
 export function registerSupportCommand(plugin: MyPlugin): void {
@@ -29,7 +29,7 @@ export function installSettingsHelp(container: HTMLElement, plugin: MyPlugin, pa
         role: 'group', 'aria-label': t('Settings sections', 'Разделы настроек') } })
     const addButton = (label: string, icon: string, open: boolean) => {
         const button = controls.createEl('button', { cls: 'clickable-icon',
-            attr: { type: 'button', title: label, 'aria-label': label } })
+            attr: { type: 'button', 'aria-label': label } })
         setIcon(button, icon)
         button.onclick = () => setAllSettingsGroupsOpen(pane, plugin, open)
     }
@@ -37,6 +37,7 @@ export function installSettingsHelp(container: HTMLElement, plugin: MyPlugin, pa
     addButton(t('Collapse all sections', 'Свернуть все разделы'), 'chevrons-down-up', false)
     header.createEl('a', { cls: 'rudonium-settings-help', text: t('Rudonium help on GitFlic', 'Помощь по Rudonium на GitFlic'),
         attr: { href: supportUrl } })
+    if (pane !== container) installSettingsFilter(header, pane, plugin, t)
 }
 
 export function installInterfaceLanguage(container: HTMLElement, plugin: MyPlugin, redraw: () => void, pane = container): void {
@@ -75,20 +76,22 @@ export function installInterfaceLanguage(container: HTMLElement, plugin: MyPlugi
 export function installProjectInfo(container: HTMLElement, plugin: MyPlugin, buildVersion: string): void {
     const t = uiFor(plugin.settings)
     const section = container.createEl('section', { cls: 'rudonium-settings-about' })
-    new Setting(section).setName(t('About the plugin', 'О плагине')).setHeading()
-    section.createEl('p', { text: `Rudonium Anki Toolkit ${buildVersion}` })
+    section.createEl('span', { cls: 'rudonium-brand-mark', attr: { 'aria-hidden': 'true' } })
+    const copy = section.createDiv({ cls: 'rudonium-about-copy' })
+    copy.createEl('h3', { text: t('About the plugin', 'О плагине'), cls: 'rudonium-about-heading' })
+    copy.createEl('p', { text: `Rudonium Anki Toolkit ${buildVersion}` })
     if (plugin.manifest.version !== buildVersion) {
-        section.createEl('p', { text: t(
+        copy.createEl('p', { text: t(
             `Obsidian loaded manifest.json ${plugin.manifest.version}. Disable Rudonium, install main.js and manifest.json together from the ${buildVersion} release, then restart Obsidian.`,
             `Obsidian загрузил manifest.json версии ${plugin.manifest.version}. Отключите Rudonium, замените main.js и manifest.json файлами из выпуска ${buildVersion} и перезапустите Obsidian.`) })
     }
-    const contact = section.createEl('p')
+    const contact = copy.createEl('p')
     contact.createSpan({ text: t('Author: dashiwak · ', 'Автор: dashiwak · ') })
     contact.createEl('a', { text: t('Questions and bug reports on GitFlic', 'Вопросы и сообщения об ошибках на GitFlic'),
         attr: { href: supportUrl } })
-    const links = section.createEl('p')
+    const links = copy.createEl('p')
     links.createEl('a', { text: 'GNU GPLv3', attr: { href: 'https://www.gnu.org/licenses/gpl-3.0.html' } })
-    section.createEl('a', {
+    copy.createEl('p').createEl('a', {
         text: t('Based on Obsidian to Anki by Pseudonium and contributors',
             'На основе Obsidian to Anki от Pseudonium и участников проекта'),
         attr: { href: 'https://github.com/ObsidianToAnki/Obsidian_to_Anki' },

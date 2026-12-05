@@ -15,6 +15,8 @@ export interface PluginSettings {
     PAGE_ID_LOCATION?: "heading" | "yaml" | "after-answer"
     AUDIT_READ_ONLY?: boolean
     SYNC_CHANGE_HISTORY_LIMIT?: number
+    SYNC_RESULT_AUTO_CLOSE?: boolean
+    SYNC_RESULT_SECONDS?: number
     SYNC_CHANGE_HISTORY?: boolean
     BIDIRECTIONAL_SYNC?: boolean
     BIDIRECTIONAL_PREVIEW?: boolean

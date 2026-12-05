@@ -12,6 +12,7 @@ import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { validateExportRules } from './export-rules'
 import type { ExportRule, ExportRuleField, ExportRuleFieldSource } from './export-rules'
+import { confirmDiscardChanges } from './dialog-confirmation'
 import { installModalLayout } from './modal-layout'
 import type { SyncFolderProfile } from './sync-profiles'
 
@@ -21,6 +22,9 @@ class ExportRulesModal extends Modal {
     private readonly rules: ExportRule[]
     private readonly invalid: boolean
     private busy = false
+    private prompting = false
+    private closed = false
+    private readonly original: string
 
     constructor(private readonly plugin: MyPlugin, private readonly profile: SyncFolderProfile,
         private readonly saveRules: SaveRules, private readonly afterSave: () => void) {
@@ -28,6 +32,7 @@ class ExportRulesModal extends Modal {
         const rules = validateExportRules(profile.exportRules ?? [])
         this.invalid = !rules
         this.rules = rules ?? []
+        this.original = JSON.stringify(this.rules)
     }
 
     onOpen(): void {
@@ -36,7 +41,17 @@ class ExportRulesModal extends Modal {
         this.render()
     }
 
+    close(): void {
+        if (this.busy || this.prompting || this.closed) return
+        if (this.original === JSON.stringify(this.rules)) { super.close(); return }
+        this.prompting = true
+        void confirmDiscardChanges(this.app, uiFor(this.plugin.settings)).then(discard => {
+            if (discard && !this.closed) super.close()
+        }).finally(() => { this.prompting = false })
+    }
+
     onClose(): void {
+        this.closed = true
         this.contentEl.empty()
     }
 
@@ -53,12 +68,14 @@ class ExportRulesModal extends Modal {
         if (this.invalid) this.contentEl.createEl('p', { text: t(
             'The stored rules could not be read. You can replace them by saving this list.',
             'Сохранённые правила не удалось прочитать. Можно заменить их, сохранив этот список.') })
-        const list = this.contentEl.createDiv()
+        const list = this.contentEl.createEl('fieldset', { cls: 'rudonium-rule-form' })
         for (let index = 0; index < this.rules.length; index++) this.renderRule(list, this.rules[index], index, t)
         const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        const add = footer.createEl('button', { text: t('Add Rule', 'Добавить правило') })
+        const add = this.contentEl.createEl('button', { text: t('Add Rule', 'Добавить правило') })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         const save = footer.createEl('button', { text: t('Save Rules', 'Сохранить правила'), cls: 'mod-cta' })
+        const cancel = footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } })
+        cancel.onclick = () => this.close()
         add.disabled = this.rules.length >= 64
         add.onclick = () => {
             if (this.busy || this.rules.length >= 64) return
@@ -81,16 +98,19 @@ class ExportRulesModal extends Modal {
                 return
             }
             this.busy = true
+            status.setText(t('Saving rules…', 'Сохраняем правила…'))
+            list.disabled = cancel.disabled = true
             save.disabled = true
             add.disabled = true
             try {
                 await this.saveRules(rules)
-                this.close()
+                super.close()
                 this.afterSave()
             } catch (error) {
                 status.setText(uiDiagnostic(error, t))
             } finally {
                 this.busy = false
+                list.disabled = cancel.disabled = false
                 save.disabled = false
                 add.disabled = this.rules.length >= 64
             }

@@ -19,7 +19,7 @@ export function installDefaultDeckSetting(parent: HTMLElement, plugin: MyPlugin)
     list.classList.add('rudonium-default-deck-setting-list')
     const refreshText = t('Refresh Anki decks', 'Обновить список колод Anki')
     const refresh = row.controlEl.createEl('button', { cls: 'clickable-icon', attr: {
-        type: 'button', title: refreshText, 'aria-label': refreshText,
+        type: 'button', 'aria-label': refreshText,
     } })
     setIcon(refresh, 'refresh-cw')
 
@@ -34,7 +34,6 @@ export function installDefaultDeckSetting(parent: HTMLElement, plugin: MyPlugin)
         }
         for (const deck of decks) list.createEl('option', { value: deck, text: deck })
         list.value = current
-        list.title = current
     }
     const unavailable = (error: unknown) => {
         profile = undefined
@@ -96,7 +95,6 @@ export function installDefaultDeckSetting(parent: HTMLElement, plugin: MyPlugin)
             unavailable(error)
         } finally {
             list.value = plugin.settings.Defaults.Deck
-            list.title = list.value
             list.disabled = !decks.length
             refresh.disabled = false
         }

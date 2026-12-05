@@ -6,7 +6,7 @@
  * Показывает предлагаемые изменения и замечания по конкретным записям. Кнопки должны передавать
  * исходный путь и ID именно той строки, которую пользователь открыл.
  */
-import { Modal, Notice, TFile } from 'obsidian'
+import { Modal, Notice, setIcon, TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import type { ExportDeckMove, ExportFieldPreview, OneWayFieldConflict } from './anki-delta'
 import { oneWayFieldChoice } from './export-plan'
@@ -16,12 +16,18 @@ import { exportCardIssueText, exportCardSourceDigest, isDuplicateFirstFieldError
 import type { ExportCardIssue } from './card-export-diagnostics'
 import { findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
-import { exportIssueKind, skippedExportNotes, type SyncIssueKind } from './sync-outcome'
-import { englishUi } from './interface-language'
+import { conflictSettingLabel, issueCodeLabel, issuePrimaryLabel, issueReviewLabel, issueSettingLabel, exportIssueKind, exportRecordKey, skippedExportNotes, type SyncIssueKind } from './sync-outcome'
+import { englishUi, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { openObsidianFile, ReviewModal } from './obsidian-navigation'
 import type { NavigationOrigin } from './obsidian-navigation'
+import type MyPlugin from '../main'
+import { openSyncIssueRepair, type SyncIssueRepairResult } from './sync-issue-repair'
+import type { RepairLocation } from './sync-issue-repair-data'
 import { installModalLayout } from './modal-layout'
+import { renderIssueHeading } from './issue-badge'
+import { confirmDialog } from './dialog-confirmation'
+import { addStatusIcon, showStatusNotice } from './status-notice'
 import { renderReviewedCardImpact } from './anki-card-impact-ui'
 import { describeExportRule } from './export-rules'
 import type { ExportRuleOutcome } from './export-rules'
@@ -113,6 +119,9 @@ export interface ExportRecoveryCardPreview {
 
 interface ExportRecoveryActions {
     cleanup?: () => Promise<number>
+    cleanupCount?: number
+    cleanupProfile?: string
+    cleanupError?: string
 }
 
 const rowsPerPage = 40
@@ -205,17 +214,65 @@ async function openExportCardSource(app: App, path: string, issue: ExportCardIss
 }
 
 class CardIssueNotice extends Notice {
-    onDismiss?: () => void
+    awaitingDecision = false
+    closeMenu?: () => void
     dismissed = false
-    acting = false
+    private retained?: HTMLElement
+
+    get surface(): HTMLElement { return this.retained ?? this.containerEl }
+
+    replaceIssue(fragment: DocumentFragment): void {
+        if (this.retained) this.retained.replaceChildren(fragment)
+        else this.setMessage(fragment)
+    }
+
+    setCovered(covered: boolean): void {
+        if (this.dismissed) return
+        if (covered) this.closeMenu?.()
+        this.surface.hidden = covered
+        this.surface.inert = covered
+    }
 
     hide(): void {
-        if (this.dismissed) return
+        if (this.dismissed || (this.awaitingDecision && this.retained)) return
+        this.closeMenu?.()
+        if (this.awaitingDecision) {
+            // Obsidian may evict a native notice at any time. Move the live controls once,
+            // keeping both their handlers and the pending decision outside its notice stack.
+            const doc = this.containerEl.ownerDocument
+            const focus = doc.activeElement
+            this.retained = doc.body.createDiv({ cls: ['notice', 'rudonium-native-notice', 'rudonium-native-issue', 'rudonium-retained-issue'] })
+            this.retained.hidden = this.containerEl.hidden
+            this.retained.inert = this.containerEl.inert
+            const restoreFocus = focus && 'focus' in focus && typeof focus.focus === 'function' && this.messageEl.contains(focus)
+            this.retained.append(...Array.from(this.messageEl.childNodes))
+            super.hide()
+            if (restoreFocus && !this.retained.hidden) (focus as HTMLElement).focus()
+            return
+        }
         this.dismissed = true
-        this.onDismiss?.()
-        this.onDismiss = undefined
-        super.hide()
+        this.closeMenu = undefined
+        if (this.retained) this.retained.remove()
+        else super.hide()
     }
+
+}
+
+/** The same native notice displays the next decision, including across export batches. */
+export interface IssueNoticeQueue {
+    notice?: CardIssueNotice
+    lastSkip?: string
+    restoreFocus?: boolean
+}
+
+function reviewLocation(card: ReportedCard, t: UiText): string {
+    if (!card.path || card.issue.code === 'anki-only') {
+        return card.issue.id === undefined ? t('Anki note', 'запись Anki') : 'ID ' + card.issue.id
+    }
+    const line = card.issue.source?.line ?? card.issue.line
+    const column = card.issue.source?.startColumn
+    const location = card.path.split('/').pop() + t(', line ', ', строка ') + line
+    return column ? location + t(', column ', ', столбец ') + (column + 1) : location
 }
 
 const activeMissing = new WeakMap<App, () => void>()
@@ -224,29 +281,290 @@ export function dismissMissingCardReview(app: App): void {
     activeMissing.get(app)?.()
 }
 
-type NoticeButton = readonly [label: string, action?: () => void | Promise<void>, keepOpen?: boolean]
+interface NoticeLocation { path: string; line: number }
 
-function showCardNotice(path: string, issue: ExportCardIssue, t: UiText, details: string | undefined,
-    buttons: readonly NoticeButton[], duration = 15000, more: readonly NoticeButton[] = []): CardIssueNotice {
-    const fragment = createFragment()
-    fragment.createEl('strong', { text: exportCardIssueText(issue, t) })
-    fragment.createDiv({ text: cardIssueLocation(path, issue, t), cls: 'rudonium-wrap-anywhere' })
-    if (details) fragment.createEl('small', { text: details })
-    const actions = fragment.createDiv({ cls: 'rudonium-notice-actions' })
-    const notice = new CardIssueNotice(fragment, duration)
-    const menu = more.length ? actions.createEl('details') : undefined
-    if (menu) menu.createEl('summary', { text: t('More', 'Ещё') })
-    for (const [index, [label, action, keepOpen]] of [...buttons, ...more].entries()) {
-        const parent = index < buttons.length ? actions : menu!
-        const button = parent.createEl('button', { text: label, attr: { type: 'button' } })
-        if (label === t('Review Repair', 'Исправить запись') || label === t('Run Audit', 'Провести аудит')) button.className = 'mod-cta'
-        button.onclick = async event => {
+let nextSkipMenu = 0
+
+function issueDescription(issue: ExportCardIssue, t: UiText): string {
+    if (issue.code === 'anki-only') return t('No Markdown block for this note was found in the checked files.',
+        'В проверенных файлах не найден блок Markdown для этой записи.')
+    if (issue.code === 'duplicate-first-field' && issue.otherSource) return t(
+        'These cards have the same first field. Compare their contents.',
+        'У этих карточек совпадает первое поле. Сравните их содержимое.')
+    if (issue.code === 'duplicate-id') return t('Multiple blocks refer to the same Anki note.',
+        'Несколько блоков ссылаются на одну запись Anki.')
+    if (issue.code === 'bidi-collision' && issue.fields?.length === 1) {
+        const field = issue.fields[0]
+        return t(`The field “${field}” changed in both Obsidian and Anki.`,
+            `Поле «${field}» изменилось в Obsidian и в Anki.`)
+    }
+    return exportCardIssueText(issue, t)
+}
+
+interface IssueMenuItem {
+    label: string
+    disabled?: boolean
+    activate(event: MouseEvent): void | Promise<void>
+}
+
+function attachIssueMenu(split: HTMLElement, more: string, primary: boolean,
+    blocked: () => boolean, entries: readonly IssueMenuItem[]): () => void {
+    const menuId = `rudonium-issue-menu-${++nextSkipMenu}`
+    const arrow = split.createEl('button', { text: '▾', cls: primary ? 'mod-cta' : undefined, attr: { type: 'button', 'aria-label': more,
+        'aria-expanded': 'false', 'aria-haspopup': 'menu', 'aria-controls': menuId } })
+    const menu = split.createDiv({ cls: 'rudonium-skip-menu', attr: { id: menuId, role: 'menu', 'aria-label': more } })
+    const rows = entries.map(({ label, disabled, activate }) => {
+        const row = menu.createEl('button', { text: label, attr: { type: 'button', role: 'menuitem', tabindex: '-1' } })
+        row.disabled = !!disabled
+        row.onclick = async event => {
             event.stopPropagation()
-            if (button.disabled || notice.dismissed) return
-            button.disabled = true
-            if (!keepOpen) { notice.acting = true; notice.hide() }
-            try { await action?.() }
-            finally { if (keepOpen) button.disabled = false }
+            if (menu.hidden || row.disabled || blocked()) return
+            toggle(false)
+            arrow.focus()
+            await activate(event)
+            if (!blocked() && arrow.isConnected) arrow.focus()
+        }
+        return row
+    })
+    const enabled = rows.filter(row => !row.disabled)
+    menu.hidden = true
+    // The top layer keeps the flyout visible above Obsidian's scrolling notice stack.
+    const popup = menu as HTMLElement & { showPopover?: () => void; hidePopover?: () => void }
+    const view = menu.ownerDocument.defaultView
+    const nativePopup = typeof popup.showPopover === 'function' && typeof popup.hidePopover === 'function'
+    if (nativePopup) menu.setAttribute('popover', 'manual')
+    const position = () => {
+        if (!view || menu.hidden || !nativePopup) return
+        const anchor = arrow.getBoundingClientRect()
+        const bounds = menu.getBoundingClientRect()
+        const margin = 8, gap = 4
+        const x = Math.max(margin, Math.min(anchor.right - bounds.width, view.innerWidth - bounds.width - margin))
+        const preferredY = anchor.bottom + gap + bounds.height <= view.innerHeight - margin
+            ? anchor.bottom + gap : anchor.top - gap - bounds.height
+        const y = Math.max(margin, Math.min(preferredY, view.innerHeight - bounds.height - margin))
+        menu.style.setProperty('--rudonium-menu-x', `${x}px`)
+        menu.style.setProperty('--rudonium-menu-y', `${y}px`)
+    }
+    const outside = (event: PointerEvent) => {
+        if (!event.composedPath().includes(split)) toggle(false)
+    }
+    const toggle = (open: boolean, last = false) => {
+        if (open !== !menu.hidden) {
+            menu.hidden = !open
+            arrow.setAttribute('aria-expanded', String(open))
+            if (open) {
+                if (nativePopup) popup.showPopover()
+                position()
+                menu.ownerDocument.addEventListener?.('pointerdown', outside, true)
+                view?.addEventListener?.('resize', position)
+                menu.ownerDocument.addEventListener?.('scroll', position, true)
+            } else {
+                if (nativePopup) popup.hidePopover()
+                menu.ownerDocument.removeEventListener?.('pointerdown', outside, true)
+                view?.removeEventListener?.('resize', position)
+                menu.ownerDocument.removeEventListener?.('scroll', position, true)
+            }
+        }
+        if (open) enabled[last ? enabled.length - 1 : 0]?.focus()
+    }
+    arrow.onclick = event => { event.stopPropagation(); if (!blocked()) toggle(menu.hidden) }
+    arrow.onkeydown = event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault(); event.stopPropagation()
+            if (!blocked()) toggle(true, event.key === 'ArrowUp')
+        }
+    }
+    split.addEventListener('focusout', event => {
+        const next = event.relatedTarget
+        if (!next || !('nodeType' in next) || !split.contains(next as Node)) toggle(false)
+    })
+    menu.onkeydown = event => {
+        if (event.key === 'Escape') {
+            event.preventDefault(); event.stopPropagation(); toggle(false); arrow.focus()
+        } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault(); event.stopPropagation()
+            const index = enabled.indexOf(event.target as HTMLButtonElement)
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1
+                : (index + (event.key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length
+            enabled[next]?.focus()
+        }
+    }
+    return () => toggle(false)
+}
+
+function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: SyncIssueKind, options: IssueActions,
+    signal: AbortSignal, repair: (primary: boolean) => Promise<void>, repairMarkers: (onlyPath?: string) => Promise<void>, auditIssue: () => Promise<void>, finish: (choice: IssueDecision) => void,
+    queue?: IssueNoticeQueue): CardIssueNotice {
+    const { issue } = card
+    const code = issueCodeLabel(kind, t)
+    const fragment = createFragment()
+    const body = fragment.createDiv({ cls: 'rudonium-issue-notice' })
+    const lastSkip = queue?.lastSkip
+    const feedback = lastSkip ? body.createDiv({ cls: 'rudonium-skip-feedback',
+        attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' } }) : undefined
+    const header = body.createDiv({ cls: 'rudonium-issue-header', attr: { role: 'heading', 'aria-level': '2', tabindex: '-1' } })
+    addStatusIcon(header, kind === 'collision' ? 'info' : 'warning')
+    renderIssueHeading(header.createDiv(), kind, t)
+    body.createDiv({ cls: 'rudonium-issue-description', text: issueDescription(issue, t) })
+    if (options.detail && options.detail !== issue.message) body.createEl('small', { text: options.detail })
+    const places = body.createDiv({ cls: 'rudonium-issue-locations' })
+
+    const drawLocations = (locations: readonly NoticeLocation[]) => {
+        places.empty()
+        const seen = new Set<string>()
+        for (const location of locations) {
+            const key = JSON.stringify([location.path, location.line])
+            if (!location.path || seen.has(key)) continue
+            seen.add(key)
+            const label = t(`${location.path} · line ${location.line}`, `${location.path} · строка ${location.line}`)
+            const button = places.createEl('button', { cls: 'rudonium-issue-location',
+                attr: { type: 'button', 'aria-label': t('Open in Obsidian', 'Открыть в Obsidian') + ' · ' + label } })
+            const icon = button.createSpan({ cls: 'rudonium-location-icon', attr: { 'aria-hidden': 'true' } })
+            setIcon(icon, 'file-text')
+            button.createSpan({ cls: 'rudonium-location-label', text: t('File', 'Файл') })
+            button.createSpan({ cls: 'rudonium-location-path', text: location.path })
+            button.createSpan({ cls: 'rudonium-location-line', text: t(`line ${location.line}`, `строка ${location.line}`) })
+            setIcon(button.createSpan({ cls: 'rudonium-location-arrow', attr: { 'aria-hidden': 'true' } }), 'chevron-right')
+            button.onclick = event => {
+                event.stopPropagation()
+                if (signal.aborted || notice.dismissed) return
+                const open = kind === 'duplicateId' && issue.id !== undefined
+                    ? openObsidianFile(app, location.path, undefined, editor => {
+                        const matches = findIdMarkers(editor.getValue(), options.syntax).filter(marker => marker.id === issue.id)
+                        const marker = matches.find(item => item.line === location.line) ?? (matches.length === 1 ? matches[0] : undefined)
+                        if (!marker) throw new Error(t('The source has changed. Check this issue again.',
+                            'Расположение карточки изменилось. Повторите проверку.'))
+                        const from = { line: marker.line - 1, ch: marker.column }
+                        editor.setCursor(from)
+                        editor.scrollIntoView({ from, to: from }, true)
+                    })
+                    : location.path === card.path && location.line === (issue.source?.line ?? issue.line)
+                        ? openExportCardSource(app, location.path, issue, t, options.syntax)
+                        : openAuditSource(app, location, undefined, t, options.syntax)
+                void open.catch(error => { if (!notice.dismissed) status.setText(localizeExportError(String(error), t)) })
+            }
+        }
+    }
+    const status = body.createEl('small', { attr: { role: 'status', 'aria-live': 'polite' } })
+    if (kind === 'ankiOnly' && issue.id !== undefined) {
+        const id = String(issue.id)
+        const idRow = places.createDiv({ cls: 'rudonium-id-row' })
+        idRow.createEl('span', { text: t('Anki note ID', 'ID записи Anki') })
+        idRow.createEl('code', { text: id })
+        const copy = idRow.createEl('button', { text: t('Copy ID', 'Скопировать ID'), attr: { type: 'button' } })
+        copy.onclick = async event => {
+            event.stopPropagation()
+            if (signal.aborted || notice.dismissed) return
+            try {
+                await navigator.clipboard.writeText(id)
+                status.setText(t('ID copied.', 'ID скопирован.'))
+            } catch {
+                status.setText(t('Could not copy the ID. Select the number to copy it.', 'Не удалось скопировать ID. Выделите номер и скопируйте его.'))
+            }
+        }
+    } else {
+        const initial = card.locations?.length ? card.locations : [
+            { path: card.path, line: issue.source?.line ?? issue.line },
+            ...(issue.otherSource ? [issue.otherSource] : []),
+        ]
+        drawLocations(initial)
+        if (kind === 'duplicateId' && !card.locations?.length && options.duplicateLocations) {
+            void options.duplicateLocations().then(found => {
+                if (!signal.aborted && !notice.dismissed && found.length) drawLocations(found)
+            }).catch(() => { if (!signal.aborted && !notice.dismissed) status.setText(t(
+                'Some source locations could not be read. Compare the ID links to check them again.',
+                'Не удалось прочитать все расположения. Чтобы повторить проверку, откройте сравнение связей ID.')) })
+        }
+    }
+
+    const actions = body.createDiv({ cls: 'rudonium-notice-actions' })
+    const previous = queue?.notice
+    const notice = previous && !previous.dismissed ? previous : new CardIssueNotice(fragment, 0)
+    if (notice === previous) notice.replaceIssue(fragment)
+    if (queue) queue.notice = notice
+    notice.setCovered(false)
+    if (feedback && queue) {
+        const next = reviewLocation(card, t)
+        feedback.setText(t(`Skipped: ${lastSkip}. Next: ${next}.`, `Пропущена запись: ${lastSkip}. Следующая: ${next}.`))
+        const doc = header.ownerDocument
+        if (queue.restoreFocus && (!doc.activeElement || doc.activeElement === doc.body)) header.focus({ preventScroll: true })
+        queue.lastSkip = undefined
+        queue.restoreFocus = false
+    }
+    let acting = false
+    notice.containerEl?.classList.add('rudonium-native-notice', 'rudonium-native-issue')
+    notice.messageEl?.classList.add('rudonium-notice-message')
+    const invoke = (run: () => void | Promise<void>) => async (event: MouseEvent) => {
+        event.stopPropagation()
+        if (signal.aborted || notice.dismissed || acting) return
+        acting = true
+        try { await run() }
+        catch (error) {
+            const message = localizeExportError(String(error), t)
+            if (notice.dismissed) showStatusNotice(message, t, 'error')
+            else status.setText(message)
+        } finally { acting = false }
+    }
+    const modalAction = (button: HTMLButtonElement, open: () => Promise<void>) => {
+        button.onclick = invoke(async () => {
+            try { await open() }
+            finally { if (!notice.dismissed && !notice.surface.hidden) button.focus() }
+        })
+    }
+    const fixes = actions.createDiv({ cls: 'rudonium-split-skip' })
+    const fix = fixes.createEl('button', { cls: 'mod-cta', text: options.primaryLabel ?? issuePrimaryLabel(kind, t), attr: { type: 'button' } })
+    modalAction(fix, () => repair(true))
+    const blocked = () => acting || signal.aborted || notice.dismissed
+    const closeFix = attachIssueMenu(fixes, t('More repair options', 'Другие варианты исправления'), true, blocked, [
+        { label: issueReviewLabel(kind, t), activate: invoke(() => repair(false)) },
+        ...(kind === 'marker' && issue.id !== undefined && issue.line > 0 && options.repairMarkers ? [{
+            label: t('Remove all unlinked ID markers in this file', 'Убрать все непривязанные маркеры ID в этом файле'),
+            activate: invoke(() => repairMarkers(card.path)),
+        }, {
+            label: t('Remove all unlinked ID markers in this sync', 'Убрать все непривязанные маркеры ID в этой синхронизации'),
+            activate: invoke(() => repairMarkers()),
+        }] : []),
+    ])
+    const audit = actions.createEl('button', { text: t('Run Audit', 'Провести аудит'), attr: { type: 'button' } })
+    audit.disabled = !options.audit
+    modalAction(audit, auditIssue)
+    const split = actions.createDiv({ cls: 'rudonium-split-skip' })
+    split.createEl('button', { text: t('Skip this record', 'Пропустить эту запись'), attr: { type: 'button' } })
+        .onclick = invoke(() => finish('skip'))
+    const more = t('More skip options', 'Другие варианты пропуска')
+    const closeSkip = attachIssueMenu(split, more, false, blocked, [
+        { label: kind === 'collision' ? t('Skip conflicts for this run', 'Пропускать конфликты до конца запуска') : t(`Skip errors of this type (${code}) for this run`, `Пропускать ошибки данного типа (${code}) до конца запуска`),
+            activate: invoke(() => finish('skip-type')) },
+        { label: kind === 'collision' ? t('Always skip conflicting fields', 'Всегда пропускать спорные поля') : t(`Always skip errors of this type (${code})`, `Всегда пропускать ошибки данного типа (${code})`),
+            disabled: !options.persist, activate: invoke(savePreference) },
+        { label: t('Stop sync', 'Остановить синхронизацию'), activate: invoke(() => finish('cancel')) },
+    ])
+    notice.closeMenu = () => { closeFix(); closeSkip() }
+
+    async function savePreference(): Promise<void> {
+        if (!options.persist) return
+        notice.setCovered(true)
+        const where = kind === 'collision'
+            ? t('Settings → Rudonium Anki Toolkit → Sync settings → ', 'Настройки → Rudonium Anki Toolkit → Настройки синхронизации → ') + conflictSettingLabel(t)
+            : t('Settings → Rudonium Anki Toolkit → Sync errors → ', 'Настройки → Rudonium Anki Toolkit → Ошибки синхронизации → ') + issueSettingLabel(kind, t)
+        const reversal = kind === 'collision' ? t('Choose “Ask on conflict” or “Apply the newer edit”.',
+            'Выберите «Спрашивать при конфликте» или «Применять более позднюю правку».') : t('Turn off the switch for ', 'Выключите переключатель «') + issueSettingLabel(kind, t) + t('.', '».')
+        try {
+            const accepted = await confirmDialog(app, t, {
+                title: kind === 'collision' ? t('Always skip conflicting fields?', 'Всегда пропускать спорные поля?') : t(`Always skip this issue? (${code})`, `Всегда пропускать эту ошибку? (${code})`),
+                message: t('Yes saves this rule for the current and future runs. You can change it later under ',
+                    'При выборе «Да» правило сохранится для текущего и следующих запусков. Вернуть прежнее поведение можно здесь: ') + where + '. ' + reversal,
+                accept: t('Yes', 'Да'), cancel: t('No', 'Нет'), signal,
+            })
+            if (accepted && !signal.aborted) {
+                await options.persist(kind)
+                if (!signal.aborted) {
+                    showStatusNotice(t('Skip rule saved. You can change it under ', 'Правило пропуска сохранено. Его можно изменить в разделе ') + where, t, 'info')
+                    finish('always')
+                }
+            }
+        } finally {
+            notice.setCovered(false)
         }
     }
     return notice
@@ -259,12 +577,7 @@ function cardIssueLocation(path: string, issue: ExportCardIssue, t: UiText): str
         ? line + t(`, column ${column + 1}`, `, столбец ${column + 1}`) : line
 }
 
-function showNoticeSource(app: App, path: string, issue: ExportCardIssue, t: UiText, syntax?: DuplicateMarkerSyntax): () => Promise<void> {
-    return () => openExportCardSource(app, path, issue, t, syntax)
-        .catch(error => { new Notice(localizeExportError(String(error), t)) })
-}
-
-export interface ReportedCard { path: string; issue: ExportCardIssue; deck?: string }
+export interface ReportedCard { path: string; issue: ExportCardIssue; deck?: string; locations?: readonly NoticeLocation[] }
 
 export interface ExportRepairTarget {
     id: number
@@ -273,99 +586,159 @@ export interface ExportRepairTarget {
     scopeSignature?: string
 }
 
-/**
- * Keep exactly one decision on screen. Buttons in “More” affect the rest of
- * this run or future runs. A user dismissal or starting an audit pauses the
- * caller; the scanner may resume only after an explicit skip decision.
- */
-export function showMissingAnkiCardNotice(app: App, cards: readonly ReportedCard[], t: UiText,
-    audit?: (deck?: string) => void, syntax?: DuplicateMarkerSyntax,
-    options: { previewFile?: (path: string) => void; persist?: (kind: SyncIssueKind) => Promise<void>; detail?: string; summary?: boolean; skipRest?: () => void } = {}): Promise<boolean> {
+export function openExportIssueRepair(plugin: MyPlugin, card: ReportedCard, profile?: string, signal?: AbortSignal,
+    withWriteLock?: (action: () => Promise<void>) => Promise<void>, primary = false, onMarkerRemoved?: (path: string, id: number) => void): Promise<SyncIssueRepairResult> {
+    const { issue } = card
+    const kind = exportIssueKind(issue)
+    if (!kind) return Promise.resolve('cancel')
+    const sources: RepairLocation[] = card.path ? [{ path: card.path, ...issue.source, line: issue.source?.line ?? issue.line, markerLine: issue.id === undefined ? undefined : issue.line }] : []
+    if (issue.otherSource) sources.push({ path: issue.otherSource.path, line: issue.otherSource.line,
+        markerLine: issue.otherSource.line })
+    return openSyncIssueRepair(plugin, { origin: 'export', kind, primary, id: issue.id, profile, withWriteLock, onMarkerRemoved, signal, deck: issue.deck ?? card.deck, sources,
+        ankiIds: issue.ankiCandidates?.map(row => row.id), fields: issue.fields,
+        detail: exportCardIssueText(issue, uiFor(plugin.settings)) })
+}
+
+type IssueDecision = 'fixed' | 'skip' | 'skip-type' | 'always' | 'cancel'
+interface IssueActions {
+    syntax?: DuplicateMarkerSyntax
+    duplicateLocations?: () => Promise<readonly NoticeLocation[]>
+    primaryLabel?: string
+    repairMarkers?: (signal: AbortSignal, onlyPath?: string) => Promise<void>
+    repair: (signal: AbortSignal, primary?: boolean) => Promise<SyncIssueRepairResult>
+    audit?: (signal: AbortSignal) => void | Promise<'continue' | 'stop' | 'back' | 'recheck'>
+    persist?: (kind: SyncIssueKind) => Promise<void>
+    detail?: string
+}
+
+/** Exactly one active decision per vault. Dismissing a notice never authorizes a write. */
+export function showSyncIssueDecision(app: App, card: ReportedCard, t: UiText,
+    actions: IssueActions, queue?: IssueNoticeQueue): Promise<IssueDecision> {
     dismissMissingCardReview(app)
-    if (!cards.length) return Promise.resolve(true)
+    const kind = exportIssueKind(card.issue)
+    if (!kind) return Promise.resolve('cancel')
     return new Promise(resolve => {
-        let visible: CardIssueNotice | undefined
-        const finish = (continueScan: boolean) => {
-            if (activeMissing.get(app) !== cancel) return
-            activeMissing.delete(app)
-            visible?.hide()
-            resolve(continueScan)
+        let notice: CardIssueNotice
+        const controller = new AbortController()
+        let editing = false
+        let cancelled = false
+        let done = false
+        const finish = (decision: IssueDecision) => {
+            if (done) return
+            done = true
+            if (activeMissing.get(app) === cancel) activeMissing.delete(app)
+            controller.abort()
+            notice.awaitingDecision = false
+            if (queue && decision === 'skip') {
+                queue.restoreFocus = notice.surface.contains(notice.surface.ownerDocument.activeElement)
+                queue.lastSkip = reviewLocation(card, t)
+                const fragment = createFragment()
+                const status = fragment.createDiv({ cls: 'rudonium-skip-feedback',
+                    attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' } })
+                notice.closeMenu?.()
+                notice.closeMenu = undefined
+                notice.replaceIssue(fragment)
+                notice.setCovered(false)
+                status.setText(t(`Skipped: ${queue.lastSkip}.`, `Пропущена запись: ${queue.lastSkip}.`))
+            } else if (queue && (decision === 'skip-type' || decision === 'always')) notice.setCovered(true)
+            else notice.hide()
+            resolve(decision)
         }
-        const cancel = () => finish(false)
+        const cancel = () => {
+            cancelled = true
+            controller.abort()
+            if (!editing) finish('cancel')
+            else {
+                // Keep the scan lock until the editor finishes its guarded writes.
+                notice.awaitingDecision = false
+                notice.hide()
+            }
+        }
         activeMissing.set(app, cancel)
-        const skipped = new Map<string, ExportCardIssue[]>()
-        const remember = ({ path, issue }: ReportedCard) => {
-            let issues = skipped.get(path)
-            if (!issues) skipped.set(path, issues = [])
-            issues.push(issue)
-        }
-        const summary = () => skippedExportNotes(new Set(), skipped, 0, t) + ' ' +
-            t('Obsidian and Anki may be out of sync.', 'Данные в Obsidian и Anki могут различаться.')
-        let pending = [...cards]
-        const next = () => {
-            const card = pending.shift()
-            if (!card) {
-                if (options.summary !== false) new Notice([summary(), options.detail].filter(Boolean).join('\n'), 10000)
-                finish(true)
-                return
-            }
-            const { path, issue } = card
-            const buttons: NoticeButton[] = [[t('Show Note', 'Показать запись'), showNoticeSource(app, path, issue, t, syntax), true]]
-            if (issue.code === 'field-conflict' && options.previewFile) buttons.unshift([
-                t('Preview file export', 'Предпросмотр экспорта файла'), () => { finish(false); options.previewFile!(path) },
-            ])
-            if (audit) buttons.push([t('Run Audit', 'Провести аудит'), () => { finish(false); audit(issue.deck ?? card.deck) }])
-            buttons.push([t('Skip', 'Пропустить'), () => { remember(card); next() }])
-            const more: NoticeButton[] = [[t('Skip All', 'Пропустить всё'), () => {
-                options.skipRest?.()
-                remember(card)
-                for (const other of pending) remember(other)
-                pending = []
-                next()
-            }]]
-            const kind = exportIssueKind(issue)
-            const persist = options.persist
-            if (kind && persist) more.push([t('Always skip this type', 'Всегда пропускать этот тип'), async () => {
-                try { await persist(kind) }
-                catch (error) {
-                    if (activeMissing.get(app) === cancel) { finish(false); new Notice(localizeExportError(String(error), t)) }
-                    return
-                }
-                if (activeMissing.get(app) !== cancel) return
-                remember(card)
-                pending = pending.filter(other => {
-                    if (exportIssueKind(other.issue) !== kind) return true
-                    remember(other)
-                    return false
-                })
-                next()
-            }])
-            const detail = [skipped.size ? summary() : '', options.detail].filter(Boolean).join('\n')
-            const notice = showCardNotice(path, issue, t, detail, buttons, 0, more)
-            visible = notice
-            notice.onDismiss = () => {
-                visible = undefined
-                if (!notice.acting) finish(false)
+        const visit = async (action: () => Promise<SyncIssueRepairResult>) => {
+            editing = true
+            notice.setCovered(true)
+            try {
+                const result = await action()
+                if (cancelled) finish('cancel')
+                else if (result !== 'back') finish(result)
+            } finally {
+                editing = false
+                if (cancelled) finish('cancel')
+                if (!done) notice.setCovered(false)
             }
         }
-        next()
+        notice = renderDecisionNotice(app, card, t, kind, actions, controller.signal,
+            primary => visit(() => actions.repair(controller.signal, primary)),
+            onlyPath => visit(async () => {
+                if (!actions.repairMarkers) return 'back'
+                await actions.repairMarkers(controller.signal, onlyPath)
+                return 'fixed'
+            }),
+            () => visit(async () => {
+                const result = await actions.audit?.(controller.signal)
+                if (result === 'continue') return 'skip'
+                if (result === 'recheck') return 'fixed'
+                return result === 'back' ? 'back' : 'cancel'
+            }), finish, queue)
+        notice.awaitingDecision = true
     })
 }
 
-export function showDuplicateFirstFieldNotice(app: App, cards: readonly ReportedCard[], t: UiText,
-    openAudit?: (deck?: string) => void): void {
-    const first = cards[0]
-    if (!first) return
-    const { path, issue } = first
-    const count = cards.length
-    const details = count > 1 ? t(`Skipped because of a matching first field: ${count}.`,
-        `Пропущено карточек с таким же первым полем: ${count}.`) : undefined
-    const buttons: Array<readonly [string, () => void | Promise<void>]> = [
-        [t('Show Note', 'Показать запись'), showNoticeSource(app, path, issue, t)],
-    ]
-    if (openAudit) buttons.push([t('Run Audit', 'Провести аудит'), () => openAudit(singleAuditDeck(cards.map(card => card.issue.deck ?? card.deck)))])
-    if (count > 1) buttons.push([t('Show All Skipped Cards', 'Все пропущенные карточки'), () => openReview(app, { skipped: cards }, t, openAudit)])
-    showCardNotice(path, issue, t, details, buttons)
+export async function showMissingAnkiCardNotice(app: App, cards: readonly ReportedCard[], t: UiText,
+    audit?: (deck?: string) => void, syntax?: DuplicateMarkerSyntax,
+    options: { repair?: (card: ReportedCard, signal: AbortSignal, primary?: boolean) => Promise<SyncIssueRepairResult>;
+        repairMarkers?: IssueActions['repairMarkers'];
+        pausedAudit?: (card: ReportedCard, signal: AbortSignal) => Promise<'continue' | 'stop' | 'back' | 'recheck'>;
+        persist?: (kind: SyncIssueKind) => Promise<void>; detail?: string; summary?: boolean;
+        duplicateLocations?: (id: number) => Promise<readonly NoticeLocation[]>;
+        queue?: IssueNoticeQueue;
+        skipType?: (kind: SyncIssueKind) => void; onFixed?: (card: ReportedCard) => void;
+        onSkip?: (card: ReportedCard, scope?: 'record' | 'type') => void } = {}): Promise<boolean> {
+    const skippedTypes = new Set<SyncIssueKind>()
+    const skippedRecords = new Set<string>()
+    const skipped = new Map<string, ExportCardIssue[]>()
+    const queue: IssueNoticeQueue = options.queue ?? {}
+    try {
+        for (const card of cards) {
+            const kind = exportIssueKind(card.issue)
+            if (!kind) return false
+            const key = exportRecordKey(card)
+            if (!skippedTypes.has(kind) && !skippedRecords.has(key)) {
+                const decision = await showSyncIssueDecision(app, card, t, {
+                    repairMarkers: options.repairMarkers,
+                    primaryLabel: options.repair ? undefined : t('Open in Obsidian', 'Открыть в Obsidian'),
+                    repair: options.repair ? (signal, primary) => options.repair!(card, signal, primary) : async () => {
+                        try { await openExportCardSource(app, card.path, card.issue, t, syntax) }
+                        catch (error) { showStatusNotice(localizeExportError(String(error), t), t, 'error') }
+                        return 'cancel'
+                    },
+                    audit: options.pausedAudit ? signal => options.pausedAudit!(card, signal) :
+                        audit && (() => audit(card.issue.deck ?? card.deck)),
+                    persist: options.persist, detail: options.detail, syntax,
+                    duplicateLocations: options.duplicateLocations && card.issue.id !== undefined
+                        ? () => options.duplicateLocations!(card.issue.id!) : undefined,
+                }, queue)
+                if (decision === 'cancel') return false
+                if (decision === 'fixed') { options.onFixed?.(card); return false }
+                if (decision === 'skip') skippedRecords.add(key)
+                if (decision === 'skip-type' || decision === 'always') {
+                    skippedTypes.add(kind)
+                    options.skipType?.(kind)
+                }
+            }
+            options.onSkip?.(card, skippedTypes.has(kind) ? 'type' : 'record')
+            const rows = skipped.get(card.path) ?? []
+            rows.push(card.issue)
+            skipped.set(card.path, rows)
+        }
+    } finally {
+        if (!options.queue) queue.notice?.hide()
+    }
+    if (cards.length && options.summary !== false) {
+        showStatusNotice([skippedExportNotes(new Set(), skipped, 0, t), options.detail].filter(Boolean).join('\n'), t, 'warning')
+    }
+    return true
 }
 
 export function singleAuditDeck(decks: readonly (string | undefined)[]): string | undefined {
@@ -429,6 +802,8 @@ class ExportReviewModal extends ReviewModal {
     private readonly review: Review
     private closed = false
     private navigating = false
+    private previewCommands?: HTMLElement
+    private exit?: HTMLButtonElement
 
     constructor(app: App, review: Review, private readonly t: UiText, private readonly openAudit?: (deck?: string) => void,
         private readonly sourceSyntax?: DuplicateMarkerSyntax) {
@@ -444,6 +819,11 @@ class ExportReviewModal extends ReviewModal {
         else if ('skipped' in review) this.showSkipped(review.skipped)
         else if ('report' in review) this.showReport(review.report, review.retry)
         else this.showRecovery(review.recovery, review.recheck, review.actions)
+        const exit = this.previewCommands ?? this.footer()
+        exit.classList.add('rudonium-dialog-footer')
+        const label = 'rows' in review ? this.t('Cancel', 'Отмена') : this.t('Close', 'Закрыть')
+        this.exit = exit.createEl('button', { text: label, attr: { type: 'button', 'data-rudonium-close-action': 'true' } })
+        this.exit.onclick = () => this.close()
     }
 
     protected releaseReview(): void {
@@ -460,7 +840,7 @@ class ExportReviewModal extends ReviewModal {
             if (issue) await openExportCardSource(this.app, path, issue, this.t, this.sourceSyntax, origin)
             else await openAuditSource(this.app, { path, line }, origin, this.t)
         } catch (error) {
-            if (!this.closed) new Notice(localizeExportError(String(error), this.t))
+            if (!this.closed) showStatusNotice(localizeExportError(String(error), this.t), this.t, 'error')
         } finally {
             this.navigating = false
         }
@@ -529,7 +909,7 @@ class ExportReviewModal extends ReviewModal {
             }
             if (profile) details.createEl('button', { text: t('Open in Anki', 'Открыть в Anki') }).onclick = async () => {
                 try { await openAuditAnkiNote(note.id, { active: profile }, t) }
-                catch (error) { if (!this.closed) new Notice(localizeExportError(String(error), t)) }
+                catch (error) { if (!this.closed) showStatusNotice(localizeExportError(String(error), t), t, 'error') }
             }
         }
     }
@@ -599,6 +979,8 @@ class ExportReviewModal extends ReviewModal {
                 `Файлы с запланированными изменениями · ${changed}. Перед экспортом плагин повторно проверит Anki.`) :
                 fieldConflicts ? t('Review differing fields and select only the values to take from Obsidian.',
                     'Сравните поля и отметьте значения, которые нужно перенести из Obsidian.') :
+                    repairOnly ? t(`Markdown formatting will be updated in ${repairs.length} file(s).`,
+                        `Будет обновлено форматирование Markdown. Файлов: ${repairs.length}.`) :
                     errors ? t('Resolve the issues below and review the export again.',
                         'Исправьте указанные проблемы и повторите предпросмотр.') : t('No changes to export.', 'Изменений для экспорта нет.'),
             attr: { role: 'status' },
@@ -731,14 +1113,15 @@ class ExportReviewModal extends ReviewModal {
                 }
             }
             this.showFileIssues(item, row.path, row.errors ?? [], row.cardIssues)
+            if (row.errors?.length || row.cardIssues?.length) this.addAuditButton(item, auditDeckForFile(row))
         }, t)
-        const footer = this.footer()
-        if (errors) this.addAuditButton(footer, singleAuditDeck(rows.filter(row => row.errors?.length || row.cardIssues?.length).map(auditDeckForFile)))
+        const footer = this.previewCommands = this.footer()
         if (changed > 0 || fieldConflicts || repairOnly) {
-            const label = repairOnly ? t('Sync', 'Синхронизировать') : t('Export Changes', 'Экспортировать изменения')
-            exportButton = footer.createEl('button', { text: label, cls: 'mod-cta' })
+            const label = t('Export Changes', 'Экспортировать изменения')
+            exportButton = footer.createEl('button', { text: label, cls: 'mod-cta', attr: { type: 'button' } })
             updateButton()
             exportButton.onclick = () => {
+                if (this.closed || exportButton?.disabled) return
                 const mediaAliasSources = new Set(rows.flatMap(row => (row.operations ?? [])
                     .filter(operation => planned.get(row.path)?.has(operation.key))
                     .flatMap(operation => operation.mediaAliasSources ?? [])))
@@ -792,7 +1175,7 @@ class ExportReviewModal extends ReviewModal {
         }
         showErrors(this.contentEl, report.messages ?? [], t)
         if (!report.files.length) {
-            if (report.messages?.length) this.addAuditButton(this.footer())
+            if (report.messages?.length) this.addAuditButton(this.contentEl)
             return
         }
         const canRetry = (file: ExportReportFile) => Boolean(report.ankiProfile) && file.retryable
@@ -809,9 +1192,8 @@ class ExportReviewModal extends ReviewModal {
         tools.classList.add('rudonium-wrap-controls')
         const select = tools.createEl('button', { text: t('Select Matching Files', 'Выбрать найденные файлы') })
         const clear = tools.createEl('button', { text: t('Clear Selection', 'Снять выделение') })
+        const submit = tools.createEl('button', { text: t('Retry Selected Files', 'Повторить выбранные файлы'), attr: { type: 'button' } })
         const list = this.contentEl.createDiv()
-        const footer = this.footer()
-        const submit = footer.createEl('button', { text: t('Retry Selected Files', 'Повторить для выбранных файлов'), cls: 'mod-cta' })
         const selected = new Set<string>()
         const searchable = report.files.map(file => ({
             file,
@@ -855,7 +1237,7 @@ class ExportReviewModal extends ReviewModal {
         }
         clear.onclick = () => { selected.clear(); render() }
         submit.onclick = () => {
-            if (!selected.size) return
+            if (this.closed || !selected.size) return
             this.close()
             retry(new Set(selected))
         }
@@ -871,6 +1253,7 @@ class ExportReviewModal extends ReviewModal {
                 'Повторно проверьте исходный файл, чтобы восстановить подтверждённые Anki ID. При конфликте сравните найденные записи с Markdown.') :
             t('No unfinished card creation was found.', 'Незавершённых созданий карточек нет.') })
         let cleaning = false
+        const recheckButtons: HTMLButtonElement[] = []
         showRows(this.contentEl, rows.length, (item, index) => {
             const row = rows[index]
             const profile = row.ankiProfile
@@ -878,10 +1261,17 @@ class ExportReviewModal extends ReviewModal {
             if (path) {
                 fileLabel(item, path, () => { void this.openFile(path) }, t)
                 if (path !== row.path) item.createEl('p', { text: t(`Previous location · ${row.path}`, `Предыдущий путь · ${row.path}`) })
-                if (profile) item.createEl('button', { text: t('Recheck and Recover', 'Проверить и восстановить') }).onclick = () => {
-                    if (cleaning) return
-                    this.close()
-                    recheck(new Set([path]), profile)
+                if (profile) {
+                    item.createEl('p', { text: t('Files to recheck: 1. Verified links will be recovered.',
+                        'Файлов для повторной проверки: 1. Подтверждённые связи будут восстановлены.') })
+                    const button = item.createEl('button', { text: t('Recheck and Recover', 'Перепроверить'), attr: { type: 'button' } })
+                    button.disabled = cleaning
+                    recheckButtons.push(button)
+                    button.onclick = () => {
+                        if (this.closed || cleaning) return
+                        this.close()
+                        recheck(new Set([path]), profile)
+                    }
                 }
             } else {
                 item.createEl('strong', { text: row.path }).classList.add('rudonium-wrap-anywhere')
@@ -920,32 +1310,42 @@ class ExportReviewModal extends ReviewModal {
             showErrors(item, row.error ? [row.error] : [], t)
         }, t)
         const cleanup = actions?.cleanup
-        if (!cleanup) { this.footer(); return }
+        if (actions?.cleanupError) showErrors(this.contentEl, [actions.cleanupError], t)
+        if (!cleanup) return
+        const scope = actions?.cleanupCount !== undefined ? t(`Profile: ${actions.cleanupProfile}. Recovery tags to check: ${actions.cleanupCount}.`,
+            `Профиль: ${actions.cleanupProfile}. Тегов восстановления для проверки: ${actions.cleanupCount}.`) : ''
         const status = this.contentEl.createEl('p', {
-            text: t('Clean tags after the Anki IDs are saved in Obsidian.', 'Удалите служебные теги после сохранения Anki ID в Obsidian.'),
+            text: [scope, t('Clean tags after the Anki IDs are saved in Obsidian.', 'Удалите служебные теги после сохранения Anki ID в Obsidian.')].filter(Boolean).join(' '),
             attr: { role: 'status' },
         })
-        const button = this.footer().createEl('button', { text: t('Clean Recovery Tags', 'Очистить теги восстановления') })
+        if (actions?.cleanupCount === 0) return
+        const button = this.contentEl.createEl('button', { text: t('Clean Recovery Tags', 'Очистить теги восстановления'), attr: { type: 'button' } })
         button.onclick = async () => {
-            if (cleaning) return
+            if (this.closed || cleaning || button.disabled) return
             cleaning = button.disabled = true
-            status.setText(t('Checking saved Anki IDs and cleaning tags…', 'Проверка сохранённых Anki ID и очистка тегов…'))
+            for (const recheck of recheckButtons) recheck.disabled = true
+            this.exit?.setText(t('Hide', 'Скрыть'))
+            status.setText(t('Checking saved Anki IDs and cleaning tags. You can hide this window.',
+                'Проверяем сохранённые Anki ID и очищаем теги. Можно скрыть окно, очистка продолжится.'))
             status.classList.remove('rudonium-text-error')
             try {
                 const count = await cleanup()
                 const message = count === 0 ? t('No recovery tags are ready to clean.', 'Тегов, готовых к очистке, нет.') :
                     t(`Finished cleanup for ${count} recovery ${count === 1 ? 'tag' : 'tags'}.`, `Очищено тегов восстановления · ${count}.`)
-                if (this.closed) new Notice(message)
+                if (this.closed) showStatusNotice(message, t, count ? 'success' : 'info')
                 else status.setText(message)
             } catch (error) {
+                button.disabled = false
                 const message = localizeExportError(error instanceof Error ? error.message : String(error), t)
-                if (this.closed) new Notice(message)
+                if (this.closed) showStatusNotice(message, t, 'error')
                 else {
                     status.setText(message)
                     status.classList.add('rudonium-text-error')
                 }
             } finally {
-                cleaning = button.disabled = false
+                cleaning = false
+                for (const recheck of recheckButtons) recheck.disabled = false
+                this.exit?.setText(t('Close', 'Закрыть'))
             }
         }
     }
@@ -972,7 +1372,7 @@ class ExportReviewModal extends ReviewModal {
                     try {
                         await openAuditAnkiNote(id, { active: profile }, t)
                     } catch (error) {
-                        new Notice(localizeExportError(error instanceof Error ? error.message : String(error), t))
+                        showStatusNotice(localizeExportError(error instanceof Error ? error.message : String(error), t), t, 'error')
                     } finally {
                         button.disabled = false
                     }
@@ -1013,11 +1413,14 @@ function exportCounts({ total, confirmed, pending }: Pick<ExportProgress, 'total
         `Выбрано файлов · ${total}. Подтверждено · ${confirmed}. Осталось · ${pending}.`)
 }
 
+const exportFilePlural = new Intl.PluralRules('ru')
+
 class ExportProgressModal extends Modal {
     private progress: ExportProgress
     private readonly requestStop: () => void
     private stage?: HTMLElement
     private counts?: HTMLElement
+    private percentage?: HTMLElement
     private bar?: HTMLProgressElement
     private stop?: HTMLButtonElement
     private stopping = false
@@ -1031,11 +1434,14 @@ class ExportProgressModal extends Modal {
     onOpen(): void {
         const { t } = this
         installModalLayout(this, t)
-        this.titleEl.setText(t('Anki Export Progress', 'Ход экспорта в Anki'))
-        this.stage = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        this.bar = this.contentEl.createEl('progress', { attr: { 'aria-label': t('Confirmed files', 'Подтверждённые файлы') } })
-        this.bar.classList.add('rudonium-full-width')
-        this.counts = this.contentEl.createEl('p')
+        this.modalEl.classList.add('rudonium-export-progress')
+        this.titleEl.setText(t('Export cards', 'Экспорт карточек'))
+        const summary = this.contentEl.createDiv({ cls: 'rudonium-progress-summary' })
+        this.counts = summary.createEl('strong')
+        this.percentage = summary.createEl('span', { attr: { 'aria-hidden': 'true' } })
+        this.bar = this.contentEl.createEl('progress', { cls: 'rudonium-progress-track', attr: { 'aria-label': t('Confirmed files', 'Подтверждённые файлы') } })
+        this.stage = this.contentEl.createEl('p', { cls: 'rudonium-progress-stage', attr: { role: 'status' } })
+        this.contentEl.createEl('p', { cls: 'rudonium-progress-hint', text: t('You can hide this window. Export will continue.', 'Можно скрыть окно. Экспорт продолжится.') })
         const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
         footer.classList.add('rudonium-wrap-controls')
         this.stop = footer.createEl('button', { text: t('Stop After Current Batch', 'Остановить после текущего пакета') })
@@ -1045,22 +1451,34 @@ class ExportProgressModal extends Modal {
             this.update(this.progress)
             this.requestStop()
         }
+        footer.classList.add('rudonium-dialog-footer')
+        footer.createEl('button', { text: t('Hide', 'Скрыть'), attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
         this.update(this.progress)
     }
 
     onClose(): void {
-        this.stage = this.counts = this.bar = this.stop = undefined
+        this.stage = this.counts = this.percentage = this.bar = this.stop = undefined
         this.contentEl.empty()
     }
 
     update(progress: ExportProgress): void {
         this.progress = progress
-        this.stage?.setText(this.stopping ? this.t('Stopping after the current batch is verified.',
-            'Экспорт остановится после проверки текущего пакета.') : progress.stage)
-        this.counts?.setText(exportCounts(progress, this.t))
+        const { confirmed, total, pending, stage } = progress
+        const caption = total > 0
+            ? this.t(`Confirmed ${confirmed} of ${total} ${total === 1 ? 'file' : 'files'}`,
+                `Подтверждено ${confirmed} из ${total} ${exportFilePlural.select(total) === 'one' ? 'файла' : 'файлов'}`)
+            : this.t('Preparing the file list…', 'Подготавливаем список файлов…')
+        this.counts?.setText(caption)
+        this.percentage?.setText(total > 0 ? Math.round(100 * confirmed / total) + ' %' : '')
+        const current = this.stopping ? this.t('Stopping after the current batch is verified.',
+            'Экспорт остановится после проверки текущего пакета.') : stage
+        this.stage?.setText([current, total > 0 ? this.t(`${pending} pending`, `Осталось: ${pending}`) : ''].filter(Boolean).join(' · '))
         if (this.bar) {
-            this.bar.max = Math.max(1, progress.total)
-            this.bar.value = progress.confirmed
+            this.bar.setAttribute('aria-valuetext', caption)
+            if (total > 0) {
+                this.bar.max = total
+                this.bar.value = confirmed
+            } else this.bar.removeAttribute('value')
         }
         if (this.stop) this.stop.disabled = this.stopping
     }

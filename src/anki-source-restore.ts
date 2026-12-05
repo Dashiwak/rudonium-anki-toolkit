@@ -9,12 +9,13 @@
 import { MarkdownView } from 'obsidian'
 import type { CachedMetadata, TFile } from 'obsidian'
 import type MyPlugin from '../main'
+import type { NoteSnapshot } from './anki-delta'
 import { parseAnkiIdMarker } from './anki-id-marker'
 import { visitRootMarkdownLines } from './id-marker-literals'
 import { requireExpectedAnkiProfile } from './anki-profile'
 import { formatAnkiSourceRestore, sameRestoredAnkiField } from './anki-source-restore-format'
-import { explicitNoteEndLine, cardFormatPresets, currentCardExpression, isKnowledgeRule } from './card-format-presets'
-import { readDelimitedRule } from './delimited-rule'
+import { explicitNoteEndLine, formatTemplateFields, selectableCardFormats, currentCardExpression, isKnowledgeRule } from './card-format-presets'
+import { formattedWizardSample, readDelimitedRule } from './delimited-rule'
 import { blockFieldHashtag } from './block-field-tags'
 import { isProtectedAnkiTag } from './anki-study-state'
 import { hasPendingAnkiWrite, pendingAnkiWriteMessage } from './anki-transport'
@@ -31,6 +32,13 @@ import { settingToData } from './setting-to-data'
 import { auditRead } from './sync-audit'
 import { describeSyncPath, isSyncAuditReportPath, scanProfileFreeSettings } from './sync-profiles'
 import { indexVaultIds } from './vault-id-index'
+
+export interface AnkiRestoreEdits {
+    original: NoteSnapshot
+    fields: Readonly<Record<string, string>>
+    /** Called under the restore lock only after validating the destination and its Markdown draft. */
+    apply: (signal?: AbortSignal) => Promise<void>
+}
 
 export interface AnkiSourceRestorePlan {
     readonly id: number
@@ -75,6 +83,8 @@ interface StoredRestore {
     formatted: ReturnType<typeof formatAnkiSourceRestore>
     configuration: string
     remoteSignature: string
+    desiredSignature: string
+    edits?: AnkiRestoreEdits
 }
 
 const storedRestores = new WeakMap<AnkiSourceRestorePlan, StoredRestore>()
@@ -144,8 +154,8 @@ async function readSourceRecord(plugin: MyPlugin, id: number, profile: string, t
     const registered = Object.prototype.hasOwnProperty.call(plugin.fields_dict, modelName) ? plugin.fields_dict[modelName] : undefined
     if (!Array.isArray(registered) || registered.length !== fieldNames.length || registered.some((name, index) => name !== fieldNames[index])) {
         throw new AnkiSourceRestoreError('model', t(
-            `The local table of fields for “${modelName}” differs from Anki. Click Refresh in Note type rules, then run the audit again.`,
-            `Локальная схема полей «${modelName}» отличается от Anki. Нажмите «Обновить» в разделе «Правила типов записей» и запустите аудит снова.`))
+            `The local table of fields for “${modelName}” differs from Anki. Click Refresh note types in Note type rules, then run the audit again.`,
+            `Локальная схема полей «${modelName}» отличается от Anki. Нажмите «Обновить типы записей» в разделе «Правила типов записей» и запустите аудит снова.`))
     }
     return { modelName, fieldNames, fields: Object.fromEntries(byOrder.map(({ name, value }) => [name, value])),
         tags: [...new Set(tags)].sort() }
@@ -298,6 +308,27 @@ function snapshotSignature(source: SourceRecord): string {
     return JSON.stringify([source.modelName, source.fieldNames.map(name => source.fields[name]), source.tags])
 }
 
+/** Preview the staged HTML without touching Anki. After a partial save, both the original and the
+ * exact intended state are valid for retry. An unrelated remote change requires a fresh review. */
+function projectedRecord(plugin: MyPlugin, current: SourceRecord, edits: AnkiRestoreEdits, t: UiText): SourceRecord {
+    const original = edits.original
+    if (original.modelName !== current.modelName || Object.keys(original.fields).length !== current.fieldNames.length) throw stale(t)
+    const originalValues = Object.fromEntries(current.fieldNames.map(name => {
+        const field = original.fields[name]
+        if (!record(field) || typeof field.value !== 'string') throw stale(t)
+        return [name, field.value]
+    }))
+    const serviceFields = [plugin.settings.FILE_LINK_FIELDS?.[current.modelName], plugin.settings.CONTEXT_FIELDS?.[current.modelName]]
+    for (const [name, value] of Object.entries(edits.fields)) {
+        if (!current.fieldNames.includes(name) || serviceFields.includes(name) || typeof value !== 'string') throw stale(t)
+    }
+    const before = { ...current, fields: originalValues, tags: [...new Set(original.tags)].sort() }
+    const after = { ...before, fields: { ...originalValues, ...edits.fields } }
+    const signature = snapshotSignature(current)
+    if (signature !== snapshotSignature(before) && signature !== snapshotSignature(after)) throw stale(t)
+    return after
+}
+
 function formatRestoreBlock(plugin: MyPlugin, remote: SourceRecord, id: number, fields: Record<string, string>,
     tags: readonly string[], t: UiText, preferMarkdown = true): ReturnType<typeof formatAnkiSourceRestore> {
     try {
@@ -325,15 +356,17 @@ function formatWithSavedRule(plugin: MyPlugin, remote: SourceRecord, id: number,
         values[0] = [values[0], ...tags].join(' ')
     }
     const [front, back] = values
-    const preset = cardFormatPresets.find(item => item.expression === expression)
+    const preset = selectableCardFormats.find(item => item.expression === expression)
     const layout = readDelimitedRule(expression)
     let body: string
     if (layout) {
         const count = layout.count
         if (values.length < count || values.slice(count).some(Boolean)) return
-        body = layout.multiline
-            ? [':::anki', values.slice(0, count - 1).join(' ' + layout.separator + ' '), values[count - 1], ':::'].join('\n')
-            : values.slice(0, count).join(' ' + layout.separator + ' ')
+        body = formattedWizardSample(layout, values.slice(0, count))
+    } else if (preset?.template) {
+        const sample = formatTemplateFields(preset, values)
+        if (!sample) return
+        body = sample
     } else if ((preset && ['remnote', 'neuracache', 'qa', 'spaced', 'table'].includes(preset.id)) || isKnowledgeRule(expression)) {
         if (values.length < 2 || values.slice(2).some(Boolean)) return
         if (preset) body = preset.example.split(preset.front).map(part => part.replace(preset.back, () => back)).join(front)
@@ -532,7 +565,7 @@ function checkEquivalentCard(plugin: MyPlugin, file: TFile, source: string, resu
 }
 
 export async function prepareAnkiSourceRestore(plugin: MyPlugin, id: number, profile: string,
-    options: { path?: string; signal?: AbortSignal } = {}): Promise<AnkiSourceRestorePlan> {
+    options: { path?: string; signal?: AbortSignal; edits?: AnkiRestoreEdits } = {}): Promise<AnkiSourceRestorePlan> {
     const t = uiFor(plugin.settings)
     const { signal } = options
     return withFastScanReadLock(plugin, async (currentRevision, pathRevision) => {
@@ -540,7 +573,8 @@ export async function prepareAnkiSourceRestore(plugin: MyPlugin, id: number, pro
         ensureAvailable(plugin, t)
         const revision = currentRevision()
         const configuration = configurationKey(plugin)
-        const remote = await readSourceRecord(plugin, id, profile, t, signal)
+        const current = await readSourceRecord(plugin, id, profile, t, signal)
+        const remote = options.edits ? projectedRecord(plugin, current, options.edits, t) : current
         const files = availableMarkdown(plugin)
         const { links, contexts, linkedPaths } = sourcePaths(plugin, id, remote, files)
         const suggestedPaths = [...new Set([...links, ...contexts])].sort((left, right) => left.localeCompare(right))
@@ -614,12 +648,13 @@ export async function prepareAnkiSourceRestore(plugin: MyPlugin, id: number, pro
             `Файл находится вне текущего профиля папок «${scope.label}».`)]
         const restored = verified?.restored
         if (restored && remote.fieldNames.some(name => fields[name] !== remote.fields[name] && restored.note.fields[name] !== remote.fields[name])) {
-            warnings.push(t('The generated file link or Context will differ at the new location. This restore saves only the Markdown block.',
-                'Служебная ссылка на файл или Context будут другими в новом месте. Восстановление сохранит только блок Markdown.'))
+            warnings.push(t('The generated file link or Context will differ at the new location. Anki keeps its current service fields.',
+                'Служебная ссылка на файл или Context будут другими в новом месте. В Anki сохранятся текущие значения этих служебных полей.'))
         }
         const ready = Object.freeze({ ...preview, line: maxLine, maxLine, manualReason: review,
             block: verified?.block ?? candidate.markdown, targetDeck: restored?.note.deckName, warnings: Object.freeze(warnings) })
-        storedRestores.set(ready, { plugin, file, source, positions, formatted: candidate, configuration, remoteSignature: snapshotSignature(remote) })
+        storedRestores.set(ready, { plugin, file, source, positions, formatted: candidate, configuration, remoteSignature: snapshotSignature(current),
+            desiredSignature: snapshotSignature(remote), edits: options.edits })
         return ready
     })
 }
@@ -654,7 +689,8 @@ export async function commitAnkiSourceRestore(plugin: MyPlugin, plan: AnkiSource
         const revision = currentRevision()
         if (await vault.read(saved.file) !== saved.source) throw stale(t)
         const read = await readSourceRecord(plugin, id, profile, t, signal)
-        if (snapshotSignature(read) !== saved.remoteSignature) throw stale(t)
+        const signature = snapshotSignature(read)
+        if (signature !== saved.remoteSignature && signature !== saved.desiredSignature) throw stale(t)
         await checkOwnership(plugin, id, path, vault.getMarkdownFiles(), pathRevision, t, true, signal)
         const verified = await verifyInsertion(plugin, saved.file, saved.source, offset, read, id, saved.formatted, signal, draft)
         if (!verified) throw positionError()
@@ -667,12 +703,24 @@ export async function commitAnkiSourceRestore(plugin: MyPlugin, plan: AnkiSource
             checkEditors(plugin, path, id, t)
         }
         validate()
-        await vault.process(saved.file, source => {
-            ensureNotAborted(signal)
-            validate()
-            if (source !== saved.source) throw stale(t)
-            return verified.next
-        })
+        if (saved.edits) {
+            await saved.edits.apply(signal)
+            const confirmed = await readSourceRecord(plugin, id, profile, t, signal)
+            if (snapshotSignature(confirmed) !== saved.desiredSignature) throw stale(t)
+        }
+        try {
+            await vault.process(saved.file, source => {
+                ensureNotAborted(signal)
+                validate()
+                if (source !== saved.source) throw stale(t)
+                return verified.next
+            })
+        } catch (error) {
+            if (!saved.edits) throw error
+            throw new AnkiSourceRestoreError('target', t(
+                'Your Anki edits were saved. Check the destination file and refresh the preview before retrying.',
+                'Правки сохранены в Anki. Проверьте файл назначения и обновите предпросмотр перед повторной попыткой.'))
+        }
         storedRestores.delete(plan)
         return { path, line: context.blockLine }
     })

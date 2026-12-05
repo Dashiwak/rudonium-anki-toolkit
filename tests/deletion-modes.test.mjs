@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import overlay from '../Build/overlay-source.cjs'
 import pageFile from './benchmark/page-file.cjs'
 import { loadSync } from './benchmark/load-sync.mjs'
-import { MarkdownView, TFolder, useHost } from './benchmark/host.mjs'
+import { TFile, MarkdownView, TFolder, useHost } from './benchmark/host.mjs'
 
 const modes = ['keep', 'remove', 'mark', 'strike', 'hidden']
 const id = 1750000000001, sibling = id + 1
@@ -76,10 +76,10 @@ function fixture(runtime, mode) {
     return { host, file, plugin, preview, apply, edit }
 }
 
-test('manual no-change notices show the checked count and a separate outcome in Russian', async t => {
+test('manual no-change notices use the same compact outcome for every vault size', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
-    for (const [count, noun] of [[0,'записей'],[1,'запись'],[2,'записи'],[5,'записей'],[11,'записей'],[19,'записей'],[21,'запись']]) {
+    for (const count of [0,1,2,5,11,19,21]) {
         const h = fixture(runtime, 'keep')
         useHost(h.host)
         h.plugin.settings.INTERFACE_LANGUAGE = 'ru'
@@ -93,8 +93,7 @@ test('manual no-change notices show the checked count and a separate outcome in 
         assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
         assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
         const message = h.host.notices.at(-1)
-        assert.equal(message.split('\n')[0], `${noun === 'запись' ? 'Проверена' : noun === 'записи' ? 'Проверены' : 'Проверено'} ${count} ${noun}.`)
-        assert.equal(message.split('\n')[1], 'Изменений нет.')
+        assert.equal(message, 'Изменений нет.')
     }
 })
 
@@ -130,7 +129,7 @@ test('a two-way vault sync skips the active prose file and updates linked notes 
         return null
     }
     assert.equal(await runtime.scanVaultFast(h.plugin, false, true), 'completed')
-    assert.equal(h.host.notices.at(-1), 'Checked 0 notes.\nNo changes.')
+    assert.equal(h.host.notices.at(-1), 'No changes.')
     assert.equal(plain.text, buffer)
     assert.equal(h.host.notes.get(id).fields.Back.value, 'Answer')
     assert.ok(h.file.text.includes('Neighbor :: Still here'))
@@ -140,7 +139,7 @@ test('a two-way vault sync skips the active prose file and updates linked notes 
     assert.ok(h.file.text.includes('Neighbor :: Anki edit'))
     assert.equal(plain.text, buffer)
     assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
-    assert.equal(h.host.notices.at(-1), 'Checked 2 notes.\nNo changes.')
+    assert.equal(h.host.notices.at(-1), 'No changes.')
 
     buffer += '\n<!--ID: ' + (sibling + 1) + ' -->\n'
     await view.save()
@@ -156,6 +155,7 @@ test('preview off syncs an independent card and keeps deletion or conflict for m
     for (const kind of ['conflict','marked','missing']) {
         const h = fixture(runtime, 'remove')
         await h.apply()
+        h.plugin.settings.SKIP_SYNC_ISSUES = { collision: true }
         if (kind === 'marked') h.edit(commanded)
         else if (kind === 'missing') h.host.notes.delete(id)
         else {
@@ -173,8 +173,8 @@ test('preview off syncs an independent card and keeps deletion or conflict for m
         h.host.notices.length = 0
         assert.equal(await runtime.scanVaultFast(h.plugin, false, true), 'completed', kind)
         assert.equal(h.host.dialog, undefined, kind)
-        assert.match(h.host.notices.at(-1), kind === 'conflict' ? /^Synchronization completed\.\nNo changes were made\.\nSkipped 1 field\./ :
-            /Checked 2 notes\.\nDeferred 1 note for review\.\n/, kind)
+        assert.match(h.host.notices.at(-1), kind === 'conflict' ? /^No changes\.\nSkipped 1 field\./ :
+            /Deferred 1 note for review\.\n/, kind)
         h.host.notices.length = 0
         assert.equal(await runtime.scanVaultFast(h.plugin, 'scheduled'), 'completed', kind)
         assert.deepEqual(h.host.notices, [], 'a timer must not repeat a prompt for an unresolved item')
@@ -205,7 +205,7 @@ test('a vault with only an unresolved field gives a quiet completion on every ma
     for (let attempt = 0; attempt < 2; attempt++) {
         h.host.notices.length = 0
         assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
-        assert.match(h.host.notices.at(-1) ?? '', /^Synchronization completed\.\nNo changes were made\.\nSkipped 1 field\./)
+        assert.match(h.host.notices.at(-1) ?? '', /^No changes\.\nSkipped 1 field\./)
         assert.equal(h.host.dialog, undefined)
         assert.equal(h.file.text, prefix + original)
         assert.equal(h.host.notes.get(id).fields.Front.value, 'Edited in Anki')
@@ -218,7 +218,7 @@ test('a completed two-way run reports separate note and field skips and opens au
     const h = fixture(runtime, 'keep')
     h.plugin.settings.INTERFACE_LANGUAGE = 'ru'
     useHost(h.host)
-    h.plugin.settings.SKIP_SYNC_ISSUES = { marker: true, fieldConflict: true }
+    h.plugin.settings.SKIP_SYNC_ISSUES = { marker: true, collision: true }
     h.plugin.settings.Defaults.Deck = 'Different default'
     h.edit(initial + '\r\n## Incomplete source\r\n<!--ID: ' + (sibling + 1) + ' -->\r\n')
     h.host.notes.get(id).fields.Front.value = 'Edited in Anki'
@@ -226,31 +226,34 @@ test('a completed two-way run reports separate note and field skips and opens au
     h.plugin.openCompletedSyncAudit = context => audits.push(context)
     const before = h.file.text
     const buttons = []
-    const makeFragment = () => ({
-        createDiv(options) {
-            if (options.text) this.message = options.text
-            return { createEl: (_name, attrs) => {
-                const button = { text: attrs.text, classList: { add() {} } }
-                buttons.push(button)
-                return button
-            } }
-        },
-    })
+    const makeFragment = () => {
+        const fragment = { message: '' }
+        const element = () => ({
+            classList: { add() {} },
+            createEl(tag, attrs = {}) {
+                const child = {...element(), text: attrs.text}
+                if (tag === 'button') buttons.push(child)
+                if (tag === 'strong') fragment.title = attrs.text
+                return child
+            },
+            createDiv(attrs = {}) { if (attrs.text) fragment.message = attrs.text; return element() },
+        })
+        return Object.assign(fragment, element())
+    }
     for (const [key, value] of Object.entries({ document: {}, createFragment: makeFragment })) {
         const previous = Object.getOwnPropertyDescriptor(globalThis, key)
         Object.defineProperty(globalThis, key, { value, configurable: true })
         t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key])
     }
     assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
-    const { message } = h.host.notices.at(-1)
-    assert.match(message, /^Синхронизация завершена\.\nИзменений не внесено\./)
-    assert.match(message, /Пропущена 1 запись/)
+    const { title, message } = h.host.notices.at(-1)
+    assert.equal(title, 'Изменений нет')
+    assert.match(message, /^Пропущена 1 запись из-за ошибок\./)
     assert.match(message, /Пропущено 1 поле/)
-    assert.match(message, /В Obsidian и Anki разные значения/)
-    assert.deepEqual(buttons.map(b => b.text), ['Провести аудит'])
+    assert.deepEqual(buttons.map(b => b.text), ['Провести аудит', 'Закрыть'])
     assert.equal(audits.length, 0)
     buttons[0].onclick({ stopPropagation() {} })
-    assert.deepEqual(new Set(audits[0].decks), new Set(['Knowledge', undefined]))
+    assert.deepEqual(new Set(audits[0].decks), new Set([undefined]))
     assert.equal(typeof audits[0].scopeSignature, 'string')
     assert.ok(audits[0].profile)
     assert.equal(h.file.text, before)
@@ -267,10 +270,10 @@ test('first bidirectional run keeps ambiguous fields quiet; both manual and enab
     assert.equal(h.host.dialog, undefined)
     assert.equal(h.file.text, initial)
     assert.equal(h.host.notes.get(id).fields.Back.value, 'Different answer in Anki')
-    assert.match(h.host.notices.at(-1), /^Synchronization completed\.\nNo changes were made\.\nSkipped 1 field\.\nObsidian and Anki have different values\.[\s\S]*Checked 2 notes\.$/)
+    assert.match(h.host.notices.at(-1), /^No changes\.\nSkipped 1 field\.$/)
     h.plugin.settings.INTERFACE_LANGUAGE = 'ru'
     assert.equal(await runtime.scanVaultFast(h.plugin, true), 'completed')
-    assert.match(h.host.notices.at(-1), /^Синхронизация завершена\.\nИзменений не внесено\.\nПропущено 1 поле\.[\s\S]*Проверены 2 записи\.$/u)
+    assert.match(h.host.notices.at(-1), /^Изменений нет\.\nПропущено 1 поле\.$/u)
     assert.equal(h.host.dialog, undefined)
     for (const explicit of [true, false]) {
         h.plugin.settings.BIDIRECTIONAL_PREVIEW = !explicit
@@ -391,6 +394,38 @@ test('a split-view conflict or unfinished save prevents a stale first sync', asy
     }
 })
 
+test('an unsavable split Markdown file cannot prevent a verified edit to a different Anki note', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime, 'keep')
+    useHost(h.host)
+    const draft = { path: 'Без названия 1 comp.md', text: 'Текст.\r\n', stat: { mtime: 1, ctime: 1, size: 12 } }
+    const files = [draft, h.file]
+    h.plugin.app.vault.getMarkdownFiles = () => files
+    h.plugin.app.vault.getAbstractFileByPath = path => files.find(file => file.path === path) ?? null
+    h.plugin.app.workspace.getActiveFile = () => draft
+    assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
+    const edits = ['Несохранённый текст', 'Другой черновик']
+    h.plugin.app.workspace.getLeavesOfType = () => edits.map(text => ({view: Object.assign(new MarkdownView(), {
+        file: draft, data: draft.text, getMode: () => 'source', getViewData: () => text,
+        save() { assert.fail('conflicting split must remain untouched') },
+    })}))
+    h.edit(initial.replace('Old :: Answer', 'Old :: Исправлено'))
+    const request = h.host.request
+    const writes = []
+    h.host.request = async (action, params) => {
+        if (action !== 'updateNoteFields') return request(action, params)
+        writes.push(params.note)
+        h.host.notes.get(id).fields.Back.value = params.note.fields.Back
+        return null
+    }
+    await runtime.scanVaultFast(h.plugin)
+    assert.deepEqual(writes, [{ id, fields: {Back: 'Исправлено'} }])
+    assert.equal(draft.text, 'Текст.\r\n')
+    assert.match(h.host.notices.at(-1), /Без названия 1 comp.md/)
+    assert.equal(h.host.dialog, undefined)
+})
+
 test('a manual check catches duplicated IDs introduced without a vault modification event', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
@@ -445,10 +480,10 @@ test('a manual sync reports slow work and counts only linked notes', async t => 
         assert.match(h.host.notices.at(-1), /Checking linked notes/)
     } finally { release() }
     assert.equal(await run, 'completed')
-    assert.match(h.host.notices.at(-1), /Checked 2 notes\.\nNo changes\./)
+    assert.match(h.host.notices.at(-1), /^No changes\.$/)
     h.edit('- New :: Draft\n')
     assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
-    assert.equal(h.host.notices.at(-1), 'Checked 0 notes.\nNo changes.')
+    assert.equal(h.host.notices.at(-1), 'No changes.')
     assert.equal(h.host.dialog, undefined)
 })
 
@@ -795,6 +830,7 @@ test('the later saved card resolves overlapping question and answer edits after 
         assert.equal(live.fields.Front.value, prefix + ' question')
         assert.equal(live.fields.Back.value, prefix + ' answer')
         assert.equal(h.file.text, initial.replace('Old :: Answer', prefix + ' question :: ' + prefix + ' answer'))
+        assert.match(h.host.notices.at(-1), /(?:^|\n)Conflicting edits.*later edit for 2 fields/)
         assert.doesNotMatch(h.host.notices.at(-1), /Deferred/)
         assert.equal(await runtime.scanVaultFast(reopened), 'completed')
         assert.match(h.host.notices.at(-1), /No changes\./)
@@ -807,17 +843,20 @@ test('recoverable card errors stop automatic writes only when skipping is off; c
     for (const skip of [true, false]) {
         const h = fixture(runtime, 'keep')
         h.plugin.settings.SKIP_SYNC_ERRORS = skip
+        h.plugin.settings.SKIP_SYNC_ISSUES = { collision: skip }
         await h.apply()
         h.host.notes.get(id).fields.Front.value = '<table><tr><td>Rich HTML</td></tr></table>'
         h.host.notes.get(sibling).fields.Back.value = 'Healthy edit'
         assert.equal(await runtime.scanVaultFast(h.plugin), skip ? 'completed' : 'stopped')
         assert.equal(h.file.text.includes('Neighbor :: Healthy edit'), skip)
-        assert.match(h.host.notices.at(-1), skip ? /Skipped 1 note because of card errors/ : /Sync paused before applying changes/)
+        if (skip) assert.match(h.host.notices.at(-1), /Skipped 1 note due to errors\./)
+        else assert.equal(h.host.issuePrompt.card.issue.code, 'unrecognized-block')
         assert.doesNotMatch(h.host.notices.at(-1), /Deferred/)
         h.host.notes.get(id).fields.Front.value = 'Anki conflict'
         h.edit(h.file.text.replace('- Old ::', '- Obsidian conflict ::'))
         assert.equal(await runtime.scanVaultFast(h.plugin), skip ? 'completed' : 'stopped')
-        assert.match(h.host.notices.at(-1), skip ? /Skipped 1 field\./ : /Choose a sync direction in the preview/)
+        if (skip) assert.match(h.host.notices.at(-1), /Skipped 1 field\./)
+        else assert.equal(h.host.issuePrompt.card.issue.code, 'bidi-collision')
         assert.ok(h.file.text.includes('Obsidian conflict'))
         assert.equal(h.host.notes.get(id).fields.Front.value, 'Anki conflict')
     }
@@ -1011,16 +1050,9 @@ test('skipping one ordinary import in manual vault preview applies its sibling a
     assert.equal(back.canChooseDirection, true)
     const result = await dialog.apply(new Map([[back.key, 'skip']]))
     assert.match(result, /Updated 1 note in Obsidian/)
-    assert.match(result, /^Synchronization completed\./)
-    assert.match(result, /You selected Skip in the preview\./)
+    assert.match(result, /Skipped 1 field\./)
     assert.doesNotMatch(result, /No changes were made|Obsidian and Anki have different values/)
-    const audits = []
-    h.plugin.openCompletedSyncAudit = context => audits.push(context)
-    dialog.preview.auditSkippedResult()()
-    assert.equal(audits.length, 1)
-    assert.deepEqual(audits[0].decks, ['Knowledge'])
-    assert.equal(audits[0].profile, dialog.preview.profile)
-    assert.equal(typeof audits[0].scopeSignature, 'string')
+    assert.equal(dialog.preview.auditSkippedResult(), undefined, 'skipping a field leaves the record eligible for sync')
     assert.equal(h.file.text, initial.replace('Still here', 'Accepted answer'))
     assert.equal(h.host.notes.get(id).fields.Back.value, 'Deferred answer')
     const next = await previewVault()
@@ -1140,7 +1172,8 @@ test('an unmatched marker obeys its own skip setting before a healthy sibling is
         assert.equal(preview.scanned, 3)
         assert.equal(await runtime.scanVaultFast(h.plugin), skip ? 'completed' : 'stopped')
         assert.equal(h.file.text.includes('Neighbor :: Healthy edit'), skip)
-        assert.match(h.host.notices.at(-1), skip ? /Skipped 1 note/ : /Sync paused/)
+        if (skip) assert.match(h.host.notices.at(-1), /Skipped 1 note/)
+        else assert.equal(h.host.issuePrompt.card.issue.code, 'unmatched-id')
         assert.ok(h.file.text.includes('<!--ID: ' + broken + ' -->'))
     }
 })
@@ -1196,7 +1229,7 @@ test('an allowed conflict holds only its field while the other field of the same
     t.after(runtime.dispose)
     for (const skip of [true, false]) {
         const h = fixture(runtime, 'keep')
-        h.plugin.settings.SKIP_SYNC_ISSUES = { fieldConflict: skip }
+        h.plugin.settings.SKIP_SYNC_ISSUES = { collision: skip }
         await h.apply()
         h.edit(initial.replace('Old :: Answer', 'Local front :: Answer'))
         Object.assign(h.host.notes.get(id).fields, {
@@ -1209,4 +1242,209 @@ test('an allowed conflict holds only its field while the other field of the same
         assert.ok(conflicts.some(change => change.key === id + ':front' && change.decision === 'conflict'))
         if (skip) assert.equal(conflicts.some(change => change.key === id + ':back'), false)
     }
+})
+
+
+test('skipping type 8 overrides a reliable newer timestamp on the disputed field', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime, 'keep')
+    h.plugin.settings.SKIP_SYNC_ISSUES = { collision: true }
+    const epoch = 1_780_000_000
+    h.file.stat.mtime = epoch * 1000
+    const remote = h.host.notes.get(id)
+    remote.mod = epoch
+    await h.apply()
+    h.edit(initial.replace('Old :: Answer', 'Local :: Answer'))
+    h.file.stat.mtime = (epoch + 2) * 1000
+    remote.fields.Front.value = 'Remote'
+    remote.mod = epoch + 4
+    h.host.notes.get(sibling).fields.Back.value = 'Independent change'
+    const review = await h.preview()
+    const front = review.preview.rows.find(row => row.id === id).changes.find(change => change.key.endsWith(':front'))
+    assert.equal(front.recommendedSide, 'anki')
+    assert.equal(front.collision, true)
+    assert.equal(front.skipByDefault, true)
+    assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
+    assert.equal(remote.fields.Front.value, 'Remote')
+    assert.ok(h.file.text.includes('Local :: Answer'))
+    assert.ok(h.file.text.includes('Neighbor :: Independent change'))
+    assert.match(h.host.notices.at(-1), /Skipped 1 field/)
+    assert.doesNotMatch(h.host.notices.at(-1), /Used the later edit/)
+})
+
+test('a two-way skip survives an autosave while the issue is open and applies an independent edit', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime, 'keep')
+    await h.apply()
+    h.plugin.settings.SKIP_SYNC_ERRORS = false
+    h.edit(initial.replace('Old :: Answer', 'Local :: Answer'))
+    h.host.notes.get(id).fields.Front.value = 'Conflicting remote edit'
+    h.host.notes.get(sibling).fields.Back.value = 'Independent remote edit'
+    let prompts = 0
+    h.host.decideIssue = card => {
+        assert.equal(++prompts, 1)
+        assert.equal(card.issue.code, 'bidi-collision')
+        h.edit(h.file.text + '\r\n')
+        return 'skip-type'
+    }
+    assert.equal(await runtime.scanVaultFast(h.plugin), 'completed', h.host.notices.join('\n'))
+    assert.equal(prompts, 1)
+    assert.ok(h.file.text.includes('Local :: Answer'))
+    assert.ok(h.file.text.includes('Neighbor :: Independent remote edit'))
+    assert.equal(h.host.notes.get(id).fields.Front.value, 'Conflicting remote edit')
+})
+
+test('repairing a collision rebuilds the plan and verifies the original profile before applying', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    for (const switchProfile of [false, true]) {
+        const h = fixture(runtime, 'keep')
+        await h.apply()
+        h.plugin.settings.SKIP_SYNC_ERRORS = false
+        h.edit(initial.replace('Old :: Answer', 'First :: Answer'))
+        const remote = h.host.notes.get(id)
+        remote.fields.Front.value = 'Remote edit'
+        h.host.decideIssue = (card, actions) => {
+            assert.equal(card.issue.code, 'bidi-collision')
+            return actions.repair()
+        }
+        let repairs = 0
+        h.host.repairIssue = async request => {
+            repairs++
+            assert.equal(request.profile, 'QA')
+            assert.deepEqual(request.fields, ['Front'])
+            await request.withWriteLock(async () => { h.edit(h.file.text.replace('First ::', 'Remote edit ::')) })
+            h.host.notes.get(sibling).fields.Back.value = 'Arrived during repair'
+            if (switchProfile) { h.host.profile = 'Other'; h.plugin.settings.EXPECTED_ANKI_PROFILE = 'Other' }
+            return 'fixed'
+        }
+        // The test host normally throws in the profile notice adapter. Keep the externally
+        // visible profile rejection and verify that no writes in the other profile occurred.
+        if (switchProfile) await runtime.scanVaultFast(h.plugin).catch(() => undefined)
+        else assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
+        assert.equal(repairs, 1)
+        assert.equal(h.file.text.includes('Neighbor :: Arrived during repair'), !switchProfile)
+        assert.ok(h.file.text.includes('Remote edit :: Answer'))
+    }
+})
+
+test('skip this record holds every field of that Anki ID and still applies independent notes', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime, 'keep')
+    h.plugin.settings.SKIP_SYNC_ISSUES = { collision: false }
+    await h.apply()
+    h.edit(initial.replace('Old :: Answer', 'Local front :: Answer'))
+    const fields = h.host.notes.get(id).fields
+    fields.Front.value = 'Remote front'
+    fields.Back.value = 'Independent remote answer'
+    h.host.notes.get(sibling).fields.Back.value = 'Neighbor updated'
+    const shown = []
+    h.host.decideIssue = card => { shown.push(card.issue.id); return 'skip' }
+    assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
+    assert.deepEqual(shown, [id])
+    assert.match(h.host.notices.at(-1), /Skipped 1 note\./)
+    assert.doesNotMatch(h.host.notices.at(-1), /due to errors/)
+    assert.ok(h.file.text.includes('Local front :: Answer'))
+    assert.ok(h.file.text.includes('Neighbor :: Neighbor updated'))
+    assert.equal(fields.Front.value, 'Remote front')
+    assert.equal(fields.Back.value, 'Independent remote answer')
+})
+
+test('the notice field-value choice applies only the selected conflict through the verified sync plan', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    for (const side of ['anki', 'obsidian']) {
+        const h = fixture(runtime, 'keep')
+        await h.apply()
+        h.plugin.settings.SKIP_SYNC_ERRORS = false
+        h.edit(initial.replace('Old :: Answer', 'Local edit :: Answer'))
+        const fields = h.host.notes.get(id).fields
+        fields.Front.value = 'Remote edit'
+        h.host.notes.get(sibling).fields.Back.value = 'Independent change'
+        const request = h.host.request
+        h.host.request = async (action, params) => {
+            if (action !== 'updateNoteFields') return request(action, params)
+            assert.equal(side, 'obsidian')
+            assert.deepEqual(params.note, { id, fields: { Front: 'Local edit' } })
+            fields.Front.value = params.note.fields.Front
+            return null
+        }
+        let decisions = 0
+        h.host.decideIssue = (card, actions) => {
+            assert.equal(card.issue.code, 'bidi-collision')
+            return actions.repair(new AbortController().signal, true)
+        }
+        h.host.repairIssue = async request => {
+            decisions++
+            assert.equal(request.primary, true)
+            assert.equal(request.conflictChoice.field, 'Front')
+            assert.equal(request.conflictChoice.obsidian, 'Local edit')
+            assert.equal(request.conflictChoice.anki, 'Remote edit')
+            request.conflictChoice.choose(side)
+            return 'fixed'
+        }
+        assert.equal(await runtime.scanVaultFast(h.plugin), 'completed', h.host.notices.join('\n'))
+        const expected = side === 'anki' ? 'Remote edit' : 'Local edit'
+        assert.equal(decisions,1)
+        assert.ok(h.file.text.includes(expected + ' :: Answer'))
+        assert.equal(fields.Front.value,expected)
+        assert.ok(h.file.text.includes('Neighbor :: Independent change'))
+    }
+})
+
+test('two-way bulk marker cleanup keeps the Anki notes and applies a healthy neighbouring edit', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime, 'keep')
+    Object.setPrototypeOf(h.file, TFile.prototype)
+    h.file.extension = 'md'
+    h.plugin.settings.SKIP_SYNC_ISSUES = { marker: false }
+    await h.apply()
+    h.edit(initial + '\r\nText\r\n<!--ID: ' + (sibling + 1) + ' -->\r\n<!--ID: ' + (sibling + 2) + ' -->\r\n')
+    h.host.notes.get(sibling).fields.Back.value = 'Healthy edit'
+    let count = 0
+    h.host.decideIssue = async (_card, actions) => {
+        assert.equal(++count, 1)
+        await actions.repairMarkers(new AbortController().signal)
+        return 'fixed'
+    }
+    assert.equal(await runtime.scanVaultFast(h.plugin), 'completed', h.host.notices.join('\n'))
+    assert.equal(count, 1, h.host.notices.join('\n'))
+    assert.ok(h.file.text.includes('Neighbor :: Healthy edit'))
+    assert.ok(!h.file.text.includes(String(sibling + 1)))
+    assert.ok(!h.file.text.includes(String(sibling + 2)))
+    assert.match(h.host.notices.at(-1), /ID markers removed in Obsidian: 2\./)
+    assert.match(h.host.notices.at(-1), /Updated 1 note in Obsidian\./)
+    assert.equal(h.host.notes.size, 2)
+})
+
+test('two-way file cleanup reports a local-only change and leaves skipped markers elsewhere intact', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime, 'keep')
+    Object.setPrototypeOf(h.file, TFile.prototype)
+    h.file.extension = 'md'
+    await h.apply()
+    h.plugin.settings.SKIP_SYNC_ISSUES = { marker: false }
+    const marker = number => '<!--ID: ' + number + '-->'
+    h.edit(initial + '\r\nText\r\n' + marker(sibling + 1) + '\r\n' + marker(sibling + 2) + '\r\n')
+    const otherText = 'Unrelated\n' + marker(sibling + 3)
+    const other = Object.assign(new TFile(), {path: 'Z.md', extension: 'md', text: otherText, stat: {ctime: 1, mtime: 1, size: otherText.length}})
+    h.plugin.app.vault.getMarkdownFiles = () => [h.file, other]
+    h.plugin.app.vault.getAbstractFileByPath = path => path === h.file.path ? h.file : path === other.path ? other : null
+    h.host.decideIssue = async (card, actions) => {
+        if (card.path === other.path) return 'skip'
+        await actions.repairMarkers(new AbortController().signal, card.path)
+        return 'fixed'
+    }
+    assert.equal(await runtime.scanVaultFast(h.plugin), 'completed', h.host.notices.join('\n'))
+    assert.equal(h.file.text.includes(marker(sibling + 1)), false)
+    assert.equal(h.file.text.includes(marker(sibling + 2)), false)
+    assert.equal(other.text, otherText)
+    assert.match(h.host.notices.at(-1), /ID markers removed in Obsidian: 2\./)
+    assert.match(h.host.notices.at(-1), /Skipped 1 note/)
+    assert.doesNotMatch(h.host.notices.at(-1), /No changes/)
 })

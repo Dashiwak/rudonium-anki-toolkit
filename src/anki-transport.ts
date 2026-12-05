@@ -10,6 +10,12 @@ export const pendingAnkiWriteMessage = 'AnkiConnect is still processing a previo
 
 const pendingWrites = new WeakMap<object, Promise<unknown>>()
 
+const pendingTwoWayWrites = new WeakMap<object, Promise<unknown>>()
+
+export function hasPendingBidirectionalWrite(scope: object): boolean {
+    return pendingTwoWayWrites.has(scope)
+}
+
 export class AnkiWritePendingError extends Error {
     constructor() {
         super(pendingAnkiWriteMessage)
@@ -55,10 +61,20 @@ export function withAnkiDeadline<T>(operation: () => Promise<T>, description: st
 export function withAnkiWriteDeadline<T>(scope: object, operation: () => Promise<T>, description: string,
     timeoutMs = 60_000): Promise<T> {
     if (hasPendingAnkiWrite(scope)) return Promise.reject(new AnkiWritePendingError())
+    return trackedDeadline(pendingWrites, scope, operation, description, timeoutMs)
+}
+
+export function withBidirectionalWriteDeadline<T>(scope: object, operation: () => Promise<T>, description: string,
+    timeoutMs: number): Promise<T> {
+    return trackedDeadline(pendingTwoWayWrites, scope, operation, description, timeoutMs)
+}
+
+function trackedDeadline<T>(writes: WeakMap<object, Promise<unknown>>, scope: object, operation: () => Promise<T>,
+    description: string, timeoutMs: number): Promise<T> {
     const transport = Promise.resolve().then(operation)
-    pendingWrites.set(scope, transport)
+    writes.set(scope, transport)
     const release = () => {
-        if (pendingWrites.get(scope) === transport) pendingWrites.delete(scope)
+        if (writes.get(scope) === transport) writes.delete(scope)
     }
     void transport.then(release, release)
     return withAnkiDeadline(() => transport, description, timeoutMs)

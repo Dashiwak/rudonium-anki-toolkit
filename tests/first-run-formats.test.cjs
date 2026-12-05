@@ -5,7 +5,7 @@ const {load} = require('./benchmark/migration-modules.cjs')
 const { removeStartupSchemaFetch } = require('../Build/install.cjs')
 
 test('Quick Start eligibility only uses saved settings, including block-only profiles with no regexp', async () => {
-    const { 'first-run-formats': { needsFormatSetup } } = await load(['first-run-formats'], {})
+    const { 'note-type-rules': { needsFormatSetup } } = await load(['note-type-rules', 'card-format-presets'], {})
     const fresh = { CUSTOM_REGEXPS: {} }
     assert.equal(needsFormatSetup(fresh, {}), true)
     for (const configured of [

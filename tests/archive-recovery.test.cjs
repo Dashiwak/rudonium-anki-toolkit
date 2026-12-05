@@ -40,7 +40,7 @@ test('Cold and warm deck audit inventories exclude archived IDs even when the sa
             return { notes_to_edit: [], notes_to_delete: [], all_notes_to_add: [], auditNoteRanges: [],
                 global_tags: '', target_deck: undefined, formatter: { detectedMedia: new Set() } }
         } },
-        readRecoveryMarker: () => undefined, authoredCardTagOverrides: () => undefined, syncAuditDeckKey: x => x,
+        inspectLinkedSeparators: async () => [], readRecoveryMarker: () => undefined, authoredCardTagOverrides: () => undefined, syncAuditDeckKey: x => x,
         AuditNoteSnapshots: class { remember() {} }, parseExistingNoteSnapshot: () => undefined,
         classifyAuditFieldChanges: () => {}, attachmentDeckMembers: () => undefined, rememberAuditAttachmentSources: () => {},
         auditRead: (action, {notes}) => {

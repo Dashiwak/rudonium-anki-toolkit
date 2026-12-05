@@ -15,6 +15,8 @@ import { createFolderTree, vaultFolderEntries } from './folder-tree'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { storageFooter, storageExit } from './storage-dialog'
+import { confirmDiscardChanges } from './dialog-confirmation'
 
 interface ArchiveActions {
     create(): void
@@ -45,6 +47,22 @@ class ArchiveFoldersModal extends Modal {
     private readonly draft: ArchiveTransferSettings
     private closed = false
     private busy = false
+    private confirming = false
+    private readonly lifetime = new AbortController()
+
+    close(): void {
+        if (this.busy || this.confirming) return
+        const { initial, draft } = this
+        const sameFolders = (a: string[], b: string[]) => a.length === b.length && a.every(path => b.includes(path))
+        if (initial.includeAttachments === draft.includeAttachments && sameFolders(initial.includeFolders, draft.includeFolders) &&
+            sameFolders(initial.excludeFolders, draft.excludeFolders)) { super.close(); return }
+        this.confirming = true
+        void confirmDiscardChanges(this.app, uiFor(this.plugin.settings), this.lifetime.signal).then(discard => {
+            this.confirming = false
+            if (discard && !this.closed) super.close()
+        })
+    }
+
     private timerWindow?: Window
     private timer?: number
     private previewRevision = 0
@@ -142,23 +160,25 @@ class ArchiveFoldersModal extends Modal {
                 attachmentsToggle = control
                 control.setValue(draft.includeAttachments).onChange(value => { if (!this.busy) { draft.includeAttachments = value; updateSummary() } })
             })
-        const actions = contentEl.createDiv({ cls: 'modal-button-container' })
+        const actions = storageFooter(contentEl)
         const save = actions.createEl('button', { text: t('Save Selection', 'Сохранить выбор'), cls: 'mod-cta' })
+        const cancel = storageExit(actions, t('Cancel', 'Отмена'), () => this.close())
         save.onclick = async () => {
             if (this.busy) return
             this.busy = true
-            save.disabled = all.disabled = clearExclusions.disabled = true
+            feedback.setText(t('Saving your selection…', 'Сохраняем выбранные папки…'))
+            cancel.disabled = save.disabled = all.disabled = clearExclusions.disabled = true
             tree.setDisabled(true)
             attachmentsToggle.setDisabled(true)
             try {
                 await saveArchiveSettings(plugin, draft, this.initial)
                 this.saved?.()
-                this.close()
+                super.close()
             } catch (error) {
                 if (!this.closed) feedback.setText(uiDiagnostic(error, t))
             } finally {
                 this.busy = false
-                if (!this.closed) { save.disabled = all.disabled = clearExclusions.disabled = false; tree.setDisabled(false); attachmentsToggle.setDisabled(false) }
+                if (!this.closed) { cancel.disabled = save.disabled = all.disabled = clearExclusions.disabled = false; tree.setDisabled(false); attachmentsToggle.setDisabled(false) }
             }
         }
         updateSummary()
@@ -166,6 +186,7 @@ class ArchiveFoldersModal extends Modal {
 
     onClose(): void {
         this.closed = true
+        this.lifetime.abort()
         this.previewRevision++
         if (this.timer !== undefined) this.timerWindow?.clearTimeout(this.timer)
         if (dialogs.get(this.plugin) === this) dialogs.delete(this.plugin)

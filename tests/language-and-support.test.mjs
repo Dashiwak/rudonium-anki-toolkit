@@ -98,8 +98,7 @@ test('About and public guides use GitFlic Issues, and the existing GitFlic help 
         let command
         const plugin = { settings: { INTERFACE_LANGUAGE: language }, manifest: { version: '1.6.6' }, addCommand(value) { command = value } }
         installProjectInfo(root, plugin, release.version)
-        assert.equal(root.setting.label, about)
-        assert.equal(root.setting.heading, true)
+        assert.ok(elements.some(el => el.tag === 'h3' && el.text === about))
         assert.ok(elements.some(el => el.text === 'Rudonium Anki Toolkit ' + release.version))
         assert.ok(elements.some(el => el.text?.includes('manifest.json') && el.text.includes('1.6.6')))
         assert.ok(elements.some(el => el.text?.includes('Obsidian to Anki') &&
@@ -123,10 +122,10 @@ test('About and public guides use GitFlic Issues, and the existing GitFlic help 
     assert.equal(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).bugs.url, supportUrl)
 })
 
-test('SettingsTab keeps connection directly under help, lifecycle directives out of Syntax and language above About', async () => {
+test('SettingsTab puts Anki connection first and groups sync actions, modes, errors and scope in both languages and keeps distinct command routes', async () => {
     const { load } = await import('./benchmark/migration-modules.cjs').then(module => module.default)
     const raw = readFileSync(new URL('../src/settings.ts', import.meta.url), 'utf8')
-    const noop = () => {}, dialogs = []
+    const noop = () => {}, dialogs = [], calls = []
     const { Setting } = await import(hostModule)
     class Row extends Setting {
         constructor(parent) {
@@ -139,11 +138,14 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
         }
         addButton(cb) {
             const row = this
-            cb({
-                setButtonText(label) { row.buttonLabel = label; return this },
-                setClass() { return this },
-                onClick(handler) { row.click = handler; return this },
-            })
+            const button = {
+                setButtonText(label) { this.text = row.buttonLabel = label; return this },
+                setClass(cls) { this.cls = cls; return this },
+                onClick(handler) { this.click = row.click = handler; return this },
+            }
+            row.buttons ??= []
+            row.buttons.push(button)
+            cb(button)
             return this
         }
         addText(cb) { cb({}); return this }
@@ -155,6 +157,10 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
         attrs = new Map()
         constructor(tag, options) { this.tag = tag; Object.assign(this, options) }
         empty() { this.children.length = 0 }
+        contains(node) {
+            const visit = el => el === node || (el.children ?? []).some(visit)
+            return visit(this)
+        }
         createDiv(options) { return this.createEl('div', options) }
         createSpan(options) { return this.createEl('span', options) }
         createEl(tag, options) { const node = new Element(tag, options); this.children.push(node); return node }
@@ -184,11 +190,12 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
             hide() {}
         }, Setting: Row, Modal: class { open() { dialogs.push(this.constructor.name) } },
         uiFor, installInterfaceLanguage, installProjectInfo, installSettingsHelp, legacySettingLabel, isLifecycleSyntax, bindSyntaxEdit: noop,
-        needsFormatSetup: () => true, installBidirectionalSettings: noop, installNoteTypeRules: noop,
+        needsFormatSetup: () => true, dismissProfileDialogs: noop, installBidirectionalSettings: noop, installSkipIssueSettings: noop, installNoteTypeRules: noop,
         installIgnoredFilesSetting: noop, installDefaultDeckSetting: noop, legacySettingDescription, installNoteTypeRefresh: noop,
         installFolderTagSettings: noop, installCardLifecycleSettings: noop, installAnkiProfileSettings: noop,
         installSyncProfileSettings: noop, installDeckRoutingSettings: noop, installIdMarkerSettings: noop,
-        installZipImportSettings: noop, installImageOptimizationSettings: noop,
+        previewVaultExport: () => calls.push('preview'), startSyncAudit: () => calls.push('audit'),
+        openSyncAuditDeckPicker: () => calls.push('choose'), installSyncResultSettings: noop, installZipImportSettings: noop, installImageOptimizationSettings: noop,
     }, { settings: raw.replace('declare const RUDONIUM_BUILD_VERSION: string', 'const RUDONIUM_BUILD_VERSION = ' + JSON.stringify(release.version)) })
     const root = new Element('root')
     root.classList = { add: noop, remove: noop }
@@ -197,8 +204,8 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
         loadLocalStorage(key) { return structuredClone(storage.get(key)) },
         saveLocalStorage(key, value) { storage.set(key, structuredClone(value)) },
     }
-    const plugin = { app, settings: { Defaults: {}, Syntax: { 'Frozen Fields Line': 'SHARED', 'End Note': 'END', 'Delete Note Line': 'DEL',
-        'Suspend Line': 'PAUSE', 'Suspend Line Aliases': '[]' } }, fields_dict: {}, manifest: release, register: noop, saveAllData: async () => {} }
+    const plugin = { app, settings: { Defaults: { 'Add Date to Anki IDs': true }, Syntax: { 'Frozen Fields Line': 'SHARED', 'End Note': 'END', 'Delete Note Line': 'DEL',
+        'Suspend Line': 'PAUSE', 'Suspend Line Aliases': '[]' } }, fields_dict: {}, manifest: release, register: noop, saveAllData: async () => {}, scanVault: async () => { calls.push('sync') } }
     const tab = new SettingsTab({}, plugin)
     tab.containerEl = root
     tab.update()
@@ -207,7 +214,17 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
         ['Язык интерфейса', 'О плагине', 'Подключение к Anki', 'Быстрый старт', 'Настроить синхронизацию', 'Перенос карточек из файлов', 'Настроить перенос', 'Синтаксис карточек', 'Конец блока карточки', 'en'],
     ]) {
         const rendered = root.children.flatMap(row => row.children)
-        const [header, group] = rendered
+        const [header, connectionGroup] = rendered
+        const sync = rendered.find(el => el.getAttribute?.('data-rudonium-settings-group') === 'sync-actions')
+        const group = rendered.find(el => el.getAttribute?.('data-rudonium-settings-group') === 'connection')
+        assert.equal(connectionGroup, group)
+        assert.equal(sync.getAttribute('data-rudonium-settings-group'), 'sync-actions')
+        const primary = sync.children[1].children.flatMap(row => row.buttons)
+        assert.deepEqual(primary.map(control => control.cls), ['mod-cta', undefined, undefined, undefined])
+        plugin.settings.BIDIRECTIONAL_SYNC = next === 'en'
+        plugin.settings.BIDIRECTIONAL_PREVIEW = false
+        for (const control of primary) control.click()
+        assert.deepEqual(calls.splice(0), ['sync', 'preview', 'audit', 'choose'])
         const [controls, help] = header.children
         assert.equal(help.attr.href, supportUrl)
         assert.equal(rendered.filter(el => el.getAttribute?.('data-rudonium-settings-group') === 'connection').length, 1)
@@ -220,7 +237,10 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
             actions.forEach(row => row.click())
             assert.deepEqual(dialogs, ['FirstConnectionModal', 'PageMigrationWizard'])
         }
-        const sectionNames = tab.getSettingDefinitions().map(definition => definition.name)
+        const sectionNames = Array.from(tab.getSettingDefinitions(), definition => definition.name)
+        assert.deepEqual(sectionNames.slice(1, 8), next === 'ru'
+            ? ['Anki Connection', 'Note type rules', 'Defaults', 'Synchronization', 'Sync settings', 'Sync errors', 'Sync scope']
+            : ['Подключение к Anki', 'Правила типов записей', 'Параметры по умолчанию', 'Синхронизация', 'Настройки синхронизации', 'Ошибки синхронизации', 'Область синхронизации'])
         assert.equal(sectionNames[sectionNames.indexOf(syntax) + 1], next === 'ru'
             ? 'Card suspension, deletion and shared fields' : 'Приостановка, удаление и общие поля')
         const syntaxGroup = rendered.find(el => el.children?.[0]?.text === syntax)
@@ -228,9 +248,11 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
         const groups = rendered.slice(1)
         assert.ok(groups.every(el => el.tag === 'details'))
         const keys = groups.map(el => el.getAttribute('data-rudonium-settings-group'))
-        assert.deepEqual(keys.slice(0, 4), ['connection', 'defaults', 'syntax', 'actions'])
+        assert.deepEqual(keys.slice(0, 4), ['connection', 'defaults', 'sync-actions', 'sync-scope'])
         const defaults = groups[keys.indexOf('defaults')]
         assert.ok(!defaults.open)
+        assert.ok(!defaults.children[1].children.some(row => ['Дата рядом с ID Anki', 'Add Date to Anki IDs'].includes(row.label)))
+        assert.equal(plugin.settings.Defaults['Add Date to Anki IDs'], true)
         const nested = defaults.children[1].createEl('details')
         const query = defaults.children[1].createEl('input', { value: 'Base', attr: { type: 'search' } })
         const expand = controls.children[0], collapse = controls.children[1]
@@ -238,7 +260,7 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
             ['button', 'button', 'chevrons-up-down'], ['button', 'button', 'chevrons-down-up']])
         assert.deepEqual(controls.children.map(button => button.attr['aria-label']), next === 'ru'
             ? ['Expand all sections', 'Collapse all sections'] : ['Развернуть все разделы', 'Свернуть все разделы'])
-        assert.ok(controls.children.every(button => button.attr.title === button.attr['aria-label']))
+        assert.ok(controls.children.every(button => button.attr.title === undefined && button.attr['aria-label']))
         expand.onclick()
         assert.ok(groups.every(section => section.open) && nested.open)
         collapse.onclick()
@@ -246,7 +268,10 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
         assert.equal(query.value, 'Base')
         const [selector, info] = groups[keys.indexOf('plugin-info')].children[1].children
         assert.equal(selector.label, language)
-        assert.equal(info.children[0].label, about)
+        assert.equal(info.children[0].cls, 'rudonium-brand-mark')
+        assert.equal(info.children[1].cls, 'rudonium-about-copy')
+        assert.equal(info.children[1].children[0].tag, 'h3')
+        assert.equal(info.children[1].children[0].text, about)
         await selector.change(next)
     }
     const section = (key) => root.querySelectorAll('details').find(node => node.getAttribute('data-rudonium-settings-group') === key)
@@ -291,9 +316,13 @@ test('SettingsTab keeps connection directly under help, lifecycle directives out
     fresh.containerEl.empty()
     const definitions = fresh.getSettingDefinitions()
     assert.equal(definitions[1].name, 'Подключение к Anki')
-    assert.ok(definitions[1].aliases.includes('AnkiConnect'))
-    assert.equal(definitions[2].name, 'Параметры по умолчанию')
-    assert.ok(definitions[3].aliases.includes('Двусторонняя синхронизация'))
+    assert.deepEqual(Array.from(definitions.slice(2, 5), row => row.name), ['Правила типов записей', 'Параметры по умолчанию', 'Синхронизация'])
+    assert.ok(definitions.find(row => row.name === 'Подключение к Anki').aliases.includes('AnkiConnect'))
+    assert.ok(definitions.find(row => row.name === 'Настройки синхронизации').aliases.includes('Двусторонняя синхронизация'))
+    assert.ok(definitions.find(row => row.name === 'Настройки синхронизации').aliases.includes('Конфликт правок'))
+    assert.ok(definitions.find(row => row.name === 'Ошибки синхронизации').aliases.includes('Непривязанный или повреждённый маркер ID (Код ошибки: 7)'))
+    assert.ok(!definitions.find(row => row.name === 'Параметры по умолчанию').aliases.includes('Дата рядом с ID Anki'))
+    assert.ok(definitions.find(row => row.name === 'Область синхронизации').aliases.includes('Шаблоны исключения файлов'))
     assert.equal(fresh.containerEl.children.length, 0, 'search indexing must not render controls')
     for (const definition of definitions) {
         const settingEl = fresh.containerEl.createDiv()
@@ -343,7 +372,7 @@ test('saved automatic scans restart on load, use one interval, stop at zero and 
         addToggle() { return this }
         addText() { return this }
         addSlider(install) {
-            install({ setLimits() { return this }, setValue(value) { sliderValue = value; return this }, setDynamicTooltip() { return this },
+            install({ setLimits() { return this }, setValue(value) { sliderValue = value; return this },
                 onChange(fn) { sliderChanged = fn; return this } })
             return this
         }
@@ -366,7 +395,9 @@ test('saved automatic scans restart on load, use one interval, stop at zero and 
     timer.fn()
     assert.equal(scans, 1)
     tab.setup_defaults()
-    await sliderChanged(10)
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+    sliderChanged(10)
+    await settle()
     assert.equal(timers.size, 1)
     assert.equal([...timers.values()][0].delay, 600000)
     const writes = []
@@ -375,20 +406,23 @@ test('saved automatic scans restart on load, use one interval, stop at zero and 
         writes.push(value)
         if (value === 25) throw Error('Disk full')
     }
-    await Promise.all([sliderChanged(20), sliderChanged(25)])
+    sliderChanged(20)
+    sliderChanged(25)
+    await settle()
     assert.deepEqual(writes, [20, 25])
     assert.equal(sliderValue, 20)
     assert.equal(plugin.settings.Defaults['Scheduling Interval'], 20)
     assert.equal([...timers.values()][0].delay, 1200000)
-    await sliderChanged(0)
+    sliderChanged(0)
+    await settle()
     assert.equal(timers.size, 0)
     let saved
     plugin.saveData = () => new Promise(resolve => { saved = resolve })
-    const pending = sliderChanged(15)
+    sliderChanged(15)
     await new Promise(resolve => setImmediate(resolve))
     cleanup()
     saved()
-    await pending
+    await settle()
     assert.equal(timers.size, 0)
 })
 
@@ -440,9 +474,9 @@ test('Quick Start resumes once per visit to its own settings tab until explicitl
     const { load } = await import('./benchmark/migration-modules.cjs').then(module => module.default)
     let opens = 0
     const noop = () => {}
-    const { settings: {SettingsTab} } = await load(['settings','first-run-formats'], {
+    const { settings: {SettingsTab} } = await load(['settings','note-type-rules','card-format-presets'], {
         PluginSettingTab:class { hide() {} }, uiFor, createSettingsGroup:body=>body, installFirstRunSetting:noop,
-        installPageMigrationSetting:noop, saveSettingsLayout:noop, openSetup(){ opens++ },
+        installPageMigrationSetting:noop, saveSettingsLayout:noop, clearSettingsFilter:noop, openSetup(){ opens++ },
     })
     let nextFrame
     const document = { defaultView:{requestAnimationFrame(callback){ nextFrame=callback }} }
@@ -467,4 +501,100 @@ test('Quick Start resumes once per visit to its own settings tab until explicitl
         tab.setup_connection()
         assert.equal(nextFrame,undefined)
     }
+})
+
+test('settings search opens matching sections and restores layout on clear, redraw and exit', async () => {
+    const { installSettingsFilter, clearSettingsFilter, createSettingsGroup, saveSettingsLayout } =
+        await import(asModule(readModule('settings-layout')))
+    class Node {
+        children = []
+        open = false
+        value = ''
+        constructor(tag, { cls, text = '', attr = {} } = {}) {
+            this.tag = tag
+            this.cls = cls
+            this.text = text
+            this.attrs = new Map(Object.entries(attr))
+        }
+        createEl(tag, options) {
+            const node = new Node(tag, options)
+            node.parentElement = this
+            this.children.push(node)
+            return node
+        }
+        createDiv(options) { return this.createEl('div', options) }
+        get textContent() { return this.text + ' ' + this.children.map(node => node.textContent).join(' ') }
+        set textContent(value) { this.text = value }
+        setAttribute(key, value) { this.attrs.set(key, value) }
+        removeAttribute(key) { this.attrs.delete(key) }
+        getAttribute(key) { return this.attrs.get(key) }
+        get hidden() { return this.attrs.has('data-rudonium-search-hidden') }
+        contains(node) { return node === this || this.children.some(child => child.contains(node)) }
+        closest(tag) { return this.tag === tag ? this : this.parentElement?.closest(tag) }
+        querySelector(selector) {
+            if (selector === ':scope > summary') return this.children.find(node => node.tag === 'summary')
+        }
+        querySelectorAll(selector) {
+            const accept = node => {
+                if (selector === 'details') return node.tag === 'details'
+                if (selector === 'details[data-rudonium-settings-group]') return node.attrs.has('data-rudonium-settings-group')
+                if (selector === '[data-rudonium-search-title]') return node.attrs.has('data-rudonium-search-title')
+                if (selector === '.setting-item:not(.rudonium-errors-master)') return node.cls === 'setting-item'
+                if (selector.startsWith('input[type="text"]')) return ['input', 'textarea', 'select'].includes(node.tag)
+                throw Error(selector)
+            }
+            return this.children.flatMap(node => [...(accept(node) ? [node] : []), ...node.querySelectorAll(selector)])
+        }
+    }
+    const pane = new Node('main')
+    let stored
+    const plugin = { settings: { INTERFACE_LANGUAGE: 'ru' }, app: { saveLocalStorage(_key, value) { stored = value } } }
+    const render = () => {
+        pane.children = []
+        const header = pane.createDiv()
+        installSettingsFilter(header, pane, plugin, uiFor(plugin.settings))
+        const section = (key, title, aliases = '') => {
+            const el = pane.createDiv({ attr: { 'data-rudonium-search-title': title, 'data-rudonium-search-aliases': aliases } })
+            return { el, body: createSettingsGroup(el, plugin, key, title) }
+        }
+        const sync = section('sync', 'Настройки синхронизации', 'Обмен')
+        const journal = createSettingsGroup(sync.body, plugin, 'journal', 'Журнал изменений')
+        const report = journal.createDiv({ cls: 'setting-item', text: 'Создать отчёт' })
+        report.createEl('input').value = 'История'
+        const policy = sync.body.createDiv({ cls: 'setting-item', text: 'Конфликт правок' })
+        const defaults = section('defaults', 'Параметры по умолчанию')
+        const [input, status] = header.children[0].children
+        return { input, status, sync, defaults, journal: journal.parentElement, report, policy }
+    }
+    let ui = render()
+    const search = text => { ui.input.value = text; ui.input.oninput() }
+    ui.defaults.body.parentElement.open = true
+    saveSettingsLayout(pane, plugin)
+    assert.equal(ui.input.getAttribute('aria-label'), 'Поиск по настройкам Rudonium')
+    search('ОТЧЕТ Истор')
+    assert.ok(ui.sync.body.parentElement.open && ui.journal.open)
+    assert.ok(!ui.report.hidden && ui.policy.hidden && ui.defaults.el.hidden)
+    ui.journal.ontoggle({})
+    saveSettingsLayout(pane, plugin)
+    assert.equal(stored.journal, false, 'search expansions are temporary')
+    search('конфликт')
+    assert.ok(!ui.policy.hidden && ui.report.hidden && ui.journal.hidden)
+    search('обмен')
+    assert.ok(!ui.report.hidden && !ui.policy.hidden && !ui.sync.el.hidden)
+    search('XYZ')
+    assert.ok(ui.sync.el.hidden && ui.defaults.el.hidden)
+    assert.equal(ui.status.textContent.trim(), 'Подходящие настройки не найдены.')
+    ui = render()
+    await Promise.resolve()
+    assert.equal(ui.input.value, 'XYZ')
+    assert.ok(ui.defaults.el.hidden)
+    ui.input.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    assert.equal(ui.input.value, '')
+    assert.ok(!ui.sync.el.hidden && !ui.defaults.el.hidden && !ui.policy.hidden && !ui.report.hidden)
+    assert.ok(ui.defaults.body.parentElement.open && !ui.journal.open && !ui.sync.body.parentElement.open)
+    search('журнал')
+    assert.ok(!ui.report.hidden && ui.journal.open)
+    clearSettingsFilter(pane)
+    assert.equal(ui.input.value, '')
+    assert.equal(ui.journal.open, false)
 })

@@ -6,7 +6,7 @@
  * Показывает различия значений одной записи между Obsidian и Anki. Переходы к обеим сторонам
  * должны использовать ту же запись, что и сравнение.
  */
-import { Notice } from 'obsidian'
+import { showStatusNotice } from './status-notice'
 import type { App } from 'obsidian'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 import { findIdMarkers } from './duplicate-markers'
@@ -79,7 +79,7 @@ function changedChunks(left: string[], right: string[]): DiffChunk[] {
     return chunks
 }
 
-function splitField(left: string, right: string): DiffChunk[] {
+export function splitField(left: string, right: string): DiffChunk[] {
     const split = (value: string) => graphemes ? Array.from(graphemes.segment(value), item => item.segment) : [value]
     const a = split(left)
     const b = split(right)
@@ -150,7 +150,7 @@ export async function openAuditAnkiNote(id: number, auditProfile?: SyncAuditAnki
     }
     try {
         const message = await browseAnkiNote(id, t, verify)
-        new Notice(message, 8_000)
+        showStatusNotice(message, t, 'info', { duration: 8_000 })
     } catch (error) {
         const reason = uiDiagnostic(error, t)
         throw new Error(t(`Could not open Anki Browse. Search for nid:${id} in Anki. ${reason}`,
@@ -176,7 +176,7 @@ export function renderFieldComparison(container: HTMLElement, expected: string, 
                     const changed = chunk.changes[index]
                     const noText = t('No text at this position', 'Здесь нет текста')
                     text.createEl('mark', changed ? { text: changed } : {
-                        text: '∅', title: noText, attr: { 'aria-label': noText },
+                        text: '∅', attr: { 'aria-label': noText },
                     })
                 }
             }
@@ -220,6 +220,7 @@ class SyncDifferenceModal extends ReviewModal {
     private selector?: HTMLSelectElement
     private closed = false
     private busy = false
+    private rechecking = false
 
     constructor(app: App, differences: readonly SyncAuditDifference[], recheck: () => void, initialId?: number,
         backToReport?: () => void, auditProfile?: SyncAuditAnkiProfile, private readonly t: UiText = englishUi,
@@ -233,6 +234,7 @@ class SyncDifferenceModal extends ReviewModal {
     }
 
     onOpen(): void {
+        if (this.resumingReview) return
         const t = this.t
         this.titleEl.setText(t('Compare Obsidian and Anki', 'Сравнение Obsidian и Anki'))
         this.modalEl.classList.add('rudonium-modal-56rem')
@@ -256,25 +258,23 @@ class SyncDifferenceModal extends ReviewModal {
         } else {
             this.contentEl.createEl('p', { text: t('No differences appear in these audit results.', 'При проверке не найдено различий.') })
         }
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        footer.createEl('button', { text: t('Recheck', 'Проверить повторно'), cls: 'mod-cta' }).onclick = () => {
+        const tools = this.contentEl.createDiv({ cls: 'rudonium-wrap-controls' })
+        tools.createEl('button', { text: t('Recheck', 'Проверить повторно'), cls: 'mod-cta' }).onclick = () => {
             if (this.busy) return
+            this.rechecking = true
             this.close()
             this.recheck()
         }
-        const back = this.backToReport
-        if (back) footer.createEl('button', { text: t('Back to Report', 'К отчёту') }).onclick = () => {
-            if (this.busy) return
-            this.close()
-            back()
-        }
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        footer.createEl('button', { text: this.backToReport ? t('Back to Report', 'К отчёту') : t('Close', 'Закрыть'),
+            attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
     protected releaseReview(): void {
         this.closed = true
         if (openReviews.get(this.app) === this) openReviews.delete(this.app)
         this.contentEl.empty()
+        if (!this.rechecking) this.backToReport?.()
     }
 
     private show(container: HTMLElement, note: SyncAuditDifference): void {
@@ -296,7 +296,7 @@ class SyncDifferenceModal extends ReviewModal {
             try {
                 await operation()
                 if (this.closed) return
-                if (!source) status.setText('')
+                status.setText('')
             } catch (error) {
                 if (!this.closed) status.setText(error instanceof Error ? error.message : String(error))
             } finally {
@@ -332,9 +332,10 @@ class SyncDifferenceModal extends ReviewModal {
 }
 
 export function openSyncDifferenceReview(app: App, differences: readonly SyncAuditDifference[], recheck: () => void,
-    initialId?: number, backToReport?: () => void, auditProfile?: SyncAuditAnkiProfile, t: UiText = englishUi, syntax?: DuplicateMarkerSyntax): void {
+    initialId?: number, backToReport?: () => void, auditProfile?: SyncAuditAnkiProfile, t: UiText = englishUi, syntax?: DuplicateMarkerSyntax, parent?: ReviewModal): void {
     openReviews.get(app)?.close()
     const modal = new SyncDifferenceModal(app, differences, recheck, initialId, backToReport, auditProfile, t, syntax)
+    modal.parentReview = parent
     openReviews.set(app, modal)
     modal.open()
 }

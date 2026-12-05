@@ -14,6 +14,7 @@ import { savePluginDataInOrder, withFastScanReadLock } from './fast-scan'
 import { createFolderTree, vaultFolderEntries } from './folder-tree'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
+import { confirmDialog, confirmDiscardChanges } from './dialog-confirmation'
 import { installModalLayout } from './modal-layout'
 import { auditRead, readSyncAuditDeckNames } from './sync-audit'
 
@@ -90,7 +91,7 @@ function searchDecks(parent: HTMLElement, selected: string,
         const end = Math.min(limit, visible.length)
         for (; rendered < end; rendered++) {
             const { value } = visible[rendered]
-            list.createEl('option', { value, text: value, title: value })
+            list.createEl('option', { value, text: value })
         }
         list.value = chosen
         count.setText(choices.length ? t(`${end} of ${visible.length} anki decks`,
@@ -134,6 +135,14 @@ class DeckRoutingModal extends Modal {
     private closed = false
     private saving = false
     private loading?: AbortController
+    private prompting = false
+    private exitEditor?: () => void
+
+    close(): void {
+        if (this.closed || this.saving || this.prompting) return
+        if (this.exitEditor) this.exitEditor()
+        else super.close()
+    }
 
     constructor(private readonly plugin: MyPlugin, private readonly onChange: () => void) {
         super(plugin.app)
@@ -151,13 +160,15 @@ class DeckRoutingModal extends Modal {
         this.contentEl.empty()
     }
 
-    private showRules(): void {
+    private showRules(focusPath?: string): void {
+        this.exitEditor = undefined
         const t = uiFor(this.plugin.settings)
         this.loading?.abort()
         this.contentEl.empty()
         this.titleEl.setText(t('Deck Assignments', 'Назначение колод'))
         const current = readRules(this.plugin)
         const folders = assignedFolders(current)
+        let origin: HTMLButtonElement | undefined
         if (!folders.length) {
             this.contentEl.createEl('p', { text: t('Folders currently use the default Deck.', 'Для папок действует колода по умолчанию.') })
         } else {
@@ -174,14 +185,17 @@ class DeckRoutingModal extends Modal {
                     details.classList.add(exists ? 'rudonium-text-muted' : 'rudonium-text-error')
                     const button = row.createEl('button', { text: t('Edit', 'Изменить'), attr: { type: 'button',
                         'aria-label': t(`Edit deck assignment for ${path}`, `Изменить назначение колоды для папки ${path}`) } })
+                    if (path === focusPath) origin = button
                     button.onclick = () => this.edit(path)
                     return button
                 },
             })
         }
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        footer.createEl('button', { text: t('Add Folder Rule', 'Добавить правило для папки'), cls: 'mod-cta' }).onclick = () => this.edit()
+        const add = this.contentEl.createEl('button', { text: t('Add Folder Rule', 'Добавить правило для папки') })
+        add.onclick = () => this.edit()
+        if (focusPath !== undefined) (origin ?? add).focus()
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        footer.createEl('button', { text: t('Close', 'Закрыть'), attr: { 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
     private edit(from?: string): void {
@@ -239,12 +253,10 @@ class DeckRoutingModal extends Modal {
         const effective = this.contentEl.createEl('p')
         effective.classList.add('rudonium-wrap-anywhere')
         const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        status.classList.add('rudonium-text-error')
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
+        const remove = from === undefined ? undefined : this.contentEl.createEl('button', { text: t('Remove Rule', 'Удалить правило') })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         const save = footer.createEl('button', { text: t('Save Rule', 'Сохранить правило'), cls: 'mod-cta' })
-        const remove = from === undefined ? undefined : footer.createEl('button', { text: t('Remove Rule', 'Удалить правило') })
-        const back = footer.createEl('button', { text: t('Back', 'Назад') })
+        const back = footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } })
 
         const loadDecks = () => {
             if (loading) return
@@ -302,11 +314,22 @@ class DeckRoutingModal extends Modal {
             render()
         }
         retry.onclick = loadDecks
-        back.onclick = () => { if (!this.saving) this.showRules() }
+        this.exitEditor = () => {
+            if (path === (from ?? '') && mode === original.mode && (mode !== 'deck' || deck === original.deck)) {
+                this.showRules(from ?? '')
+                return
+            }
+            this.prompting = true
+            void confirmDiscardChanges(this.app, t).then(discard => {
+                if (discard && !this.closed) this.showRules(from ?? '')
+            }).finally(() => { this.prompting = false })
+        }
+        back.onclick = () => this.close()
         const submit = async (next: Rule, target: string) => {
             if (this.saving) return
             this.saving = true
-            status.setText('')
+            status.classList.remove('rudonium-text-error')
+            status.setText(t('Saving the folder rule…', 'Сохраняем правило папки…'))
             render()
             try {
                 await withFastScanReadLock(this.plugin, () => savePluginDataInOrder(this.plugin, async () => {
@@ -355,17 +378,29 @@ class DeckRoutingModal extends Modal {
             } catch (error) {
                 const message = uiDiagnostic(error, t)
                 if (this.closed) new Notice(t(`Could not save the folder rule. ${message}`, `Не удалось сохранить правило для папки. ${message}`))
-                else status.setText(message)
+                else {
+                    status.classList.add('rudonium-text-error')
+                    status.setText(message)
+                }
                 return
             } finally {
                 this.saving = false
                 if (!this.closed) render()
             }
             this.onChange()
-            if (!this.closed) this.showRules()
+            if (!this.closed) this.showRules(next.mode === 'inherit' ? '' : target)
         }
         save.onclick = () => { if (!save.disabled) return submit({ mode, deck }, path) }
-        if (remove && from !== undefined) remove.onclick = () => submit({ mode: 'inherit', deck: '' }, from)
+        if (remove && from !== undefined) remove.onclick = async () => {
+            if (this.saving || this.prompting) return
+            this.prompting = true
+            try {
+                const approved = await confirmDialog(this.app, t, { title: t('Remove folder rule?', 'Удалить правило папки?'),
+                    message: t(`“${from}” will inherit its parent’s deck assignment.`, `Папка «${from}» унаследует назначение родителя.`),
+                    accept: t('Remove Rule', 'Удалить правило'), cancel: t('Cancel', 'Отмена'), destructive: true })
+                if (approved && !this.closed) await submit({ mode: 'inherit', deck: '' }, from)
+            } finally { this.prompting = false }
+        }
         if (mode === 'deck') loadDecks()
         render()
         folderPicker.focus()

@@ -350,8 +350,8 @@ test('page field picker supports one-way creation, then removal and update under
         remote.Example.value = 'Independently changed in Anki'
         const conflicts = []
         const conflicted = await delta((_,message) => conflicts.push(message))
-        assert.deepEqual({...conflicted.get(h.file.path)[0].params.note.fields},{Detail:next.Detail})
-        assert.match(conflicts.join('\n'), /Example.*both changed/)
+        assert.deepEqual({...conflicted.get(h.file.path)[0].params.note.fields},{Detail:next.Detail,Example:''})
+        assert.deepEqual(conflicts,[])
     }
     h.edit(lastSource)
     h.plugin.settings.BIDIRECTIONAL_SYNC = false

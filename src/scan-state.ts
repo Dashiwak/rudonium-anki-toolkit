@@ -15,6 +15,8 @@ import type { ExportRepairTarget } from './export-review-ui'
 import type { ExportRecovery } from './export-recovery'
 import { uiFor } from './interface-language'
 import type { UiText } from './interface-language'
+import { findIdMarkers } from './duplicate-markers'
+import type { VaultIdLocation } from './vault-id-index'
 import { sameEditorText } from './markdown-pipeline'
 import { isOptimizedImageCopyPath } from './media-sync'
 import type { MediaIndex } from './media-sync'
@@ -44,6 +46,7 @@ export interface ScanState {
     editorModified: Set<string>
     revision: number
     scopeRevision: number
+    precedingScopeRevision: number
     lastScopePath?: string
     loaded: boolean
     running: Promise<void> | null
@@ -74,6 +77,7 @@ export function ensureScanState(plugin: MyPlugin): ScanState {
         editorModified: new Set(),
         revision: 0,
         scopeRevision: 0,
+        precedingScopeRevision: 0,
         loaded: false,
         running: null,
         resetting: null,
@@ -116,8 +120,8 @@ export function openOneWayHistory(plugin: MyPlugin, profile: string): Promise<On
     return OneWayHistory.open(plugin.app.vault.adapter, `${index.slice(0, index.lastIndexOf('/') + 1)}one-way-history.json`, profile)
 }
 
-export function settingsWithoutAuditMode(settings: MyPlugin['settings']): Omit<MyPlugin['settings'], 'ACTIVE_SETUP_PROFILE' | 'ANKI_PROFILE_SETUPS' | 'AUDIT_READ_ONLY' | 'SKIP_SYNC_ERRORS' | 'SKIP_SYNC_ISSUES' | 'ARCHIVE_TRANSFER' | 'COLLAPSE_ANKI_IDS' | 'INTERFACE_LANGUAGE' | 'BIDIRECTIONAL_PREVIEW' | 'BIDIRECTIONAL_CONFLICT_POLICY' | 'SYNC_CHANGE_HISTORY_LIMIT' | 'SYNC_CHANGE_HISTORY' | 'QUICK_START_STATUS' | 'EDITOR_CARD_WARNINGS'> {
-    const { ACTIVE_SETUP_PROFILE, ANKI_PROFILE_SETUPS, AUDIT_READ_ONLY, SKIP_SYNC_ERRORS, SKIP_SYNC_ISSUES, ARCHIVE_TRANSFER, COLLAPSE_ANKI_IDS, INTERFACE_LANGUAGE, BIDIRECTIONAL_PREVIEW, BIDIRECTIONAL_CONFLICT_POLICY, SYNC_CHANGE_HISTORY_LIMIT, SYNC_CHANGE_HISTORY, QUICK_START_STATUS, EDITOR_CARD_WARNINGS, ...scanSettings } = settings
+export function settingsWithoutAuditMode(settings: MyPlugin['settings']): Omit<MyPlugin['settings'], 'ACTIVE_SETUP_PROFILE' | 'ANKI_PROFILE_SETUPS' | 'AUDIT_READ_ONLY' | 'SKIP_SYNC_ERRORS' | 'SKIP_SYNC_ISSUES' | 'ARCHIVE_TRANSFER' | 'COLLAPSE_ANKI_IDS' | 'INTERFACE_LANGUAGE' | 'BIDIRECTIONAL_PREVIEW' | 'BIDIRECTIONAL_CONFLICT_POLICY' | 'SYNC_CHANGE_HISTORY_LIMIT' | 'SYNC_CHANGE_HISTORY' | 'QUICK_START_STATUS' | 'EDITOR_CARD_WARNINGS' | 'SYNC_RESULT_AUTO_CLOSE' | 'SYNC_RESULT_SECONDS'> {
+    const { ACTIVE_SETUP_PROFILE, ANKI_PROFILE_SETUPS, AUDIT_READ_ONLY, SKIP_SYNC_ERRORS, SKIP_SYNC_ISSUES, ARCHIVE_TRANSFER, COLLAPSE_ANKI_IDS, INTERFACE_LANGUAGE, BIDIRECTIONAL_PREVIEW, BIDIRECTIONAL_CONFLICT_POLICY, SYNC_CHANGE_HISTORY_LIMIT, SYNC_CHANGE_HISTORY, QUICK_START_STATUS, EDITOR_CARD_WARNINGS, SYNC_RESULT_AUTO_CLOSE, SYNC_RESULT_SECONDS, ...scanSettings } = settings
     return scanSettings
 }
 
@@ -135,6 +139,7 @@ export function markModified(state: ScanState, path: string, folderTreeChanged =
     state.modified.set(path, revision)
     state.pathRevisions.set(path, revision)
     if (folderTreeChanged || /\.md$/i.test(path)) {
+        if (state.lastScopePath !== path) state.precedingScopeRevision = state.scopeRevision
         state.scopeRevision++
         state.lastScopePath = path
     }
@@ -212,13 +217,27 @@ export async function saveOpenEdits(plugin: MyPlugin, state: ScanState, inScope:
     return { pending, expected }
 }
 
-export async function saveBidirectionalEditors(plugin: MyPlugin, includes: (path: string) => boolean): Promise<Map<string, string>> {
+/** Unsaved buffers can claim an ID even before the Markdown index sees it on disk. */
+export function pendingEditorOwners(plugin: MyPlugin, pending: ReadonlySet<string>): VaultIdLocation[] {
+    const locations: VaultIdLocation[] = []
+    for (const {view} of plugin.app.workspace.getLeavesOfType('markdown')) {
+        if (!(view instanceof MarkdownView) || !view.file || view.getMode() !== 'source') continue
+        const content = view.getViewData()
+        if (!pending.has(view.file.path) && sameEditorText(content, view.data)) continue
+        for (const marker of findIdMarkers(content, plugin.settings.Syntax)) locations.push({...marker, path: view.file.path})
+    }
+    return locations
+}
+
+export async function saveBidirectionalEditors(plugin: MyPlugin, includes: (path: string) => boolean, deferred?: Map<string, string>): Promise<Map<string, string>> {
     const errors: string[] = []
     const state = states.get(plugin)
     if (!state) throw new Error('The sync state is unavailable.')
-    const { expected } = await saveOpenEdits(plugin, state, includes, errors, false, false, plugin.app.workspace.getActiveFile?.()?.path)
-    if (errors.length) throw new Error(errors[0])
-    return expected
+    const saved = await saveOpenEdits(plugin, state, includes, errors, false, false, plugin.app.workspace.getActiveFile?.()?.path)
+    if (deferred) {
+        for (const path of saved.pending) deferred.set(path, errors.find(message => message.startsWith(path + ': ')) ?? path)
+    } else if (errors.length) throw new Error(errors[0])
+    return saved.expected
 }
 
 

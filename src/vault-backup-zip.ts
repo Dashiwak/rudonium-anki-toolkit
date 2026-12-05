@@ -6,7 +6,7 @@
  * Записывает, проверяет и восстанавливает содержимое архивной копии хранилища. Путь назначения и
  * целостность каждого элемента проверяются до завершения восстановления.
  */
-import { files as fs, paths as path, bytes as binary } from './desktop-io'
+import { files as fs, paths as path, bytes as binary, hashes, fileErrorCode } from './desktop-io'
 import type { DesktopPaths, FileStat, FileHandle, Bytes } from './desktop-io'
 import { pipeline } from 'node:stream/promises'
 import { createDeflateRaw, createInflateRaw } from 'node:zlib'
@@ -27,6 +27,8 @@ export type VaultZipProgressCallback = (progress: VaultZipProgress) => void
 
 export interface VaultZipWriteOptions {
     include?: (relativePath: string, directory: boolean) => boolean
+    /** Bytes from the pinned source of privately staged media files. */
+    sourceDigests?: ReadonlyMap<string, string>
 }
 
 export interface VaultZipReadOptions {
@@ -38,7 +40,7 @@ export interface VaultZipReadOptions {
     signal?: AbortSignal
 }
 
-type Candidate = { path: string; diskPath: string; stat: FileStat; directory: boolean }
+type Candidate = { path: string; diskPath: string; stat: FileStat; directory: boolean; digest?: string; verifyContent?: boolean }
 type ZipEntry = {
     name: string
     directory: boolean
@@ -136,6 +138,21 @@ function sameFile(left: FileStat, right: FileStat): boolean {
         left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs
 }
 
+class BackupSourceChanged extends Error {
+    constructor(relative?: string) {
+        super(relative ? `File keeps changing during backup. Save your changes and try again: ${relative}`
+            : 'Vault contents keep changing during backup. Wait for the files to finish saving and try again.')
+    }
+}
+
+async function sourceOperation<T>(relative: string, operation: () => Promise<T>): Promise<T> {
+    try { return await operation() }
+    catch (err) {
+        if (fileErrorCode(err) === 'ENOENT' || fileErrorCode(err) === 'ENOTDIR') throw new BackupSourceChanged(relative)
+        throw err
+    }
+}
+
 function isInside(directory: string, target: string, path: DesktopPaths): boolean {
     const relative = path.relative(directory, target)
     return !relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
@@ -151,7 +168,7 @@ async function enumerate(root: string, onProgress?: VaultZipProgressCallback,
     const total = { files: 0, bytes: 0 }
     while (pending.length) {
         const dir = pending.pop()!
-        const rows = await fs.promises.readdir(dir.absolute, { withFileTypes: true })
+        const rows = await sourceOperation(dir.relative, () => fs.promises.readdir(dir.absolute, { withFileTypes: true }))
         rows.sort((left, right) => left.name.localeCompare(right.name, 'en'))
         for (const row of rows) {
             const relative = dir.relative ? `${dir.relative}/${row.name}` : row.name
@@ -161,7 +178,7 @@ async function enumerate(root: string, onProgress?: VaultZipProgressCallback,
             const key = comparePathKey(relative)
             if (names.has(key)) throw error(`Conflicting paths in the vault: ${relative}`)
             names.add(key)
-            const stat = await fs.promises.lstat(diskPath)
+            const stat = await sourceOperation(relative, () => fs.promises.lstat(diskPath))
             if (!stat.isFile() && !stat.isDirectory()) throw error(`The vault contains a linked or unsupported file: ${relative}`)
             const directory = stat.isDirectory()
             candidates.push({ path: relative, diskPath, stat, directory })
@@ -179,12 +196,13 @@ async function enumerate(root: string, onProgress?: VaultZipProgressCallback,
 
 // Keep ownership of the handle here. Destroying an fs.ReadStream on pipeline cancellation
 // can close a borrowed descriptor even if autoClose was disabled.
-async function* readRange(file: FileHandle, position: number, length: number, signal?: AbortSignal) {
+async function* readRange(file: FileHandle, position: number, length: number, signal?: AbortSignal, sourcePath?: string) {
     const end = position + length
     while (position < end) {
         checkZipCancellation(signal)
         const buffer = binary.allocUnsafe(Math.min(64 * 1024, end - position))
         const { bytesRead } = await file.read(buffer, 0, buffer.length, position)
+        if (!bytesRead && sourcePath !== undefined) throw new BackupSourceChanged(sourcePath)
         if (!bytesRead) throw error('The file ended before the expected ZIP data could be read.')
         position += bytesRead
         yield buffer.subarray(0, bytesRead)
@@ -288,7 +306,36 @@ function endRecords(entries: number, start: number, size: number): Bytes {
     return binary.concat([zip64, locator, end])
 }
 
+async function openSource(candidate: Candidate): Promise<FileHandle> {
+    return sourceOperation(candidate.path, () => fs.promises.open(candidate.diskPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)))
+}
+
+async function verifyChangedSource(candidate: Candidate, current: Candidate): Promise<void> {
+    if (candidate.stat.size !== current.stat.size) throw new BackupSourceChanged(candidate.path)
+    const input = await openSource(current)
+    try {
+        const before = await input.stat()
+        if (!before.isFile() || before.size !== current.stat.size) throw new BackupSourceChanged(candidate.path)
+        const digest = hashes.createHash('sha256')
+        for await (const chunk of readRange(input, 0, before.size, undefined, candidate.path)) digest.update(chunk)
+        const after = await sourceOperation(current.path, () => fs.promises.lstat(current.diskPath))
+        if (digest.digest('hex') !== candidate.digest || !sameFile(before, await input.stat()) ||
+            !sameFile(current.stat, after)) throw new BackupSourceChanged(candidate.path)
+    } finally { await input.close() }
+}
+
 export async function writeVaultZip(source: string, archive: string, onProgress?: VaultZipProgressCallback,
+    options: VaultZipWriteOptions = {}): Promise<VaultZipResult> {
+    for (let attempt = 1; ; attempt++) {
+        try { return await writeVaultZipOnce(source, archive, onProgress, options) }
+        catch (err) {
+            if (!(err instanceof BackupSourceChanged) || attempt >= 3) throw err
+            await new Promise<void>(resolve => setTimeout(resolve, 125 * attempt))
+        }
+    }
+}
+
+async function writeVaultZipOnce(source: string, archive: string, onProgress?: VaultZipProgressCallback,
     options: VaultZipWriteOptions = {}): Promise<VaultZipResult> {
     const root = await fs.promises.realpath(source)
     if (!(await fs.promises.stat(root)).isDirectory()) throw error('The vault path is not a directory.')
@@ -296,6 +343,10 @@ export async function writeVaultZip(source: string, archive: string, onProgress?
     const target = path.join(outputParent, path.basename(archive))
     if (isInside(root, target, path)) throw error('Choose a backup location outside the vault.')
     const { candidates, total } = await enumerate(root, onProgress, options.include)
+    if (options.sourceDigests?.size) {
+        const present = new Set(candidates.filter(item => !item.directory).map(item => item.path))
+        for (const name of options.sourceDigests.keys()) if (!present.has(name)) throw new BackupSourceChanged(name)
+    }
     const progress = report(onProgress, 'write', total)
     progress(0, 0, undefined, true)
     const output = await fs.promises.open(target, 'wx', 0o600)
@@ -306,7 +357,7 @@ export async function writeVaultZip(source: string, archive: string, onProgress?
     const entries: ZipEntry[] = []
     try {
         for (const candidate of candidates) {
-            const { diskPath, stat, directory } = candidate
+            const { stat, directory } = candidate
             const name = directory ? candidate.path + '/' : candidate.path
             const nameBytes = binary.from(name, 'utf8')
             if (nameBytes.length > max16) throw error(`The vault path is too long for ZIP: ${candidate.path}`)
@@ -319,17 +370,20 @@ export async function writeVaultZip(source: string, archive: string, onProgress?
             await writeAt(output, provisional, position)
             position += provisional.length
             if (!directory) {
-                const input = await fs.promises.open(diskPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+                const input = await openSource(candidate)
                 try {
-                    if (!sameFile(stat, await input.stat())) throw error(`File changed during backup: ${candidate.path}`)
+                    const opened = await input.stat()
+                    if (!opened.isFile() || opened.size !== stat.size) throw new BackupSourceChanged(candidate.path)
+                    const digest = hashes.createHash('sha256')
                     const start = position
                     let crc = 0xffffffff
                     let length = 0
                     if (stat.size) {
-                        const sourceStream = readRange(input, 0, stat.size)
+                        const sourceStream = readRange(input, 0, stat.size, undefined, candidate.path)
                         async function* checksum(chunks: AsyncIterable<Uint8Array>) {
                             for await (const chunk of chunks) {
                                 crc = updateCrc(crc, chunk)
+                                digest.update(chunk)
                                 length += chunk.length
                                 bytes += chunk.length
                                 progress(files, bytes, candidate.path)
@@ -348,9 +402,14 @@ export async function writeVaultZip(source: string, archive: string, onProgress?
                             await pipeline(sourceStream, checksum, writeChunks)
                         }
                     }
-                    if (length !== stat.size || !sameFile(stat, await input.stat())) {
-                        throw error(`File changed during backup: ${candidate.path}`)
+                    if (length !== stat.size) throw new BackupSourceChanged(candidate.path)
+                    candidate.digest = digest.digest('hex')
+                    if (options.sourceDigests?.has(candidate.path) && candidate.digest !== options.sourceDigests.get(candidate.path)) {
+                        throw error(`Anki media changed during the backup: ${candidate.path}`)
                     }
+                    // Compare handle metadata to handle metadata. Windows path and handle timestamps can differ.
+                    candidate.verifyContent = !sameFile(opened, await input.stat()) ||
+                        opened.ino !== stat.ino || opened.dev !== stat.dev
                     entry.compressed = validNumber(position - start)
                     entry.crc = (crc ^ 0xffffffff) >>> 0
                     if (entry.compressed >= max32 && !large) throw error('The compressed ZIP entry unexpectedly needs ZIP64.')
@@ -365,10 +424,30 @@ export async function writeVaultZip(source: string, archive: string, onProgress?
         }
         const after = await enumerate(root, undefined, options.include)
         const original = new Map(candidates.map(candidate => [candidate.path, candidate]))
-        if (after.candidates.length !== candidates.length || after.candidates.some(candidate => {
+        if (after.candidates.length !== candidates.length) throw new BackupSourceChanged()
+        let checkedBytes = false
+        for (const candidate of after.candidates) {
             const initial = original.get(candidate.path)
-            return !initial || initial.directory !== candidate.directory || !sameFile(initial.stat, candidate.stat)
-        })) throw error('The vault changed during backup. Retry before importing.')
+            if (!initial || initial.directory !== candidate.directory) throw new BackupSourceChanged(candidate.path)
+            if (candidate.directory || options.sourceDigests?.has(candidate.path)) continue
+            if (initial.verifyContent || !sameFile(initial.stat, candidate.stat)) {
+                // A touch or atomic save of identical bytes need not invalidate the archive.
+                await verifyChangedSource(initial, candidate)
+                checkedBytes = true
+            }
+        }
+        if (checkedBytes) {
+            // Other paths may have changed while we reread a large touched file.
+            const final = await enumerate(root, undefined, options.include)
+            const verified = new Map(after.candidates.map(item => [item.path, item]))
+            if (final.candidates.length !== verified.size) throw new BackupSourceChanged()
+            for (const item of final.candidates) {
+                const prior = verified.get(item.path)
+                if (!prior || prior.directory !== item.directory || !item.directory && !options.sourceDigests?.has(item.path) && !sameFile(prior.stat, item.stat)) {
+                    throw new BackupSourceChanged(item.path)
+                }
+            }
+        }
         const centralStart = position
         let headers: Bytes[] = []
         let headerBytes = 0

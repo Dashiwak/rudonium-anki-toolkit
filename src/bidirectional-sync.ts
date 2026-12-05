@@ -7,6 +7,7 @@
  * сторон до подтверждения результата, прежде чем менять продвижение сохранённой точки
  * синхронизации.
  */
+import { inspectLinkedSeparators, exportCardIssueText } from './card-export-diagnostics'
 import { currentCardExpression, hasLinkedAnswerSlot, isKnowledgeBullet, isRemNoteBullet, isKnowledgeRule, separatorRepair, type SeparatorRepair, knowledgeBulletExpression, remNoteExpression } from './card-format-presets'
 import { sameEditorText, makeSpanOverlap } from './markdown-pipeline'
 import { MarkdownView, Notice } from 'obsidian'
@@ -21,11 +22,11 @@ import { readNoteRowsWithRecovery } from './note-existence'
 import { isRecord, parseExistingNoteSnapshot, snapshotFields, snapshotKey } from './anki-delta'
 import type { NoteSnapshot } from './anki-delta'
 import { AnkiProfileError, checkPinnedAnkiProfile, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'
-import { hasPendingAnkiWrite, pendingAnkiWriteMessage, withAnkiDeadline } from './anki-transport'
+import { hasPendingAnkiWrite, hasPendingBidirectionalWrite, pendingAnkiWriteMessage, withBidirectionalWriteDeadline } from './anki-transport'
 import { showAnkiProfileProblem } from './anki-profile-ui'
 import { readRecoveryMarker } from './export-recovery'
 import { FileManager, frontmatterTags, mergeTags } from './files-manager'
-import { openOneWayHistory, prepareInitialSchema, saveBidirectionalEditors, settingsWithoutAuditMode, withFastScanReadLock } from './scan-state'
+import { openOneWayHistory, pendingEditorOwners, prepareInitialSchema, saveBidirectionalEditors, settingsWithoutAuditMode, withFastScanReadLock } from './scan-state'
 import { sameFieldValue } from './anki-field-value'
 import { confirmedFieldDigest, matchesConfirmedField, oneWayFieldDigest } from './oneway-history'
 import type { OneWayHistory, OneWayReceipt, OneWayRecord } from './oneway-history'
@@ -64,8 +65,12 @@ import { isBidirectionalFieldName, isGeneratedBidirectionalField, readBidirectio
 import type { BidirectionalFieldDirection } from './bidirectional-fields'
 import { cardFieldHazards, sameCardIds } from './anki-card-impact'
 import { openBidirectionalPreview } from './bidirectional-ui'
-import { showSyncResultNotice } from './sync-result-notice'
-import { checkedCount, completedSyncSummary, deferredNotes, skipsIssue, skippedFields, skippedNotes, unconfirmedNotes, SyncOutcome } from './sync-outcome'
+import { showStatusNotice } from './status-notice'
+import { showSyncIssueDecision, type IssueNoticeQueue, type ReportedCard } from './export-review-ui'
+import { openSyncIssueRepair } from './sync-issue-repair'
+import { MarkerRepairRun } from './sync-issue-repair-data'
+import { SkippedRunBuilder, type RemoteSkips, type SkippedRun } from './skipped-run'
+import { issueKinds, setIssuePreference, type SyncIssueKind, checkedCount, completedSyncSummary, deferredNotes, skipsIssue, skippedFields, skippedNotes, unconfirmedNotes, SyncOutcome } from './sync-outcome'
 import { addPreviewPreference } from './bidirectional-preview-preference'
 import { ankiBrowseMessage, uiDiagnostic, uiFor, type UiText } from './interface-language'
 import { requireSettledZipImport } from './zip-import-guard'
@@ -93,15 +98,11 @@ const writeTimeoutMs = 20_000
 const maxCachedSources = 25_000
 const maxCachedSourceLength = 64 * 1024
 const maxCachedSourceChars = 8 * 1024 * 1024
-const pendingAnkiWrites = new WeakMap<App, Promise<unknown>>()
+export { hasPendingBidirectionalWrite }
 export const pendingBidirectionalWriteMessage =
     'Anki has not answered the previous sync write. Inspect the card in Anki and open a fresh preview after it settles.'
 
-export function hasPendingBidirectionalWrite(app: App): boolean {
-    return pendingAnkiWrites.has(app)
-}
-
-interface Scope { currentOnly?: boolean; currentFile?: { file: TFile; path: string }; paths?: ReadonlySet<string>; force?: boolean; card?: CursorCardTarget; scheduled?: boolean }
+interface Scope { skippedAnkiOnly?: RemoteSkips; currentOnly?: boolean; currentFile?: { file: TFile; path: string }; paths?: ReadonlySet<string>; force?: boolean; card?: CursorCardTarget; scheduled?: boolean }
 type SourceCard = LinkedBullet | BidirectionalBlock
 interface DeleteFile {
     commands?: ExplicitDeletes
@@ -194,6 +195,7 @@ interface Plan {
     pauses: PauseUpdate[]
     rows: BidirectionalPreviewRow[]
     issues: string[]
+    deferredFiles: number
     scanned: number
     complete: boolean
     cursor?: CursorCardTarget
@@ -611,6 +613,8 @@ function previewChanges(link: Link): BidirectionalPreviewChange[] {
     link = resolvedPageContext(link, target.value.front)
     const rows = fields.flatMap((field): BidirectionalPreviewChange[] => {
         if (link.record?.pending?.skipped?.includes(field)) return []
+        const base = field === 'tags' || link.pairBases?.[field] === null ? undefined :
+            link.pairBases?.[field] ?? (link.record?.unbasedFields?.includes(field) ? undefined : link.record?.base?.[field])
         const sameAsLocal = fieldEqual(target.value, link.obsidian, field)
         const sameAsRemote = fieldEqual(target.value, link.anki, field)
         if (sameAsLocal && sameAsRemote) return []
@@ -620,6 +624,9 @@ function previewChanges(link: Link): BidirectionalPreviewChange[] {
             obsidian: valueFor(link.obsidian, field), anki: valueFor(link.anki, field),
             decision: target.conflicts.includes(field) ? 'conflict' : sameAsLocal ? 'obsidian' : sameAsRemote ? 'anki' : 'merge',
             merged: valueFor(target.value, field),
+            collision: target.conflicts.includes(field) && base !== undefined && !link.record?.pending &&
+                valueFor(link.obsidian, field).normalize('NFC') !== base.normalize('NFC') &&
+                valueFor(link.anki, field).normalize('NFC') !== base.normalize('NFC'),
             canChooseDirection: field !== 'tags' && !link.record?.pending,
         }]
     })
@@ -634,10 +641,14 @@ function previewChanges(link: Link): BidirectionalPreviewChange[] {
         const local = link.obsidian.extra![field]
         const remote = link.anki.extra![field]
         if (local.normalize('NFC') === remote.normalize('NFC')) continue
+        const base = link.fieldBases?.has(field) ? link.fieldBases.get(field) :
+            link.record?.unbasedFields?.includes(key) ? undefined : link.record?.base?.extra?.[field]
         const merged = target.value.extra![field]
         rows.push({ key: `${link.bullet.id}:${key}`, field, obsidian: local, anki: remote, merged,
             decision: target.conflicts.includes(key) ? 'conflict'
                 : merged.normalize('NFC') === local.normalize('NFC') ? 'obsidian' : 'anki',
+            collision: target.conflicts.includes(key) && direction === 'both' && typeof base === 'string' &&
+                !link.record?.pending && local.normalize('NFC') !== base.normalize('NFC') && remote.normalize('NFC') !== base.normalize('NFC'),
             canSkip: !link.record?.pending,
             canChooseDirection: !link.record?.pending && direction === 'both' && !link.outboundBlocked?.has(field),
             allowedSide: direction === 'to-anki' ? 'obsidian'
@@ -893,7 +904,7 @@ function savedSignatures(source: SourceFile, text: string, wanted: ReadonlySet<n
 }
 
 async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => number,
-    pathRevision: (path: string) => number, expected?: ReadonlyMap<string, string>,
+    pathRevision: (path: string) => number, expected?: ReadonlyMap<string, string>, pinnedProfile?: string, deferred = new Map<string, string>(),
 ): Promise<Plan> {
     const startRevision = currentRevision()
     const config = configuration(plugin)
@@ -928,7 +939,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     }
     const editorFile = target ? null : current ?? app.workspace.getActiveFile?.()
     const newCardSource = editorFile && selected.has(editorFile.path) ? editorFile : undefined
-    const profile = await requireExpectedAnkiProfile(plugin, target?.profile)
+    const profile = await requireExpectedAnkiProfile(plugin, pinnedProfile ?? target?.profile)
     const statePath = protectedStatePath(plugin)
     const state = await BidirectionalState.open(vault.adapter, statePath, profile)
     let history: Promise<OneWayHistory> | undefined
@@ -971,14 +982,15 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
         needsContent: (path, file) => selected.has(path) && !dirty.has(path) &&
             (expected?.has(path) || path === manualPath || scope.paths?.has(path) || !cachedSource(file, path, sourceStamp(file, pathRevision(path)))),
         onFile: (file, path, markers, content) => {
-            if (!selected.has(path)) return
+            if (!selected.has(path) || deferred.has(path)) return
             const saved = expected?.get(path)
             if (saved !== undefined && (content === undefined || !sameEditorText(content, saved))) {
-                throw new Error(t('The saved file differs from the editor. Wait for saving to finish and retry.',
+                deferred.set(path, path + ': ' + t('The saved file differs from the editor. Wait for saving to finish and retry.',
                     'Сохранённый файл отличается от текста в редакторе. Дождитесь сохранения и повторите синхронизацию.'))
+                return
             }
             if (dirty.has(path)) {
-                issues.push(`${path}: save the open note before syncing it.`)
+                deferred.set(path, path + ': ' + t('Save the open note before syncing it.', 'Сохраните открытую заметку и повторите синхронизацию.'))
                 return
             }
             const stamp = sourceStamp(file, pathRevision(path))
@@ -1033,6 +1045,15 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
             if (cards.length) { source.cards = cards; sources.push(source) }
         },
     })
+    // A buffered owner may appear in an unsaved split even though its on-disk file has no ID.
+    for (const owner of expected || scope.scheduled || deferred.size ? pendingEditorOwners(plugin, new Set(deferred.keys())) : []) {
+        const first = index.first.get(owner.id)
+        if (!first || first.path === owner.path) continue
+        const group = index.duplicates.get(owner.id) ?? [first]
+        if (!group.some(location => location.path === owner.path)) group.push(owner)
+        index.duplicates.set(owner.id, group)
+    }
+    issues.push(...deferred.values())
     const scannedIds = new Set([...sources.flatMap(source => source.cards.map(card => card.id)),
         ...Array.from(deletions.values()).flatMap(group => group.commands!.directives.map(d => d.id))])
     const noteIds = Array.from(scannedIds)
@@ -1044,7 +1065,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
             : t(`Could not match Anki ID ${id} to editable card fields. Check the card boundaries and rule.`,
                 `Не удалось сопоставить ID Anki ${id} с полями карточки. Проверьте границы карточки и правило.`)
         rows.push({ path, id, line: line - 1, markerLine: line, changes: [], issues: [message], duplicates,
-            recoverable: true, issueKind: duplicates ? 'duplicate' : 'marker' })
+            recoverable: true, issueKind: duplicates ? 'duplicateId' : 'marker' })
     }
     for (const { path, message } of index.errors) issues.push(`${path}: ${message}`)
     if (noteIds.length) await requireExpectedAnkiProfile(plugin, profile)
@@ -1114,7 +1135,15 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     const idDate = plugin.settings.Defaults['Add Date to Anki IDs'] ? formatLocalIdDate(new Date()) : undefined
     for (const source of sources) {
         const { file, path, content, stamp } = source
-        const cards = source.cards = resolveLinkedOwners(source.parserText ?? content, source.cards, plugin.settings.Syntax, data.custom_regexps, models)
+        const view = source.parserText ?? content
+        const originalIds = new Set(source.cards.map(card => card.id))
+        const malformed = (await inspectLinkedSeparators(view, plugin.settings.Syntax, data.custom_regexps, id => snapshots.get(id)?.modelName,
+            {shouldStop: () => currentRevision() !== startRevision})).filter(link => originalIds.has(link.id) && !index.duplicates.has(link.id))
+        const malformedIds = new Set(malformed.map(link => link.id))
+        for (const {id, issue} of malformed) rows.push({path, id, line: issue.line, endLine: issue.source.endLine, markerLine: issue.source.endLine,
+            changes: [], issues: [exportCardIssueText(issue, t)], recoverable: true, issueKind: 'format'})
+        const cards = source.cards = resolveLinkedOwners(view, source.cards.filter(card => !malformedIds.has(card.id)),
+            plugin.settings.Syntax, data.custom_regexps, models)
         const firstRow = rows.length
         const firstLink = links.length
         const firstPause = pauses.length
@@ -1123,13 +1152,13 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
             const sourceModels = cacheKey !== undefined && content.length <= maxCachedSourceLength
                 ? ids.map(id => models.get(id)) : undefined
             const cached = cachedFiles?.get(path)
-            const reused = !target && cached?.file === file && cached.content === content && sourceModels &&
+            const reused = !malformed.length && !target && cached?.file === file && cached.content === content && sourceModels &&
                 sourceModels.length === cached.models.length &&
                 sourceModels.every((model, index) => model?.key === cached.models[index]?.key) ? cached : undefined
             const parsed = reused ? undefined : await manager.parseMarkdown(file, source.parserText ?? content, source.parseIds ?? ids, true, models,
                 cards.filter((card): card is LinkedBullet => 'metadata' in card && !card.requiresExportMatch),
                 false, undefined, !!target, undefined, { shouldStop: () => currentRevision() !== startRevision })
-            if (target && parsed) {
+            if (target && parsed && !malformedIds.has(target.id)) {
                 const atCursor = cardAtOffset(parsed, content, cursorCardOffset(target, path, content))
                 const edits = parsed.notes_to_edit.filter(edit => edit.identifier === target.id)
                 if (!atCursor || atCursor.identifier !== target.id || atCursor.note.modelName !== target.model ||
@@ -1170,7 +1199,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 const row: BidirectionalPreviewRow = { id, path, deck, markerLine, changes: [], endLine: block?.endLine,
                     line: block?.line ?? (markerLine === undefined ? undefined : markerLine - 1) }
                 if (conflict) {
-                    rows.push({ ...row, issues: [`Duplicate Anki ID ${id}. Keep this ID in one source.`], duplicates: conflict, issueKind: 'duplicate', recoverable: true })
+                    rows.push({ ...row, issues: [`Duplicate Anki ID ${id}. Keep this ID in one source.`], duplicates: conflict, issueKind: 'duplicateId', recoverable: true })
                     continue
                 }
                 const snapshot = snapshots.get(id)
@@ -1454,7 +1483,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
             }
             if (!target && !source.parserText && sourceModels?.every((model): model is SourceModel => model !== undefined) && localCards.size === cards.length &&
                 nextFiles.size < maxCachedSources && cachedChars + content.length <= maxCachedSourceChars) {
-                nextFiles.set(path, { file, content, entries: cards, markers: source.markers, stamp, models: sourceModels, cards: localCards })
+                if (!malformed.length) nextFiles.set(path, { file, content, entries: cards, markers: source.markers, stamp, models: sourceModels, cards: localCards })
                 cachedChars += content.length
             }
         } catch (error) {
@@ -1511,7 +1540,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
         current ? current.path : folderScope.profileId ? folderScope.label : t('Entire vault', 'Всё хранилище')
     return { profile, scopeLabel, scopeSignature: folderScope.signature, statePath, newCardSource, configuration: config, revision: startRevision,
         links, pauses, deletions, readers, directivePatterns, expressions: data.custom_regexps, modelFields: data.fields_dict, pageModel: data.page_model,
-        rows, issues, scanned: scannedIds.size, complete: index.complete, cursor: target }
+        rows, issues, deferredFiles: deferred.size, scanned: scannedIds.size, complete: index.complete, cursor: target }
 }
 
 interface Operation { link: Link; target: SyncValue; remoteTarget: SyncValue; skipped?: SyncChangeField[]; patches: MarkdownPatch[]; requests: AnkiConnect.AnkiConnectRequest[] }
@@ -1598,13 +1627,7 @@ async function checkBrowse(ids: ReadonlySet<number>, front?: string): Promise<vo
 async function writeToAnki(app: App, request: AnkiConnect.AnkiConnectRequest): Promise<void> {
     if (hasPendingBidirectionalWrite(app)) throw new Error(pendingBidirectionalWriteMessage)
     if (hasPendingAnkiWrite(app)) throw new Error(pendingAnkiWriteMessage)
-    const transport = Promise.resolve().then(() => AnkiConnect.invoke(request.action, request.params))
-    pendingAnkiWrites.set(app, transport)
-    const release = () => {
-        if (pendingAnkiWrites.get(app) === transport) pendingAnkiWrites.delete(app)
-    }
-    void transport.then(release, release)
-    const result = await withAnkiDeadline(() => transport, 'AnkiConnect', writeTimeoutMs)
+    const result = await withBidirectionalWriteDeadline(app, () => AnkiConnect.invoke(request.action, request.params), 'AnkiConnect', writeTimeoutMs)
     if (request.action === 'multi') {
         const actions = request.params.actions
         if (!isResponseList(result) || result.length !== actions.length) throw new Error('Anki did not confirm every update in the batch.')
@@ -1991,33 +2014,43 @@ function rowDetail(row: BidirectionalPreviewRow, t: UiText): string | undefined 
 }
 
 function skippedSyncResult(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<string, BidirectionalChoice>,
-    skippedNotesById: ReadonlySet<number>, preview: boolean, t: UiText) {
-    if (!skippedNotesById.size && ![...choices.values()].includes('skip')) return { detail: '', audit: undefined }
+    skippedNotesById: ReadonlyMap<number, SyncIssueKind>, t: UiText, skippedAnkiOnly?: Scope['skippedAnkiOnly']) {
+    const run = new SkippedRunBuilder()
+    run.addRemote(skippedAnkiOnly)
+    if (!skippedNotesById.size && !skippedAnkiOnly?.ids.size && ![...choices.values()].includes('skip')) {
+        return { detail: '', audit: undefined, skippedRun: undefined }
+    }
     const decks = new Set<string | undefined>()
+    if (skippedAnkiOnly?.ids.size) decks.add(skippedAnkiOnly.deck)
     let fieldCount = 0, otherCount = 0
     for (const row of plan.rows) {
-        if (skippedNotesById.has(row.id)) { decks.add(row.deck ?? plan.cursor?.deck); continue }
+        const kind = skippedNotesById.get(row.id)
+        if (kind) {
+            const deck = row.deck ?? plan.cursor?.deck
+            decks.add(deck)
+            run.add(kind, { id: row.id, deck, path: row.path,
+                line: row.endLine === undefined ? row.markerLine : row.line,
+                endLine: row.endLine, markerLine: row.markerLine })
+            continue
+        }
         for (const change of row.changes) if (choices.get(change.key) === 'skip') {
-            decks.add(row.deck ?? plan.cursor?.deck)
             if (/^\d+:(?:front$|back$|extra:)/u.test(change.key)) fieldCount++
             else otherCount++
         }
     }
+    const skippedRun = run.snapshot(plan.profile)
     const detail = [
-        skippedNotesById.size && skippedNotes(skippedNotesById.size, t),
+        skippedRun.total && skippedNotes(skippedRun.total, t, skippedRun.records.every(record => record.kind !== 'collision')),
         fieldCount && skippedFields(fieldCount, t),
         otherCount && t(`Other changes skipped: ${otherCount}.`, `Других изменений пропущено: ${otherCount}.`),
-        (fieldCount || otherCount) && (preview
-            ? t('You selected Skip in the preview.', 'В предпросмотре выбрано «Пропустить».')
-            : t('Obsidian and Anki have different values. Choose which value to keep in the sync preview.',
-                'В Obsidian и Anki разные значения. В предпросмотре синхронизации можно выбрать, какое из них сохранить.')),
     ].filter(Boolean).join('\n')
     const context = { decks: [...decks], profile: plan.profile, scopeSignature: plan.scopeSignature }
-    return { detail, audit: decks.size ? () => plugin.openCompletedSyncAudit(context) : undefined }
+    return { detail, skippedRun, audit: skippedRun.total ? () => { void Promise.resolve(plugin.openCompletedSyncAudit(context)).catch(error => showStatusNotice(uiDiagnostic(error, t), t, 'error')) } : undefined }
 }
 
 async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<string, BidirectionalChoice>,
-    skippedNotice: string, permitCompletion: boolean, onPartial?: () => void, mode: 'preview' | 'manual' | 'background' = 'preview'): Promise<string> {
+    skippedNotice: string, permitCompletion: boolean, onPartial?: () => void, mode: 'preview' | 'manual' | 'background' = 'preview',
+    onReview?: () => void, markerSummary = ''): Promise<string> {
     const t = uiFor(plugin.settings)
     const changes = syncHistoryEnabled(plugin) ? new BidirectionalChanges(plugin, plan.profile) : undefined
     return withFastScanReadLock(plugin, async (currentRevision, pathRevision) => {
@@ -2036,19 +2069,22 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         const outcomeCounts = new SyncOutcome()
         const errors: string[] = []
         const skippedChoices = [...choices].filter(([, choice]) => choice === 'skip')
-        const summaryWithSkips = (changes: string, confirmed: boolean) => [
-            confirmed && permitCompletion && skippedNotice ? completedSyncSummary(changes, t) : changes, skippedNotice,
-        ].filter(Boolean).join('\n')
+        const summaryWithSkips = (changes: string, confirmed: boolean) => {
+            const applied = [changes, markerSummary].filter(Boolean).join('\n')
+            return [confirmed && permitCompletion && skippedNotice ? completedSyncSummary(applied, t) : applied, skippedNotice]
+                .filter(Boolean).join('\n')
+        }
         if (changes && skippedChoices.length) for (const row of plan.rows) {
             const skipped = row.changes.filter(change => choices.get(change.key) === 'skip')
-            if (skipped.length) changes.add({ path: row.path, noteId: row.id, direction: 'none', action: 'skip',
+            if (skipped.length) changes.add({ issueKind: skipped.some(field => field.collision) ? 'collision' : undefined, path: row.path, noteId: row.id, direction: 'none', action: 'skip',
                 detail: (mode === 'preview' ? t('Skipped in the preview: ', 'Пропущено в предпросмотре: ') :
                     t('Skipped conflicting fields: ', 'Пропущены поля с конфликтом: ')) + skipped.map(change => change.field).join(', ') })
         }
         if (changes && mode === 'preview') for (const row of plan.rows) {
             const conflict = row.changes.some(change => change.decision === 'conflict' && !choices.has(change.key))
             if (!conflict && !row.issues?.length && !row.duplicates?.length) continue
-            changes.add({ path: row.path, noteId: row.id, direction: 'none', action: 'skip',
+            changes.add({ issueKind: row.issueKind ?? (row.duplicates?.length ? 'duplicateId' : row.changes.some(field => field.collision) ? 'collision' : undefined),
+                path: row.path, noteId: row.id, direction: 'none', action: 'skip',
                 detail: rowDetail(row, t) || (row.duplicates?.length ? t('Duplicate ID.', 'Повторяющийся ID.')
                     : t('Conflict left unresolved.', 'Конфликт остался нерешённым.')) })
         }
@@ -2062,6 +2098,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                 action: 'skip', direction: 'to-anki', detail: message })
             if (mode === 'preview') errors.push(message)
             if (mode === 'manual' && !browseNotice) browseNotice = message
+            onReview?.()
         }
         const selected = await selectedBrowseIds(new Set(planned.filter(item =>
             item.requests.some(request => request.action === 'updateNoteFields')).map(item => item.link.bullet.id)))
@@ -2074,7 +2111,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         if (!operations.length && !chosenPauses.length && !plan.deletions.size) {
             if (errors.length) onPartial?.()
             if (browseNotice) return summaryWithSkips(browseNotice, false)
-            if (skippedNotice && !errors.length) return summaryWithSkips('', true)
+            if ((skippedNotice || markerSummary) && !errors.length) return summaryWithSkips('', true)
             return errors[0] ?? (mode === 'background'
                 ? t('No changes applied.', 'Изменения не применялись.')
                 : t('There are no changes with a confirmed choice.', 'Нет изменений с подтверждённым вариантом.'))
@@ -2462,7 +2499,21 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                 if (error instanceof AnkiProfileError) profileProblem = error
             }
         }
-        const summary = [summaryWithSkips(outcomeCounts.message(t), !errors.length && !browseNotice && !profileProblem), browseNotice].filter(Boolean).join('\n')
+        const confirmedIds = new Set(confirmed.map(([id]) => id))
+        let resolved = 0
+        for (const row of plan.rows) {
+            if (!confirmedIds.has(row.id)) continue
+            const fields = row.changes.filter(change => change.collision && change.recommendedSide &&
+                choices.get(change.key) === change.recommendedSide)
+            resolved += fields.length
+            if (fields.length && changes) changes.add({ path: row.path, noteId: row.id, direction: 'none', action: 'check',
+                issueKind: 'collision', detail: t('Applied the later edit', 'Применена более поздняя правка') + ' · ' +
+                    fields.map(change => change.field).join(', ') })
+        }
+        const resolution = resolved ? t(...issueKinds.collision) + ' · ' + t(
+            `Used the later edit for ${resolved} ${resolved === 1 ? 'field' : 'fields'}.`,
+            `Применена более поздняя правка. Полей: ${resolved}.`) : ''
+        const summary = [summaryWithSkips(outcomeCounts.message(t), !errors.length && !browseNotice && !profileProblem), resolution, browseNotice].filter(Boolean).join('\n')
         if (profileProblem) {
             showAnkiProfileProblem(plugin, profileProblem, dispatchedWrite ? 'in-progress' : 'before-write', summary)
         }
@@ -2470,7 +2521,6 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         onPartial?.()
         const retry = mode === 'preview' ? t('Open a fresh preview to review the pending files.',
             'Откройте новый предпросмотр, чтобы проверить оставшиеся файлы.') : ''
-        const confirmedIds = new Set(confirmed.map(([id]) => id))
         const uncertain = operations.filter(item => (item.patches.length || item.requests.length) && !confirmedIds.has(item.link.bullet.id)).length
         const remaining = uncertain ? unconfirmedNotes(uncertain, t) : ''
         return [summary, remaining, errors[0], retry].filter(Boolean).join('\n')
@@ -2486,10 +2536,20 @@ export async function previewBidirectionalSync(plugin: MyPlugin, scope: Scope = 
 
 export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, previewRequested = false):
     Promise<'completed' | 'stopped' | 'failed' | 'blocked-profile'> {
+    const queue: IssueNoticeQueue = {}
+    try {
+        return await runSyncAttempt(plugin, scope, previewRequested, new Set(), new Map(), queue, scope.skippedAnkiOnly?.profile)
+    } finally { queue.notice?.hide() }
+}
+
+async function runSyncAttempt(plugin: MyPlugin, scope: Scope, previewRequested: boolean,
+    skipTypes: Set<SyncIssueKind>, skipOnce: Map<string, SyncIssueKind>, queue: IssueNoticeQueue, pinnedProfile?: string, markerRepair?: MarkerRepairRun):
+    Promise<'completed' | 'stopped' | 'failed' | 'blocked-profile'> {
     const t = uiFor(plugin.settings)
+    const withMarkerResult = (message: string) => [message, markerRepair?.confirmedSummary(t)].filter(Boolean).join('\n')
     if (plugin.settings.BIDIRECTIONAL_SYNC !== true) {
-        new Notice(t('Enable bidirectional sync in the Rudonium settings.',
-            'Включите двустороннюю синхронизацию в настройках Rudonium.'))
+        showStatusNotice(withMarkerResult(t('Enable bidirectional sync in the Rudonium settings.',
+            'Включите двустороннюю синхронизацию в настройках Rudonium.')), t, 'info')
         return 'stopped'
     }
     let progress: Notice | undefined
@@ -2500,7 +2560,7 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
         }])
     }
     const progressTimer = scope.scheduled ? undefined : window.setTimeout(() => {
-        progress = new Notice(t('Checking linked notes in Obsidian and Anki…', 'Проверяю связанные записи в Obsidian и Anki…'), 0)
+        progress = showStatusNotice(t('Checking linked notes in Obsidian and Anki…', 'Проверяю связанные записи в Obsidian и Anki…'), t, 'info', { duration: 0 })
     }, 500)
     try {
         if (scope.currentOnly && !scope.currentFile) {
@@ -2511,12 +2571,13 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
         }
         if (!await prepareInitialSchema(plugin, logStartupFailure)) return 'failed'
         const plan = await withFastScanReadLock(plugin, async (revision, pathRevision) => {
+            const deferred = new Map<string, string>()
             const expected = !scope.scheduled && !scope.card && !previewRequested
                 ? await saveBidirectionalEditors(plugin, path =>
                     (!scope.currentFile || path === scope.currentFile.path) && (!scope.paths || scope.paths.has(path)) &&
-                    describeSyncPath(plugin, path).included)
+                    describeSyncPath(plugin, path).included, deferred)
                 : undefined
-            return buildPlan(plugin, scope, revision, pathRevision, expected)
+            return buildPlan(plugin, scope, revision, pathRevision, expected, pinnedProfile, deferred)
         })
         preparing = false
         const pending = hasPendingBidirectionalWrite(plugin.app) ? pendingBidirectionalWriteMessage :
@@ -2525,26 +2586,119 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
         let applicable = plan
         const held = new Set<number>()
         const pendingLinks = new Set(plan.links.filter(link => link.record?.pending).map(link => link.bullet.id))
-        const unresolvedField = (change: BidirectionalPreviewChange) => change.decision === 'conflict' && !change.recommendedSide &&
-            /^\d+:(?:front$|back$|tags$|extra:)/.test(change.key)
-        const decisionKind = (row: BidirectionalPreviewRow) => row.recoverable ? row.issueKind ?? 'format' :
-            !pendingLinks.has(row.id) && !row.issues?.length && row.changes.some(unresolvedField)
-                ? 'fieldConflict' : undefined
-        const skipRow = (row: BidirectionalPreviewRow) => {
-            const kind = decisionKind(row)
-            return kind !== undefined && skipsIssue(plugin.settings, kind)
-        }
-        const skipped = new Set(plan.rows.filter(row => row.recoverable && skipRow(row)).map(row => row.id))
-        const review = plan.rows.find(row => decisionKind(row) && !skipRow(row))
+        const skipped = new Map<number, SyncIssueKind>()
         const automaticChoices = new Map<string, BidirectionalChoice>()
-        if (automatic) {
+        const codes = { ankiOnly: 'anki-only', obsidianOnly: 'missing-id', duplicateFirstField: 'duplicate-first-field',
+            duplicateId: 'duplicate-id', format: 'unrecognized-block', marker: 'unmatched-id',
+            ankiRead: 'anki-note-read', collision: 'bidi-collision' } as const
+        for (const row of plan.rows) {
+            for (const change of row.changes) if (change.collision) change.skipByDefault = skipsIssue(plugin.settings, 'collision')
+            const kind = row.recoverable ? row.issueKind ?? 'format' : undefined
+            if (kind && skipsIssue(plugin.settings, kind)) skipped.set(row.id, kind)
+        }
+        if (automatic && plan.complete && !pending) {
+            const review = async (row: BidirectionalPreviewRow, kind: SyncIssueKind, change?: BidirectionalPreviewChange) => {
+                const key = JSON.stringify([plan.profile, row.id])
+                if (skipOnce.has(key)) return 'skip'
+                if (skipTypes.has(kind) || skipsIssue(plugin.settings, kind)) return 'skip-type'
+                const line = (row.endLine !== undefined ? row.line : row.markerLine) ?? 1
+                const fields = change ? [change.field] : undefined
+                const message = change?.reviewReason ?? rowDetail(row, t) ?? t(issueKinds[kind][0], issueKinds[kind][1])
+                const stopped = async () => {
+                    if (syncHistoryEnabled(plugin)) await recordSyncChanges(plugin, [{ profile: plan.profile, mode: 'two-way',
+                        path: row.path, noteId: row.id, direction: 'none', action: 'error', issueKind: kind, detail: message }])
+                    if (markerRepair?.removed) showStatusNotice(withMarkerResult(t('Sync stopped.', 'Синхронизация остановлена.')), t, 'info', { resultFor: plugin })
+                    return 'cancel' as const
+                }
+                if (scope.scheduled || !plan.complete || pending) return stopped()
+                if (progressTimer !== undefined) window.clearTimeout(progressTimer)
+                progress?.hide()
+                const card: ReportedCard = { path: row.path, deck: row.deck, locations: row.duplicates,
+                    issue: { code: codes[kind], line, id: row.id, fields, message } }
+                const sources = row.duplicates?.length ? row.duplicates.map(loc => ({
+                    path: loc.path, line: loc.line, markerLine: loc.line,
+                })) : [{ path: row.path, line, endLine: row.endLine, markerLine: row.markerLine }]
+                let chosenSide: 'obsidian' | 'anki' | undefined
+                const decision = await showSyncIssueDecision(plugin.app, card, t, {
+                    syntax: plugin.settings.Syntax,
+                    repairMarkers: kind === 'marker' && row.markerLine ? async (signal, onlyPath) => {
+                        const targets = plan.rows.flatMap(item => item.recoverable && item.issueKind === 'marker' && item.markerLine &&
+                            (onlyPath === undefined || item.path === onlyPath)
+                            ? [{path: item.path, id: item.id, line: item.markerLine}] : [])
+                        const run = markerRepair ??= new MarkerRepairRun()
+                        await withFastScanReadLock(plugin, async revision => {
+                            if (revision() !== plan.revision) throw stalePlan()
+                            await run.apply(plugin, targets, plan.profile, () => {
+                                if (configuration(plugin) !== plan.configuration || syncScopeSignature(plugin.settings) !== plan.scopeSignature) throw stalePlan()
+                            }, signal)
+                        })
+                        for (const target of targets) if (run.needsReview(target)) skipOnce.set(JSON.stringify([plan.profile, target.id]), 'marker')
+                    } : undefined,
+                    repair: (signal, primary) => openSyncIssueRepair(plugin, { signal, primary, origin: 'sync', kind, id: row.id, profile: plan.profile,
+                        onMarkerRemoved: (path, id) => (markerRepair ??= new MarkerRepairRun()).recordRemoval(path, id),
+                        conflictChoice: primary && change ? { field: change.field, obsidian: change.obsidian, anki: change.anki,
+                            allowedSide: change.allowedSide, choose: side => { chosenSide = side } } : undefined,
+                        deck: row.deck, fields, sources, detail: message, prefer: change?.recommendedSide,
+                        withWriteLock: commit => withFastScanReadLock(plugin, async revision => {
+                            await requireExpectedAnkiProfile(plugin, plan.profile)
+                            if (configuration(plugin) !== plan.configuration || revision() !== plan.revision) throw stalePlan()
+                            await commit()
+                        }) }),
+                    audit: signal => plugin.openPausedSyncAudit(row.deck, signal, { profile: plan.profile, scopeSignature: plan.scopeSignature,
+                        issue: {kind, id: row.id, path: row.path, line, detail: message} }),
+                    persist: type => withFastScanReadLock(plugin, () => setIssuePreference(plugin.settings, type, true, () => plugin.saveAllData())),
+                }, queue)
+                if (decision === 'cancel') return stopped()
+                if (decision === 'fixed' && change && chosenSide) {
+                    automaticChoices.set(change.key, chosenSide)
+                    return 'chosen'
+                }
+                if (decision === 'skip-type' || decision === 'always') skipTypes.add(kind)
+                if (decision === 'skip') skipOnce.set(key, kind)
+                if (decision !== 'fixed' && await withFastScanReadLock(plugin, async revision => revision() !== plan.revision)) return 'recheck'
+                return decision
+            }
             for (const row of plan.rows) {
-                if (row.issues?.length || row.duplicates?.length) { held.add(row.id); continue }
+                const previousSkip = skipOnce.get(JSON.stringify([plan.profile, row.id]))
+                if (previousSkip === 'marker' && (!row.recoverable || row.issueKind !== 'marker')) {
+                    skipOnce.delete(JSON.stringify([plan.profile, row.id]))
+                } else if (previousSkip) {
+                    held.add(row.id)
+                    skipped.set(row.id, previousSkip)
+                    continue
+                }
+                if (row.issues?.length || row.duplicates?.length) {
+                    held.add(row.id)
+                    if (row.recoverable && !skipped.has(row.id)) {
+                        const decision = await review(row, row.issueKind ?? 'format')
+                        if (decision === 'cancel') return 'stopped'
+                        if (decision === 'fixed' || decision === 'recheck') return runSyncAttempt(plugin, scope, previewRequested, skipTypes, skipOnce, queue, plan.profile, markerRepair)
+                        skipped.set(row.id, row.issueKind ?? 'format')
+                    }
+                    continue
+                }
                 for (const change of row.changes) {
                     if (change.decision !== 'conflict') continue
-                    if (change.recommendedSide) automaticChoices.set(change.key, change.recommendedSide)
-                    else if (unresolvedField(change) && skipRow(row)) automaticChoices.set(change.key, 'skip')
-                    else held.add(row.id)
+                    if (change.collision && !pendingLinks.has(row.id) &&
+                        (change.skipByDefault || skipTypes.has('collision') || !change.recommendedSide)) {
+                        const decision = await review(row, 'collision', change)
+                        if (decision === 'chosen') continue
+                        if (decision === 'cancel') return 'stopped'
+                        if (decision === 'fixed' || decision === 'recheck') return runSyncAttempt(plugin, scope, previewRequested, skipTypes, skipOnce, queue, plan.profile, markerRepair)
+                        if (decision === 'skip') {
+                            held.add(row.id)
+                            skipped.set(row.id, 'collision')
+                            break
+                        }
+                        automaticChoices.set(change.key, 'skip')
+                    } else if (change.recommendedSide) {
+                        automaticChoices.set(change.key, change.recommendedSide)
+                    } else if (!change.collision && !pendingLinks.has(row.id) &&
+                        !change.allowedSide && /^\d+:(?:front$|back$|tags$|extra:)/u.test(change.key)) {
+                        // During first reconciliation a missing clock cannot establish a winner.
+                        // Leave this field pending while independently resolved fields can sync.
+                        automaticChoices.set(change.key, 'skip')
+                    } else held.add(row.id)
                 }
             }
             for (const group of plan.deletions.values()) for (const id of group.evidence.keys()) held.add(id)
@@ -2562,53 +2716,48 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
                 const checks = new BidirectionalChanges(plugin, plan.profile)
                 for (const row of plan.rows) {
                     if (!held.has(row.id)) continue
-                    checks.add({ path: row.path, noteId: row.id, direction: 'none', action: 'skip',
+                    checks.add({ issueKind: row.issueKind ?? (row.duplicates?.length ? 'duplicateId' : row.changes.some(field => field.collision) ? 'collision' : undefined),
+                        path: row.path, noteId: row.id, direction: 'none', action: 'skip',
                         detail: rowDetail(row, t) || (row.duplicates?.length ? t('Duplicate ID.', 'Повторяющийся ID.')
                             : t('Needs confirmation in the preview.', 'Требуется подтверждение в предпросмотре.')) })
                 }
                 if (pending || !plan.complete || plan.issues.length) checks.add({ path: scope.currentFile?.path ?? '', direction: 'none',
                     action: 'error', detail: pending || plan.issues.join(' ') })
                 else if (!scope.scheduled && !canApply && !held.size) checks.add({ path: scope.currentFile?.path ?? '',
-                    direction: 'none', action: 'check', detail: checkedCount(plan.scanned, 'note', t) + ' ' + t('No changes.', 'Изменений нет.') })
+                    direction: 'none', action: 'check', detail: checkedCount(plan.scanned, 'note', t) + ' ' + completedSyncSummary(markerRepair?.confirmedSummary(t) ?? '', t) })
                 await checks.flush()
             }
             if (pending) {
-                new Notice(t('Anki is still processing the previous write. Wait for it to finish before syncing again.',
-                    'Anki ещё обрабатывает предыдущую запись. Дождитесь завершения и повторите синхронизацию.'))
+                showStatusNotice(withMarkerResult(t('Anki is still processing the previous write. Wait for it to finish before syncing again.',
+                    'Anki ещё обрабатывает предыдущую запись. Дождитесь завершения и повторите синхронизацию.')), t, 'info')
                 return 'stopped'
             }
             if (!plan.complete) {
                 const detail = plan.issues[0] ? uiDiagnostic(plan.issues[0], t) : ''
-                new Notice(t('Could not check all vault IDs. ', 'Не удалось проверить все ID хранилища. ') + detail)
+                showStatusNotice(withMarkerResult(t('Could not check all vault IDs. ', 'Не удалось проверить все ID хранилища. ') + detail), t, 'error')
                 return 'failed'
             }
-            if (review) {
-                const detail = rowDetail(review, t)
-                if (!scope.scheduled) new Notice([checkedCount(plan.scanned, 'note', t), t('Sync paused before applying changes. Review the card error in the preview.',
-                    'Синхронизация приостановлена до внесения изменений. Откройте предпросмотр, чтобы проверить ошибку карточки.'),
-                    detail && uiDiagnostic(detail, t)].filter(Boolean).join('\n'), 10000)
-                return 'stopped'
-            }
             let partial = false
-            const skips = skippedSyncResult(plugin, plan, automaticChoices, skipped, false, t)
+            let browseHeld = false
+            const skips = skippedSyncResult(plugin, plan, automaticChoices, skipped, t, scope.skippedAnkiOnly)
             const completion = !plan.issues.length && held.size === skipped.size
+            const markerSummary = markerRepair?.confirmedSummary(t) ?? ''
             const result = canApply ? await applyPlan(plugin, applicable, automaticChoices, skips.detail, completion,
-                () => { partial = true }, scope.scheduled ? 'background' : 'manual') :
-                [completion && skips.detail && completedSyncSummary('', t), skips.detail].filter(Boolean).join('\n')
+                () => { partial = true }, scope.scheduled ? 'background' : 'manual', () => { browseHeld = true }, markerSummary) :
+                [markerSummary || (completion && skips.detail && completedSyncSummary('', t)), skips.detail].filter(Boolean).join('\n')
             if (!scope.scheduled) {
-                const checked = checkedCount(plan.scanned, 'note', t)
                 const firstHeld = plan.rows.find(row => held.has(row.id) && !skipped.has(row.id) && rowDetail(row, t))
                 const problem = plan.issues[0] ?? (firstHeld && rowDetail(firstHeld, t))
                 const detail = problem ? uiDiagnostic(problem, t) : ''
                 const deferred = held.size > skipped.size ? deferredNotes(held.size - skipped.size, t) : ''
-                const lines = (skips.detail ? [result, checked, deferred, detail] : [checked, result, deferred, detail]).filter(Boolean)
-                if (lines.length === 1) lines.push(t('No changes.', 'Изменений нет.'))
-                if (skips.audit) showSyncResultNotice(lines.join('\n'), t, skips.audit)
-                else new Notice(lines.join('\n'), partial || detail ? 10000 : 4000)
+                const lines = [result || (!detail && completedSyncSummary('', t)), deferred, detail, markerRepair?.reviewSummary(t)].filter(Boolean)
+                const kind = partial || plan.issues.length > plan.deferredFiles || (plan.deferredFiles && !plan.scanned) ? 'error' : skips.detail || detail || deferred || browseHeld ? 'warning' : 'success'
+                showStatusNotice(lines.join('\n'), t, kind, { resultFor: plugin, audit: skips.audit,
+                    skippedRun: skips.skippedRun, skippedRunComplete: completion && !partial && !browseHeld })
             } else if (result && partial) {
-                new Notice(result, 10000)
+                showStatusNotice(result, t, 'error', { resultFor: plugin, audit: skips.audit, skippedRun: skips.skippedRun })
             }
-            return partial ? 'failed' : 'completed'
+            return partial || (!canApply && plan.deferredFiles && !plan.scanned) ? 'failed' : 'completed'
         }
         const source = plan.newCardSource
         const view = source && plan.complete && !pending ? plugin.app.workspace.getActiveViewOfType?.(MarkdownView) : null
@@ -2618,17 +2767,26 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
             await previewCurrentCard(plugin, view.editor, source, view.data, undefined, plan.profile)
         } : undefined
         let resultAudit: (() => void) | undefined
-        openBidirectionalPreview(plugin.app, { auditSkippedResult: () => resultAudit, syntax: plugin.settings.Syntax,
+        let resultSkips: SkippedRun | undefined
+        let completedWithSkips = false
+        let needsReview = false
+        openBidirectionalPreview(plugin.app, {
+            showResult: (message, kind, audit) => { showStatusNotice(message, t, kind, { resultFor: plugin, audit,
+                skippedRun: resultSkips, skippedRunComplete: kind !== 'error' && completedWithSkips }) },
+            resultNeedsReview: () => needsReview, auditSkippedResult: () => resultAudit, syntax: plugin.settings.Syntax,
             mountPreference: container => addPreviewPreference(container, plugin, 'preview'),
             previewNewCard, profile: plan.profile, scopeLabel: plan.scopeLabel, scanned: plan.scanned, rows: plan.rows.map(row => ({ ...row, foldIssue: skipped.has(row.id) })),
             issues: pending ? [pending, ...plan.issues] : plan.issues, canApply, foldRecoverable: skipped.size > 0 },
             plan.complete && !pending ? async (choices, onPartial) => {
                 try {
-                    const skips = skippedSyncResult(plugin, plan, choices, skipped, true, t)
+                    const skips = skippedSyncResult(plugin, plan, choices, skipped, t, scope.skippedAnkiOnly)
                     resultAudit = skips.audit
+                    resultSkips = skips.skippedRun
                     const completion = !plan.issues.length && !plan.rows.some(row => !skipped.has(row.id) &&
                         (row.issues?.length || row.changes.some(change => change.decision === 'conflict' && !choices.has(change.key))))
-                    return await applyPlan(plugin, plan, choices, skips.detail, completion, onPartial)
+                    completedWithSkips = completion
+                    needsReview = !completion || Boolean(skips.detail)
+                    return await applyPlan(plugin, plan, choices, skips.detail, completion, onPartial, 'preview', () => { needsReview = true; completedWithSkips = false }, markerRepair?.confirmedSummary(t))
                 } catch (error) {
                     if (error instanceof AnkiProfileError) showAnkiProfileProblem(plugin, error, 'before-write')
                     throw error
@@ -2638,11 +2796,11 @@ export async function runBidirectionalSync(plugin: MyPlugin, scope: Scope = {}, 
     } catch (error) {
         if (preparing) await logStartupFailure(error instanceof AnkiProfileError ? profileProblemText(error, t) : uiDiagnostic(error, t))
         if (error instanceof AnkiProfileError) {
-            showAnkiProfileProblem(plugin, error)
+            showAnkiProfileProblem(plugin, error, undefined, markerRepair?.confirmedSummary(t))
             return 'blocked-profile'
         }
         const reason = uiDiagnostic(error, t)
-        new Notice(t(`Bidirectional sync stopped. ${reason}`, `Двусторонняя синхронизация остановлена. ${reason}`))
+        showStatusNotice(withMarkerResult(t(`Bidirectional sync stopped. ${reason}`, `Двусторонняя синхронизация остановлена. ${reason}`)), t, 'error')
         return 'failed'
     } finally {
         if (progressTimer !== undefined) window.clearTimeout(progressTimer)

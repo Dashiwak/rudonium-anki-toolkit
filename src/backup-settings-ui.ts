@@ -8,7 +8,7 @@
  */
 import { Modal, Notice, Setting } from 'obsidian'
 import type { ButtonComponent, ToggleComponent } from 'obsidian'
-import { requireExpectedAnkiProfile } from './anki-profile'
+import { AnkiProfileError, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'
 import { readSyncAuditDeckNames } from './sync-audit'
 import type MyPlugin from '../main'
 import { savePluginDataInOrder, withFastScanReadLock } from './fast-scan'
@@ -19,11 +19,15 @@ import { readArchiveSettings, saveArchiveSettings } from './archive-settings'
 import { uiDiagnostic, uiFor } from './interface-language'
 import { copyDisplayedText } from './copy-block'
 import { installModalLayout } from './modal-layout'
+import { storageFooter, storageExit, storageStatus } from './storage-dialog'
+import { showStatusNotice } from './status-notice'
+import { confirmDialog, confirmDiscardChanges } from './dialog-confirmation'
 import { createSettingsGroup } from './settings-layout'
 
 const maxDays = 365
 const backupDialogs = new WeakMap<MyPlugin, VaultRestoreModal>()
 const registeredDialogs = new WeakSet<MyPlugin>()
+const manualBackups = new WeakMap<MyPlugin, AbortController>()
 
 export interface BackupSettingsActions {
     transfer?(path: string): void
@@ -41,6 +45,23 @@ function unpackPath(input: string): string {
 
 class VaultRestoreModal extends Modal {
     private closed = false
+    private restoring = false
+    private dirty = false
+    private confirming = false
+    private readonly lifetime = new AbortController()
+
+    close(): void {
+        if (this.confirming) return
+        if (!this.dirty || this.restoring) { super.close(); return }
+        this.confirming = true
+        void confirmDiscardChanges(this.app, uiFor(this.plugin.settings), this.lifetime.signal).then(discard => {
+            this.confirming = false
+            if (discard && !this.closed) super.close()
+        })
+    }
+
+    dispose(): void { super.close() }
+
 
     constructor(private readonly plugin: MyPlugin, private readonly actions: BackupSettingsActions = {}) { super(plugin.app) }
 
@@ -65,11 +86,11 @@ class VaultRestoreModal extends Modal {
         const details = this.contentEl.createEl('p')
         details.classList.add('rudonium-wrap-anywhere')
         const saved = new Map<string, SavedVaultBackup>()
-        const actions = this.contentEl.createDiv({ cls: 'modal-button-container' })
+        const transfer = this.actions.transfer ? this.contentEl.createEl('button', { text: t('Use for Transfer', 'Использовать для переноса') }) : undefined
+        const actions = storageFooter(this.contentEl)
         actions.classList.add('rudonium-wrap-controls')
         const restore = actions.createEl('button', { text: t('Restore to New Folder', 'Восстановить в новую папку'), cls: 'mod-cta' })
-        const transfer = this.actions.transfer ? actions.createEl('button', { text: t('Use for Transfer', 'Использовать для переноса') }) : undefined
-        let restoring = false
+        const exit = storageExit(actions, t('Cancel', 'Отмена'), () => this.close())
         let listing = true
 
         const update = () => {
@@ -77,10 +98,10 @@ class VaultRestoreModal extends Modal {
             const valid = isAbsolutePath(path) && /\.zip$/i.test(path)
             if (path && !valid) input.setAttribute('aria-invalid', 'true')
             else input.removeAttribute('aria-invalid')
-            restore.disabled = restoring || !valid
-            if (transfer) transfer.disabled = restoring || !valid
-            input.disabled = restoring
-            list.disabled = restoring || listing || list.children.length < 2
+            restore.disabled = this.restoring || !valid
+            if (transfer) transfer.disabled = this.restoring || !valid
+            input.disabled = this.restoring
+            list.disabled = this.restoring || listing || list.children.length < 2
             const entry = saved.get(path)
             details.setText(entry ? t(
                 `${entry.scope === 'selected' ? 'Selected folders' : 'Full vault'} · ${new Date(entry.completedAt).toLocaleString()} · Obsidian ZIP. ${entry.scope === 'selected' ? 'Only the saved selection can be restored or transferred.' : 'Transfer imports supported notes and media; vault settings remain unchanged.'}`,
@@ -90,33 +111,35 @@ class VaultRestoreModal extends Modal {
             if (entry?.deckName) details.append(t(` Anki deck package: ${entry.deckName} (Deck.apkg).`,
                 ` Пакет колоды Anki: ${entry.deckName} (Deck.apkg).`))
         }
-        list.onchange = () => { if (list.value) input.value = list.value; update() }
-        input.oninput = () => { list.value = ''; update() }
+        list.onchange = () => { if (list.value) input.value = list.value; this.dirty = false; update() }
+        input.oninput = () => { list.value = ''; this.dirty = Boolean(input.value.trim()); update() }
         if (transfer) transfer.onclick = () => {
             if (transfer.disabled) return
             const path = unpackPath(input.value)
             this.actions.transfer?.(path)
-            this.close()
+            super.close()
         }
         restore.onclick = async () => {
             if (restore.disabled) return
-            restoring = true
+            this.restoring = true
+            exit.setText(t('Hide', 'Скрыть'))
             const path = unpackPath(input.value)
             status.classList.remove('rudonium-text-error')
-            status.setText(t('Restoring and verifying your ZIP…', 'Восстановление и проверка ZIP-архива…'))
+            status.setText(t('Restoring and verifying your ZIP. If you hide this window, restoration continues.', 'Восстанавливаем и проверяем ZIP. Если скрыть окно, восстановление продолжится.'))
             update()
             try {
                 const folder = await restoreVaultBackup(this.plugin, path)
                 if (this.closed) {
-                    new Notice(t(`Vault restored to ${folder}`, `Хранилище восстановлено в папку ${folder}`), 12000)
+                    showStatusNotice(t(`Vault restored to ${folder}`, `Хранилище восстановлено в папку ${folder}`), t, 'success', { duration: 12000 })
                     return
                 }
                 this.contentEl.empty()
                 this.contentEl.createEl('p', { text: t('Open the restored folder in Obsidian using Open folder as vault.', 'Откройте восстановленную папку командой Obsidian «Открыть папку как хранилище».') })
-                const result = this.contentEl.createEl('p', { text: folder, attr: { role: 'status' } })
+                const result = this.contentEl.createEl('p')
+                storageStatus(result, folder, 'success')
                 result.classList.add('rudonium-wrap-anywhere')
-                const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-                const copy = footer.createEl('button', { text: t('Copy Folder Path', 'Скопировать путь к папке') })
+                this.dirty = false
+                const copy = this.contentEl.createEl('button', { text: t('Copy Folder Path', 'Скопировать путь к папке') })
                 copy.onclick = async () => {
                     try {
                         await copyDisplayedText(folder)
@@ -125,17 +148,19 @@ class VaultRestoreModal extends Modal {
                         new Notice(t('Select and copy the displayed folder path.', 'Выделите показанный путь к папке и скопируйте его.'))
                     }
                 }
+                storageExit(storageFooter(this.contentEl), t('Done', 'Готово'), () => this.close()).focus()
             } catch (error) {
                 const reason = uiDiagnostic(error, t)
                 if (this.closed) {
-                    new Notice(t(`Could not restore the vault. ${reason}`, `Не удалось восстановить хранилище. ${reason}`), 12000)
+                    showStatusNotice(t(`Could not restore the vault. ${reason}`, `Не удалось восстановить хранилище. ${reason}`), t, 'error', { duration: 12000 })
                     return
                 }
                 status.classList.add('rudonium-text-error')
-                status.setText(reason)
+                storageStatus(status, reason, 'error')
             } finally {
-                restoring = false
-                if (!this.closed) update()
+                this.restoring = false
+                if (this.closed && backupDialogs.get(this.plugin) === this) backupDialogs.delete(this.plugin)
+                if (!this.closed) { exit.setText(t('Cancel', 'Отмена')); update() }
             }
         }
         update()
@@ -150,7 +175,7 @@ class VaultRestoreModal extends Modal {
                 if (this.closed) return
                 list.empty()
                 list.createEl('option', { text: t('Backups could not be listed', 'Не удалось получить список резервных копий'), value: '' })
-                if (!restoring) {
+                if (!this.restoring) {
                     const reason = uiDiagnostic(error, t)
                     status.setText(t(`${reason} You can paste the path to a ZIP file above.`, `${reason} Можно вставить путь к ZIP-файлу в поле выше.`))
                 }
@@ -164,17 +189,25 @@ class VaultRestoreModal extends Modal {
     onClose(): void {
         this.closed = true
         this.contentEl.empty()
-        if (backupDialogs.get(this.plugin) === this) backupDialogs.delete(this.plugin)
+        this.lifetime.abort()
+        if (!this.restoring && backupDialogs.get(this.plugin) === this) backupDialogs.delete(this.plugin)
     }
+}
+
+function registerBackupCleanup(plugin: MyPlugin): void {
+    if (registeredDialogs.has(plugin)) return
+    registeredDialogs.add(plugin)
+    plugin.register(() => {
+        manualBackups.get(plugin)?.abort()
+        backupDialogs.get(plugin)?.dispose()
+        registeredDialogs.delete(plugin)
+    })
 }
 
 export function openVaultBackups(plugin: MyPlugin, actions: BackupSettingsActions = {}): void {
     const active = backupDialogs.get(plugin)
     if (active) { active.modalEl.focus(); return }
-    if (!registeredDialogs.has(plugin)) {
-        registeredDialogs.add(plugin)
-        plugin.register(() => { backupDialogs.get(plugin)?.close(); registeredDialogs.delete(plugin) })
-    }
+    registerBackupCleanup(plugin)
     const modal = new VaultRestoreModal(plugin, actions)
     backupDialogs.set(plugin, modal)
     modal.open()
@@ -291,19 +324,36 @@ export function installBackupSettings(container: HTMLElement, plugin: MyPlugin, 
         .addButton(button => {
             backupButton = button.setButtonText(t('Create Backup Now', 'Создать резервную копию')).buttonEl
             button.onClick(async () => {
-                if (backupButton.disabled) return
+                if (backupButton.disabled || manualBackups.has(plugin)) return
+                registerBackupCleanup(plugin)
+                const operation = new AbortController()
+                manualBackups.set(plugin, operation)
+                let closedAnki = false
                 backingUp = true
                 feedback = undefined
                 render()
                 try {
-                    const location = await createBackupNow(plugin)
+                    const location = await createBackupNow(plugin, async profile => {
+                        const proceed = await confirmDialog(plugin.app, t, {
+                            title: t('Anki collection is locked', 'Коллекция Anki заблокирована'),
+                            message: t(`Close Anki to continue backing up “${profile}”.`,
+                                `Чтобы продолжить копирование профиля «${profile}», закройте Anki.`),
+                            accept: t('Continue copying', 'Продолжить копирование'), cancel: t('Cancel', 'Отмена'), signal: operation.signal,
+                        })
+                        if (!proceed) throw new DOMException('Backup cancelled', 'AbortError')
+                        closedAnki = true
+                    }, operation.signal)
                     latestBackupPath = location.replace(/[\\/]+$/u, '') + (location.includes('\\') ? '\\' : '/') + 'Obsidian.zip'
                     feedback = { message: t(`Backup complete. ${location}`, `Резервная копия создана. ${location}`) }
                 } catch (error) {
-                    const reason = uiDiagnostic(error, t)
-                    feedback = { message: t(`Could not create the backup. ${reason}`, `Не удалось создать резервную копию. ${reason}`), error: true }
+                    const cancelled = error instanceof DOMException && error.name === 'AbortError'
+                    const reason = cancelled ? '' : error instanceof AnkiProfileError ? profileProblemText(error, t) : uiDiagnostic(error, t)
+                    feedback = cancelled ? { message: t('Backup cancelled.', 'Копирование отменено.') } : { message: t(`Could not create the backup. ${reason}`, `Не удалось создать резервную копию. ${reason}`), error: true }
                 } finally {
+                    manualBackups.delete(plugin)
                     backingUp = false
+                    if (feedback && closedAnki) feedback.message += '\n' + t('You can reopen Anki.', 'Теперь можно открыть Anki.')
+                    if (feedback && section.isConnected === false) showStatusNotice(feedback.message, t, feedback.error ? 'error' : 'success', { duration: 12000 })
                     render()
                 }
             })
@@ -394,6 +444,7 @@ export function installBackupSettings(container: HTMLElement, plugin: MyPlugin, 
         status.setText(saving ? t('Saving…', 'Сохранение…') : backingUp ? t('Creating and verifying the backup…', 'Создание и проверка резервной копии…')
             : !valid ? t(`Enter a whole number from 1 to ${maxDays} and use an absolute folder path.`, `Введите целое число от 1 до ${maxDays} и полный путь к папке.`)
                 : feedback?.message ?? (edited ? t('Save the backup options before running a backup or restore.', 'Сохраните параметры перед копированием или восстановлением.') : ''))
+        if (!busy && valid && feedback) storageStatus(status, feedback.message, feedback.error ? 'error' : 'success')
         status.hidden = !status.textContent
     }
 

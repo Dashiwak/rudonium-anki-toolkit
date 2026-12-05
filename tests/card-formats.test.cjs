@@ -34,13 +34,14 @@ test('Preset export, page ID insertion, repeated scan and verified two-way edits
     const temp = fs.mkdtempSync(path.join(tmpdir(), 'rudonium-formats-'));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
     for (const name of ['legacy-field-sections', 'page-frontmatter', 'page-named-fields', 'page-field-insertion', 'page-card', 'delimited-rule', 'archived-card', 'suspend-label', 'card-format-presets', 'anki-id-marker', 'id-marker-literals',
-        'duplicate-markers', 'card-export-diagnostics', 'sync-outcome', 'markdown-pipeline', 'interface-language', 'export-recovery', 'anki-transport', 'bidirectional-markdown', 'bidirectional-blocks', 'bidirectional-fields', 'block-field-tags']) {
+        'duplicate-markers', 'card-export-diagnostics', 'linked-bullets', 'custom-regexp-worker', 'anki', 'sync-outcome', 'markdown-pipeline', 'interface-language', 'export-recovery', 'anki-transport', 'bidirectional-markdown', 'bidirectional-blocks', 'bidirectional-fields', 'block-field-tags']) {
         const code = stripTypeScriptTypes(fs.readFileSync(overlay.file(name + '.ts'), 'utf8'))
             .replace(/from '(.\/[^']+)'/g, "from '$1.mjs'")
             .replace("from 'ts-md5'", "from './unused-md5.mjs'");
         fs.writeFileSync(path.join(temp, name + '.mjs'), code);
     }
     fs.writeFileSync(path.join(temp, 'unused-md5.mjs'), 'export class Md5 {}');
+    fs.writeFileSync(path.join(temp, 'anki-delta.mjs'), "export function parseExistingNoteSnapshot() { throw Error('Unexpected Anki lookup in page format test'); }");
     const load = name => import(pathToFileURL(path.join(temp, name + '.mjs')).href);
     const { cardFormatPresets, applyRemNoteMetadata, currentCardExpression, legacyRemNoteExpression } = await load('card-format-presets');
     const { readPageCard, pageBlock, presetReaders, findPresetBlocks, deckPageLayoutMarker } = await load('page-card');
@@ -231,7 +232,7 @@ test('Preset export, page ID insertion, repeated scan and verified two-way edits
         const insertion = patchIdWrites('function string_insert(text: string, inserts: Array<[number,string]>): string {\n    throw Error("stock");\n}\nexport { string_insert }')
         fs.writeFileSync(path.join(temp, 'insert.mjs'), stripTypeScriptTypes(insertion.replace(/from '(.\/[^']+)'/g, "from '$1.mjs'")))
         const { string_insert } = await load('insert')
-        const { tableIdConflicts, inspectCardSources } = await load('card-export-diagnostics')
+        const { tableIdConflicts, tableMarkerTokens, inspectCardSources } = await load('card-export-diagnostics')
         const { ankiIdRegexpSource } = await load('anki-id-marker')
         for (const eol of ['\n','\r\n']) {
             const markdown = table.example.replaceAll('\n', eol)
@@ -254,6 +255,10 @@ test('Preset export, page ID insertion, repeated scan and verified two-way edits
                 }
                 const insideCell = markdown.replace(table.back, marker.startsWith('<!--')
                     ? table.back + ' ' + marker + ' ★ checked' : marker + ' ★ checked')
+                const row = insideCell.split(eol).at(-1)
+                const [token] = tableMarkerTokens(row)
+                assert.equal(row.slice(token.start, token.end), marker)
+                assert.ok((row.slice(0, token.start) + row.slice(token.end)).includes('★ checked'))
                 for (const literal of [markdown.replace(table.back, 'Example `' + marker + '`'), markdown.replace(table.back, 'Example | `' + marker + '` |')]) {
                     assert.deepEqual(tableIdConflicts(literal), [])
                 }
@@ -315,3 +320,43 @@ test('both first-card guides document the built-in RemNote rule and a valid link
         assert.equal(modules['anki-id-marker'].parseAnkiIdMarker(linked[1])?.comment, true);
     }
 });
+
+test('all eight standard regexps capture documented fields and keep adjacent IDs across LF and CRLF', async () => {
+    const { load } = require('./benchmark/migration-modules.cjs')
+    const modules = await load(['card-format-presets', 'custom-regexp-worker', 'page-card', 'duplicate-markers', 'rule-lifecycle'], {})
+    const {regexpTemplates, presetExample, formatTemplateFields, cardRegexpWithSuffix} = modules['card-format-presets']
+    const {matchCustomRegexps, customRegexpKey} = modules['custom-regexp-worker']
+    const {presetReaders, findPresetBlocks} = modules['page-card']
+    assert.equal(regexpTemplates.length, 8)
+    for (const eol of ['\n', '\r\n']) {
+        const ids = regexpTemplates.map((_, i) => 1796210020000 + i)
+        const bodies = regexpTemplates.map(preset => presetExample(preset, (_, ru) => ru).replaceAll('\n', eol))
+        const full = bodies.map((body, i) => body + eol + 'ID: ' + ids[i]).join(eol)
+        const patterns = regexpTemplates.map(preset => ({label: preset.id, flags: 'gm',
+            source: cardRegexpWithSuffix(preset.expression, '', String.raw`(?:\r?\n)?ID: (\d+)`)}))
+        const result = await matchCustomRegexps(full, patterns)
+        for (const [i, preset] of regexpTemplates.entries()) {
+            const values = Array.from(preset.template.sample((_, ru) => ru))
+            const hits = result.get(customRegexpKey(patterns[i]))
+            assert.equal(hits.length, 1, preset.id)
+            assert.deepEqual(Array.from(hits[0].slice(1)), [...values, String(ids[i])], preset.id)
+            const names = ['Question','Answer','Extra','FrontLang','BackLang'].slice(0,values.length)
+            const text = bodies[i] + eol + 'ID: ' + ids[i]
+            const [block] = findPresetBlocks(text, presetReaders({Model:preset.expression},{Model:names}), modules['duplicate-markers'].findIdMarkers(text))
+            assert.equal(block?.id, ids[i], preset.id)
+            assert.deepEqual([block.front,block.back,...Object.values(block.extra)], values, preset.id)
+            assert.equal(modules['rule-lifecycle'].formatRuleBlock(preset.expression,'Model',names,block,'ID: '+ids[i],{}), text, preset.id)
+            assert.equal(formatTemplateFields(preset,[...values,'unrepresented']),undefined)
+        }
+    }
+    const knowledge = regexpTemplates[0]
+    const rule = {Model:knowledge.expression}
+    assert.equal(presetExample(knowledge,(_,ru)=>ru,2).split(' :: ').length, 2)
+    const text='- Question :: Answer :: B=de_DE\nID: 1796210020000'
+    const [block]=findPresetBlocks(text, presetReaders(rule,{Model:['Question','Answer','Reverse','FrontLang','BackLang']}),modules['duplicate-markers'].findIdMarkers(text))
+    assert.deepEqual(Object.entries(block.extra),[['BackLang','de_DE']])
+    for (const template of regexpTemplates.slice(1)) {
+        const regex=new RegExp(template.expression,'gm')
+        assert.equal(regex.test('ID: 12345\ttext\nTags: foo >> bar\nID: 12345\n: test'),false,template.id)
+    }
+})

@@ -167,6 +167,16 @@ export async function readReviewedNoteSnapshots(ids: readonly number[]): Promise
     return result
 }
 
+/** A Markdown cache hit is usable only if the remote still has its last confirmed authored values. */
+export function matchesExportedFields(note: NoteSnapshot | undefined, previous: OneWayRecord | undefined): boolean {
+    if (!note || !previous || note.modelName !== previous.modelName) return false
+    const entries = Object.entries(previous.fields)
+    return entries.length > 0 && entries.every(([name, hash]) => {
+        const value = readField(note.fields, name)
+        return value !== undefined && matchesConfirmedField(hash, value)
+    })
+}
+
 export function matchesReviewedAnkiEvidence(note: NoteSnapshot | undefined, evidence: ReviewedAnkiEvidence): boolean {
     if (!note || note.modelName !== evidence.modelName) return false
     if (evidence.snapshot !== undefined) return snapshotKey(note) === evidence.snapshot
@@ -198,20 +208,12 @@ export function managedFieldEntries(source: ExistingNoteSource): [string, string
     return Object.entries(source.fields).filter(([name, value]) => authored ? authored.has(name) : value !== '')
 }
 
-function isNonemptyPlainText(value: string): boolean {
-    if (/[<>]|\[sound:|\{\{c\d+::/iu.test(value)) return false
-    // Anki stores MathJax and legacy LaTeX as text even though the card displays a formula.
-    if (/\\(?:\(|\[)|\[(?:latex|\$\$?)\]/iu.test(value)) return false
-    return value.replace(/&(?:nbsp|#0*160|#x0*a0);/giu, ' ').trim() !== ''
-}
-
 async function planProtectedFields(source: ExistingNoteSource, actual: NoteSnapshot, prior: OneWayRecord | undefined,
-    policy: ExistingNotePolicy, report: (path: string, message: string) => void): Promise<{
+    policy: ExistingNotePolicy): Promise<{
         fields: Record<string, string>; cardIds?: readonly number[]
     }> {
     const changed: Record<string, string> = emptyFields()
     const matched: Record<string, string> = emptyFields()
-    const kept: string[] | undefined = policy.onKeptAnkiFields ? [] : undefined
     let cards: ReviewedCardImpact['cards'] | undefined
     let cardIds: readonly number[] | undefined
     const readImpact = async (hazards: ReviewedCardImpact['hazards']): Promise<ReviewedCardImpact> => {
@@ -222,8 +224,6 @@ async function planProtectedFields(source: ExistingNoteSource, actual: NoteSnaps
         }
         return { hazards, cardIds: ids, cards: cards ?? [] }
     }
-    const needsStudyReview = (name: string) => report(source.path,
-        `Anki note ${source.id}, field “${name}” may change its study cards. Open Preview Export and confirm this field separately.`)
     const entries = managedFieldEntries(source)
     const removed = prior?.namedFields?.filter(name => source.namedLayout?.eligible.includes(name) &&
         !source.namedLayout.present.includes(name)) ?? []
@@ -265,57 +265,22 @@ async function planProtectedFields(source: ExistingNoteSource, actual: NoteSnaps
             matched[name] = wanted
             continue
         }
-        const fixed = source.sharedPageFields?.includes(name) === true
-        const unchangedSource = matchesConfirmedField(base, wanted)
-        const repairedText = source.repairedPair?.includes(name) && isNonemptyPlainText(wanted) &&
-            isNonemptyPlainText(remote) && !cardFieldHazards(name, remote, wanted).length
-        if (unchangedSource && !fixed && !repairedText && !removed.includes(name)) {
-            kept?.push(name)
-            continue
-        }
         const hazards = cardFieldHazards(name, remote, wanted)
-        // A newly edited, previously confirmed text field belongs to this export.
-        // A concurrent deletion or a change affecting study cards still needs a choice.
-        const editedText = base !== undefined && !unchangedSource && hazards.length === 0 &&
-            isNonemptyPlainText(remote) && isNonemptyPlainText(wanted)
-        if (fixed || editedText || repairedText || matchesConfirmedField(base, remote)) {
-            const cardImpact = hazards.length ? await readImpact(hazards) : undefined
-            if (cardImpact && !policy.reviewOperation) {
-                needsStudyReview(name)
-                continue
-            }
-            if (policy.reviewOperation) {
-                const values = [{ name, before: remote, after: wanted }]
-                const reviewed = cardImpact ? [source.id, source.modelName, values, cardImpact.cardIds]
-                    : [source.id, source.modelName, values]
-                if (!policy.reviewOperation(source.path, {
-                    key: exportOperationKey('field', reviewed), kind: 'field',
-                    id: source.id, modelName: source.modelName, deck: source.deck, values, cardImpact,
-                })) continue
-            }
-            if (cardImpact) cardIds = cardImpact.cardIds
-            changed[name] = wanted
-            continue
-        }
         const cardImpact = hazards.length ? await readImpact(hazards) : undefined
-        const conflict: OneWayFieldConflict = { id: source.id, name, source: wanted, actual: remote,
-            kind: base === undefined ? 'untracked' : 'both', cardImpact }
-        if ((!cardImpact || policy.reviewOperation) && policy.authorizeField?.(conflict)) {
-            if (cardImpact) cardIds = cardImpact.cardIds
-            changed[name] = wanted
-            continue
+        if (policy.reviewOperation) {
+            const values = [{ name, before: remote, after: wanted }]
+            const reviewed = cardImpact ? [source.id, source.modelName, values, cardImpact.cardIds]
+                : [source.id, source.modelName, values]
+            if (!policy.reviewOperation(source.path, {
+                key: exportOperationKey('field', reviewed), kind: 'field',
+                id: source.id, modelName: source.modelName, deck: source.deck, values, cardImpact,
+            })) continue
         }
-        policy.onFieldConflict?.(conflict)
-        if (cardImpact && !policy.reviewOperation) {
-            needsStudyReview(name)
-            continue
-        }
-        const detail = base === undefined ? 'no confirmed previous value is available' : 'Obsidian and Anki both changed'
-        report(source.path, `Anki note ${source.id}, field “${name}” needs review: ${detail}. Choose the value in Preview Export.`)
+        if (cardImpact) cardIds = cardImpact.cardIds
+        changed[name] = wanted
     }
     if (Object.keys(matched).length) policy.capture?.({ id: source.id, modelName: source.modelName, fields: matched,
         ...(source.namedLayout && { namedLayout: source.namedLayout }) })
-    if (kept?.length) policy.onKeptAnkiFields?.(source.path, { id: source.id, fields: kept })
     return { fields: Object.fromEntries(Object.entries(changed)), cardIds }
 }
 
@@ -616,7 +581,7 @@ export async function prepareExistingNoteChanges(
         if (!actual) continue
         const actions: AnkiConnect.AnkiConnectRequest[] = []
         const prior = policy.history?.get(source.id, source.modelName)
-        const { fields, cardIds } = await planProtectedFields(source, actual, prior, policy, report)
+        const { fields, cardIds } = await planProtectedFields(source, actual, prior, policy)
         const fieldNames = Object.keys(fields)
         if (fieldNames.length) {
             const request = AnkiConnect.updateNoteFields(source.id, fields)

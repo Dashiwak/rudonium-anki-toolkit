@@ -139,3 +139,38 @@ test('IN EARLY TRADING: the date and following Markdown link stay outside every 
         assert.ok(block.end <= source.indexOf('[in early'))
     }
 })
+
+test('pasted horizontal padding on standalone command lines preserves vocabulary cards, diagnostics and source bytes', async () => {
+    const m = await modules
+    const config = await m['setting-to-data'].settingToData({ vault: { getName: () => 'Words' } },
+        { Syntax: syntax, Defaults: {}, CUSTOM_REGEXPS: { EnDic26: '' } }, schema, [id])
+    for (const eol of ['\n', '\r\n']) for (const pad of [' ', '\t ', '\u00a0', '\u202f']) {
+        for (const linked of [true, false]) {
+            const lines = ['#### take Milgamma', '!--' + pad, 'EnDic26', '-FW: to take Milgamma',
+                '-NW: принимать Мильгамму', '-NO: >', '-FE: **I take Milgamma**', '-L: [[st260412 Facial nerve inflammation]]']
+            if (linked) lines.push('<!--ID: ' + id + ' | 2026-04-12-->')
+            lines.push('!--- 2026_04_12' + pad, '[take Milgamma](1.1.6.md)')
+            const source = lines.join(eol)
+            const file = new m.file.AllFile(source, 'Words.md', '', config, {})
+            file.auditNoteRanges = []
+            await file.scanFile(undefined, syntax)
+            assert.equal(linked ? file.notes_to_edit.length : file.all_notes_to_add.length, 1, JSON.stringify(pad))
+            const match = [...source.matchAll(config.NOTE_REGEXP)][0]
+            assert.equal(m['card-export-diagnostics'].typeInExplicitMatch(match[0], false, syntax), 'EnDic26')
+            const inspection = m['card-export-diagnostics'].inspectCardSources({ text: source,
+                ranges: [{ start: match.index, end: match.index + match[0].length, identifier: linked ? id : undefined }],
+                syntax, noteTypes: new Set(['EnDic26']), existingIds: new Set([id]), duplicateIds: new Map() })
+            assert.deepEqual([...inspection.issues], [])
+            assert.equal(file.file, source)
+            if (linked) {
+                const [block] = m['bidirectional-blocks'].findBidirectionalBlocks(source, syntax, schema)
+                assert.equal(block.id, id)
+                const reverse = m['bidirectional-markdown']
+                const result = reverse.applyMarkdownPatches(source, reverse.planExplicitBlockPatches(source, block, { Back: 'Новый перевод' }))
+                assert.equal(result, source.replace('принимать Мильгамму', 'Новый перевод'))
+            }
+        }
+        const literal = '!--' + pad + 'ordinary text' + eol + 'EnDic26' + eol + '-FW: prose' + eol + '!---'
+        assert.equal([...literal.matchAll(config.NOTE_REGEXP)].length, 0)
+    }
+})

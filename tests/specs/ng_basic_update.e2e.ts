@@ -19,6 +19,17 @@ function delay(ms: number) {
 async function syncObsidianAnki() {
     const SyncButton = await $('aria/Rudonium — Sync vault with Anki')
     await expect(SyncButton).toExist()
+    const hoverLabels = await browser.execute(() => {
+        const ribbon = document.querySelector<HTMLElement>('.rudonium-ribbon-action')!
+        return {
+            plugin: getComputedStyle(ribbon).getPropertyValue('--no-tooltip').trim(),
+            workspace: getComputedStyle(document.body).getPropertyValue('--no-tooltip').trim(),
+            nativeTitle: ribbon.hasAttribute('title'),
+        }
+    })
+    await expect(hoverLabels.plugin).toBe('true')
+    await expect(hoverLabels.workspace).not.toBe('true')
+    await expect(hoverLabels.nativeTitle).toBe(false)
     await $(SyncButton).click()
 
     let logs: Array<Object> = [];
@@ -84,6 +95,56 @@ describe(test_name_fmt, () => {
 
 
     // })
+
+    it('fits issue commands on one row when possible and wraps them within a narrow window', async () => {
+        const css = fs.readFileSync(path.resolve('styles.css'), 'utf8')
+        for (const labels of [
+            ['Убрать связь с отсутствующей записью', 'Провести аудит', 'Пропустить эту запись'],
+            ['Remove the link to the missing note', 'Run Audit', 'Skip this record'],
+        ]) {
+            for (const width of [1000, 320]) {
+                const layout = await browser.execute((stylesheet, viewport, commands) => {
+                    // A separate viewport exercises responsive rules without resizing the user's window.
+                    const frame = document.createElement('iframe')
+                    frame.setAttribute('aria-hidden', 'true')
+                    frame.style.cssText = 'position:fixed;left:-10000px;top:0;height:500px;border:0'
+                    frame.style.width = viewport + 'px'
+                    document.body.append(frame)
+                    try {
+                        const doc = frame.contentDocument!
+                        const style = doc.createElement('style')
+                        style.textContent = '.notice-container {position:fixed;right:10px;width:340px}' + stylesheet
+                        doc.head.append(style)
+                        const container = doc.createElement('div')
+                        container.className = 'notice-container'
+                        doc.body.append(container)
+                        container.innerHTML = '<div class="notice rudonium-native-notice rudonium-native-issue">' +
+                            '<div class="rudonium-notice-message"><div class="rudonium-issue-notice">' +
+                            '<div class="rudonium-issue-header"><i></i><strong>Issue</strong></div>' +
+                            '<div class="rudonium-notice-actions"></div></div></div></div>'
+                        const row = container.querySelector<HTMLElement>('.rudonium-notice-actions')!
+                        for (const [index, label] of commands.entries()) {
+                            const button = doc.createElement('button')
+                            button.textContent = label
+                            if (index === 1) { row.append(button); continue }
+                            const group = doc.createElement('div')
+                            group.className = 'rudonium-split-skip'
+                            const arrow = doc.createElement('button')
+                            arrow.textContent = '▾'
+                            group.append(button, arrow)
+                            row.append(group)
+                        }
+                        const rows = new Set(Array.from(row.children, el => Math.round(el.getBoundingClientRect().top)))
+                        const outside = Array.from(container.querySelectorAll('button'), el => el.getBoundingClientRect())
+                            .some(rect => rect.left < 0 || rect.right > viewport || rect.width <= 0)
+                        return { rows: rows.size, outside }
+                    } finally { frame.remove() }
+                }, css, width, labels)
+                assert(!layout.outside, 'all commands stay inside the viewport')
+                assert(width === 1000 ? layout.rows === 1 : layout.rows > 1, 'responsive command wrapping')
+            }
+        }
+    })
 
     it('should send All-done message to console post sync', async () => {
         try {

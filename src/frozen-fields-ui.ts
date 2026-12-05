@@ -5,6 +5,8 @@
  */
 import { MarkdownView, Modal, Notice } from 'obsidian'
 import type MyPlugin from '../main'
+import { installModalLayout } from './modal-layout'
+import { confirmDiscardChanges } from './dialog-confirmation'
 import { uiFor } from './interface-language'
 import { prepareFrozenFields } from './frozen-fields'
 import type { FrozenFields } from './frozen-fields'
@@ -54,7 +56,21 @@ export function openFrozenFields(plugin: MyPlugin): void {
     const openView = view
     const dictionary = plugin.fields_dict
     const marker = plugin.settings.Syntax['Frozen Fields Line']
-    const modal = new Modal(plugin.app)
+    let dirty = false
+    let prompting = false
+    let closed = false
+    const modal = new class extends Modal {
+        close(): void {
+            if (prompting || closed) return
+            if (!dirty) { super.close(); return }
+            prompting = true
+            void confirmDiscardChanges(plugin.app, t).then(discard => {
+                if (discard && !closed) super.close()
+            }).finally(() => { prompting = false })
+        }
+        onClose(): void { closed = true; this.contentEl.empty() }
+    }(plugin.app)
+    installModalLayout(modal, t)
     modal.titleEl.setText(t('Shared fields in this note', 'Общие поля этой заметки'))
     modal.contentEl.createEl('p', { text: page ? t(
         'Shared fields on this page are sent from Markdown in both sync modes.',
@@ -68,13 +84,16 @@ export function openFrozenFields(plugin: MyPlugin): void {
     fileLabel.addClass('setting-item-description')
     const model = modal.contentEl.createEl('label', { text: t('Note type ', 'Тип записи ') }).createEl('select')
     for (const name of modelNames) model.createEl('option', { text: name, value: name })
+    const modelHint = modal.contentEl.createEl('small', { text: t('Save or cancel these changes before choosing another note type.',
+        'Сохраните или отмените изменения перед выбором другого типа записи.') })
     const list = modal.contentEl.createDiv()
     const add = modal.contentEl.createEl('button', { text: t('+ Add field', '+ Добавить поле') })
     const preview = modal.contentEl.createEl('pre', { attr: { 'aria-label': t('Markdown preview', 'Предпросмотр Markdown') } })
     const status = modal.contentEl.createEl('p', { attr: { role: 'status' } })
-    const actions = modal.contentEl.createDiv({ cls: 'modal-button-container' })
-    actions.createEl('button', { text: t('Cancel', 'Отмена') }).onclick = () => modal.close()
+    const actions = modal.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
     const apply = actions.createEl('button', { cls: 'mod-cta', text: t('Save in note', 'Сохранить в заметке') })
+    actions.createEl('button', { text: t('Cancel', 'Отмена'),
+        attr: { 'data-rudonium-close-action': 'true' } }).onclick = () => modal.close()
     const message = (error: unknown) => error instanceof Error ? error.message : String(error)
     let pattern: RegExp
     let shared: FrozenFields | undefined
@@ -89,6 +108,7 @@ export function openFrozenFields(plugin: MyPlugin): void {
     let rows: Array<{ field: string; value: string }> = []
     const unused = () => names.filter(name => !rows.some(row => row.field === name))
     const redraw = () => {
+        dirty = false
         edit = undefined
         apply.disabled = true
         apply.setText(t('Save in note', 'Сохранить в заметке'))
@@ -97,10 +117,10 @@ export function openFrozenFields(plugin: MyPlugin): void {
         add.disabled = !shared || !unused().length
         if (!shared) return
         const empty = !shared.preview && rows.every(row => !row.value)
-        model.disabled = !empty && (rows.length !== shared.values.size ||
+        dirty = !empty && (rows.length !== shared.values.size ||
             rows.some(row => shared!.values.get(row.field) !== row.value))
-        model.title = model.disabled ? t('Save or cancel these changes before choosing another note type.',
-            'Сохраните или отмените изменения перед выбором другого типа записи.') : ''
+        model.disabled = dirty
+        modelHint.hidden = !dirty
         if (empty) return
         try {
             edit = shared.replaceAll(rows.map(row => [row.field, row.value] as const))
@@ -164,7 +184,7 @@ export function openFrozenFields(plugin: MyPlugin): void {
     }
     model.onchange = selectModel
     apply.onclick = () => {
-        if (!edit || !shared) return
+        if (closed || prompting || !edit || !shared) return
         const liveFields = plugin.fields_dict?.[model.value]
         const choices = fieldChoices(liveFields ?? [])
         if (openView.file !== file || sourceView(plugin) !== openView || openView.editor.getValue() !== original ||
@@ -188,11 +208,13 @@ export function openFrozenFields(plugin: MyPlugin): void {
         }
         const editor = openView.editor
         editor.replaceRange(edit.replacement, editor.offsetToPos(edit.start), editor.offsetToPos(edit.end))
+        dirty = false
         modal.close()
     }
     add.disabled = model.disabled = apply.disabled = true
     modal.open()
     void settingToData(plugin.app, plugin.settings, dictionary, []).then(data => {
+        if (closed) return
         pattern = data.FROZEN_REGEXP
         model.disabled = false
         selectModel()

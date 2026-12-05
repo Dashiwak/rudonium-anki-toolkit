@@ -217,13 +217,14 @@ export function refreshNoteTypes(plugin: MyPlugin): Promise<RefreshResult> {
 export function installNoteTypeRefresh(container: HTMLElement, fallback: HTMLElement, plugin: MyPlugin, redraw: () => void): void {
     const t = uiFor(plugin.settings)
     const target = container.querySelector<HTMLElement>('[data-anki-note-type-refresh]') ?? fallback
-    const setting = new Setting(target).setName(t('Anki note types', 'Типы записей Anki'))
-        .setDesc(t('Read the current note types and fields from Anki.', 'Считывает текущие типы записей и поля из Anki.'))
+    const setting = new Setting(target).setName(t('Note types and fields from Anki', 'Типы записей и поля из Anki'))
+        .setDesc(t('Refresh this list after adding, removing, renaming or changing note types or fields in Anki.',
+            'Обновите список после добавления, удаления, переименования или изменения типов записей и полей в Anki.'))
     const status = target.createEl('small', { attr: { role: 'status', 'aria-live': 'polite' } })
     const recent = lastStatus.get(plugin)
     status.setText(recent ? t(recent[0], recent[1]) : '')
     setting.addButton(button => {
-        const label = t('Refresh', 'Обновить')
+        const label = t('Refresh note types', 'Обновить типы записей')
         button.setButtonText(label)
         const observe = async (work: Promise<RefreshResult>) => {
             button.setDisabled(true).setButtonText(t('Refreshing…', 'Обновляем…'))
@@ -252,7 +253,7 @@ export function installNoteTypeRefresh(container: HTMLElement, fallback: HTMLEle
                 const failure = [message, `Не удалось обновить типы записей. ${uiDiagnostic(error, russianUi)}`] as const
                 status.setText(t(failure[0], failure[1]))
                 lastStatus.set(plugin, failure)
-                new Notice(t(`Regenerate failed. ${message}`, failure[1]))
+                new Notice(t(`Could not refresh note types. ${message}`, failure[1]))
                 return
             } finally {
                 button.setButtonText(label).setDisabled(false)

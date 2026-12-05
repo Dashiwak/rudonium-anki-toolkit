@@ -60,6 +60,7 @@ async function deckBackupFixture(t) {
         withFastScanReadLock: (_, action) => action(), withAnkiDeadline: action => action(),
         readArchiveSettings: () => ({ useForBackups: false }), Notice: class { hide() {} },
         connector: async (action, params) => {
+            if (state.offline) throw new Error('Anki is closed')
             if (action === 'getActiveProfile') { state.profileChecks++; return state.profile }
             if (action === 'getMediaDirPath') return media
             if (action === 'deckNames') return state.decks
@@ -72,11 +73,13 @@ async function deckBackupFixture(t) {
             return true
         },
     }, { anki: "import { connector } from './test-connector'; export const invoke = connector" })
-    return { plugin, state, backups: modules['vault-backup'], collection, media, directory, settings: plugin.settings.VAULT_BACKUP }
+    return { plugin, state, backups: modules['vault-backup'], zip: modules['vault-backup-zip'], collection, media, directory, settings: plugin.settings.VAULT_BACKUP }
 }
 
 test('deck packages are opt-in and a previous vault-only backup does not cover a newly chosen deck', async t => {
     const { plugin, state, backups, settings } = await deckBackupFixture(t)
+    assert.equal(backups.readBackupSettings({}).includeAnki, false)
+    assert.equal(backups.readBackupSettings({ enabled: true }).includeAnki, true) // existing pre-toggle schedule
     assert.equal(backups.readBackupSettings({}).includeDeck, false)
     const vaultOnly = await backups.createBackupNow(plugin)
     assert.deepEqual(await fs.readdir(vaultOnly), ['Obsidian.zip', 'backup.json'])
@@ -159,4 +162,140 @@ test('deck backup validates legacy and modern Anki package headers and rejects o
     await fs.writeFile(path.join(collection, 'media'), zstdCompressSync(Buffer.alloc(0)))
     await backups.createBackupNow(plugin)
     assert.equal((await backups.listVaultBackups(plugin)).length, 2)
+})
+
+test('explicit Markdown migration can back up and restore the entire vault offline', async t => {
+    const {plugin, state, backups, zip, directory, settings} = await deckBackupFixture(t)
+    const vault = plugin.app.vault.adapter.getBasePath()
+    await fs.mkdir(path.join(vault, '.obsidian'))
+    await fs.writeFile(path.join(vault, '.obsidian', 'settings.json'), '{"test":true}')
+    state.offline = true
+    settings.includeDeck = settings.includeAnki = true
+    const saved = path.dirname(await backups.createFullMigrationBackup(plugin))
+    assert.equal(state.profileChecks,0)
+    assert.equal(state.exports.length,0)
+    assert.equal(path.dirname(saved),directory)
+    assert.deepEqual((await fs.readdir(saved)).sort(),['Obsidian.zip','backup.json'])
+    const manifest = JSON.parse(await fs.readFile(path.join(saved,'backup.json'),'utf8'))
+    assert.equal(manifest.profile,undefined)
+    assert.equal(manifest.ankiBytes,undefined)
+    assert.ok(manifest.vaultBytes>0)
+    const restored = path.join(path.dirname(vault),'restored')
+    await zip.restoreVaultZip(path.join(saved,'Obsidian.zip'),restored)
+    assert.equal(await fs.readFile(path.join(restored,'.obsidian','settings.json'),'utf8'),'{"test":true}')
+    assert.equal(await fs.readFile(path.join(restored,'Card.md'),'utf8'),'Question :: Answer')
+
+
+})
+
+
+test('manual settings backup reads the identified collection after Anki releases its exclusive lock', async t => {
+    const {plugin, state, backups, zip, media, directory, settings} = await deckBackupFixture(t)
+    const source = path.join(path.dirname(media), 'collection.anki2')
+    const anki = new DatabaseSync(source)
+    let closed = false
+    t.after(() => { if (!closed) anki.close() })
+    anki.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL;')
+    for (const table of ['col', 'notes', 'cards', 'revlog']) anki.exec('CREATE TABLE '+table+'(id INTEGER PRIMARY KEY)')
+    anki.exec('INSERT INTO notes VALUES(321)')
+    await fs.writeFile(path.join(media, 'media.bin'), Buffer.from([8, 7]))
+    settings.includeDeck = settings.includeAnki = true
+    let prompts = 0
+    const saved = await backups.createBackupNow(plugin, async profile => {
+        assert.equal(profile, 'User')
+        assert.equal(state.exports.length, 1)
+        assert.match(state.exports[0].path, /Deck\.apkg$/)
+        if (++prompts < 2) return // still locked at the first click
+        anki.exec('INSERT INTO notes VALUES(654)') // last edit before exit
+        anki.close()
+        closed = state.offline = true
+    })
+    assert.equal(prompts, 2)
+    assert.deepEqual(await fs.readdir(directory), [path.basename(saved)])
+    assert.deepEqual((await fs.readdir(saved)).sort(), ['Anki.zip','Deck.apkg','Obsidian.zip','backup.json'])
+    const restored = path.join(path.dirname(directory), 'restored-collection')
+    await zip.restoreVaultZip(path.join(saved, 'Anki.zip'), restored)
+    const copy = new DatabaseSync(path.join(restored, 'collection.anki2'), {readOnly: true})
+    try { assert.deepEqual(copy.prepare('SELECT id FROM notes ORDER BY id').all().map(row => row.id), [321,654]) }
+    finally { copy.close() }
+    assert.deepEqual(await fs.readFile(path.join(restored, 'collection.media', 'media.bin')), Buffer.from([8,7]))
+})
+
+
+test('a collection with Anki’s unicase collation is verified using the core Anki tables', async t => {
+    const {plugin, backups, media, settings, zip, directory} = await deckBackupFixture(t)
+    const source = path.join(path.dirname(media), 'collection.anki2')
+    const db = new DatabaseSync(source)
+    try {
+        for (const table of ['col','notes','cards','revlog']) db.exec('CREATE TABLE '+table+'(id INTEGER PRIMARY KEY)')
+        db.exec("CREATE TABLE model_names(name TEXT COLLATE nocase  NOT NULL UNIQUE); INSERT INTO model_names VALUES ('Basic')")
+    } finally { db.close() }
+    // Same-width edit of the schema definition installs the Anki-only collation name.
+    const data = await fs.readFile(source)
+    const marker = Buffer.from('COLLATE nocase  NOT NULL')
+    const offset = data.indexOf(marker)
+    assert.notEqual(offset, -1)
+    assert.equal(data.indexOf(marker, offset+1), -1)
+    Buffer.from('COLLATE unicase NOT NULL').copy(data, offset)
+    await fs.writeFile(source, data)
+    settings.includeAnki = true
+    const saved = await backups.createBackupNow(plugin)
+    const restored = path.join(path.dirname(directory), 'restored-unicase')
+    await zip.restoreVaultZip(path.join(saved, 'Anki.zip'), restored)
+    const metadata = JSON.parse(await fs.readFile(path.join(restored, 'anki-backup-info.json'), 'utf8'))
+    assert.equal(metadata.verification, 'sqlite-core-tables')
+})
+
+for (const corrupt of [false, true]) test('Anki media archives compare the source and staged MP3 contents with unstable file timestamps: damaged=' + corrupt, async t => {
+    const {plugin, backups, media, settings, zip, directory} = await deckBackupFixture(t)
+    settings.includeAnki = true
+    const db = new DatabaseSync(path.join(path.dirname(media),'collection.anki2'))
+    try {
+        for (const table of ['col','notes','cards','revlog']) db.exec('CREATE TABLE '+table+'(id INTEGER PRIMARY KEY)')
+    } finally { db.close() }
+    const name = '04 How are you, Tony.mp3'
+    const bytes = Buffer.from([1, 0, 3, 0, 4, 5])
+    await fs.writeFile(path.join(media,name), bytes)
+    const stat = fs.lstat.bind(fs)
+    let touches = 0, damaged = false
+    t.mock.method(fs, 'lstat', async (file, ...args) => {
+        if (typeof file === 'string' && file.includes('.anki-backup-') && path.basename(file) === name) {
+            if (corrupt && !damaged) {
+                damaged = true
+                await fs.writeFile(file, Buffer.from([4, 0, 3, 0, 1, 5])) // same size, different bytes
+            }
+            const result = await stat(file, ...args)
+            result.ctimeMs += ++touches
+            return result
+        }
+        return stat(file, ...args)
+    })
+    if (corrupt) {
+        await assert.rejects(backups.createBackupNow(plugin), /Anki media changed during the backup.*04 How are you, Tony/)
+        assert.deepEqual(await fs.readdir(directory), [])
+    } else {
+        const folder = await backups.createBackupNow(plugin)
+        const restored = path.join(path.dirname(directory), 'restored-MP3')
+        await zip.restoreVaultZip(path.join(folder, 'Anki.zip'), restored)
+        assert.deepEqual(await fs.readFile(path.join(restored,'collection.media',name)),bytes)
+    }
+    assert.ok(touches >= 1)
+})
+
+test('scheduled backup with an exclusive lock stops before export without prompting; a cancelled manual attempt leaves no archive', async t => {
+    const { plugin, backups, media, directory, settings } = await deckBackupFixture(t)
+    settings.includeAnki = true
+    const db = new DatabaseSync(path.join(path.dirname(media), 'collection.anki2'))
+    try {
+        db.exec('PRAGMA locking_mode=EXCLUSIVE; CREATE TABLE notes(id INTEGER)')
+        await assert.rejects(backups.ensureScheduledBackup(plugin), /Export stopped before writing.*Create Backup Now/)
+        let prompts = 0
+        await assert.rejects(backups.createBackupNow(plugin, async profile => {
+            assert.equal(profile, 'User')
+            prompts++
+            throw new DOMException('Backup cancelled', 'AbortError')
+        }), { name: 'AbortError' })
+        assert.equal(prompts,1)
+        assert.deepEqual(await fs.readdir(directory),[])
+    } finally { db.close() }
 })

@@ -6,12 +6,14 @@
  * Показывает план очистки кеша и её результат. Список записей, которые можно убрать после проверки
  * хранилища, подготавливает cache-optimization.
  */
-import { Modal, Notice } from 'obsidian'
+import { Modal } from 'obsidian'
 import type MyPlugin from '../main'
 import type { CacheOptimizationPlan } from './cache-optimization'
 import { applyCacheOptimization, previewCacheOptimization } from './fast-scan'
 import { uiDiagnostic, uiFor } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { storageFooter, storageExit, storageStatus } from './storage-dialog'
+import { showStatusNotice } from './status-notice'
 
 const activePreviews = new WeakMap<MyPlugin, CacheOptimizationModal>()
 const pathLimit = 20
@@ -29,6 +31,7 @@ function hasChanges({ summary }: CacheOptimizationPlan): boolean {
 class CacheOptimizationModal extends Modal {
     private closed = false
     private running = false
+    private writing = false
 
     constructor(private readonly plugin: MyPlugin) {
         super(plugin.app)
@@ -44,25 +47,22 @@ class CacheOptimizationModal extends Modal {
 
     onClose(): void {
         this.closed = true
-        activePreviews.delete(this.plugin)
+        if (!this.writing && activePreviews.get(this.plugin) === this) activePreviews.delete(this.plugin)
         this.contentEl.empty()
     }
 
-    private footer(recheck = false): HTMLElement {
+    private showRecheck(): void {
         const t = uiFor(this.plugin.settings)
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        if (recheck) footer.createEl('button', { text: t('Recheck', 'Проверить снова') }).onclick = () => { void this.run() }
-        return footer
+        this.contentEl.createEl('button', { text: t('Recheck', 'Проверить снова') }).onclick = () => { void this.run() }
     }
 
-    private status(message: string, failed = false): void {
+    private status(message: string, kind?: 'success' | 'error'): void {
         const status = this.contentEl.createEl('p', {
             text: message,
-            attr: failed ? { role: 'alert' } : { role: 'status', 'aria-live': 'polite' },
+            attr: kind === 'error' ? { role: 'alert' } : { role: 'status', 'aria-live': 'polite' },
         })
         status.classList.add('rudonium-wrap-anywhere')
-        if (failed) status.classList.add('rudonium-text-error')
+        if (kind) storageStatus(status, message, kind)
     }
 
     private showResult(plan: CacheOptimizationPlan, applied: boolean): void {
@@ -72,7 +72,7 @@ class CacheOptimizationModal extends Modal {
         this.contentEl.empty()
         this.status(applied
             ? changed ? t('Cache optimized.', 'Кэш оптимизирован.') : t('The cache is already up to date.', 'Кэш уже актуален.')
-            : changed ? t('Review the obsolete cache entries before applying.', 'Сверьте список устаревших записей кэша перед удалением.') : t('There are no confirmed obsolete entries.', 'Подтверждённых устаревших записей нет.'))
+            : changed ? t('Review the obsolete cache entries before applying.', 'Сверьте список устаревших записей кэша перед удалением.') : t('There are no confirmed obsolete entries.', 'Подтверждённых устаревших записей нет.'), applied || !changed ? 'success' : undefined)
         const metrics: Array<[string, number]> = [
             [t('File hashes (MD5)', 'Хеши файлов (MD5)'), summary.hashes],
             [t('File metadata entries', 'Записи метаданных файлов'), summary.fileEntries],
@@ -102,32 +102,38 @@ class CacheOptimizationModal extends Modal {
                 pathList.createEl('li', { text: t(`And ${(paths.length - pathLimit).toLocaleString()} more paths`, `Остальные пути: ${(paths.length - pathLimit).toLocaleString()}`) })
             }
         }
-        if (applied) return
-        const footer = this.footer(!changed)
-        if (changed) footer.createEl('button', { text: t('Apply', 'Очистить кэш от этих записей'), cls: 'mod-cta' }).onclick = () => { void this.run(plan) }
+        if (!applied && !changed) this.showRecheck()
+        const footer = storageFooter(this.contentEl)
+        if (!applied && changed) footer.createEl('button', { text: t('Apply', 'Очистить кэш от этих записей'), cls: 'mod-cta' }).onclick = () => { void this.run(plan) }
+        storageExit(footer, !applied && changed ? t('Cancel', 'Отмена') : t('Close', 'Закрыть'), () => this.close())
     }
 
     private async run(plan?: CacheOptimizationPlan): Promise<void> {
         const t = uiFor(this.plugin.settings)
         if (this.running || this.closed) return
         this.running = true
+        this.writing = Boolean(plan)
         this.contentEl.empty()
         this.status(plan ? t('Rechecking paths and saving the cache…', 'Повторная проверка путей и сохранение кэша…') : t('Checking cache paths across the vault…', 'Проверка путей в кэше хранилища…'))
+        if (plan) this.status(t('You can hide this window. Cache optimization will continue.', 'Можно скрыть окно. Оптимизация кэша продолжится.'))
+        storageExit(storageFooter(this.contentEl), plan ? t('Hide', 'Скрыть') : t('Cancel', 'Отмена'), () => this.close())
         try {
             const result = plan
                 ? await applyCacheOptimization(this.plugin, plan)
                 : await previewCacheOptimization(this.plugin)
             if (!this.closed) this.showResult(result, Boolean(plan))
-            else if (plan) new Notice(hasChanges(result) ? t('Cache optimized.', 'Кэш оптимизирован.') : t('The cache is already up to date.', 'Кэш уже актуален.'))
+            else if (plan) showStatusNotice(hasChanges(result) ? t('Cache optimized.', 'Кэш оптимизирован.') : t('The cache is already up to date.', 'Кэш уже актуален.'), t, 'success')
         } catch (error) {
             const message = uiDiagnostic(error, t)
             if (!this.closed) {
                 this.contentEl.empty()
-                this.status(message, true)
-                this.footer(true)
-            } else if (plan) new Notice(t(`Could not optimize the cache. ${message}`, `Не удалось оптимизировать кэш. ${message}`))
+                this.status(message, 'error')
+                this.showRecheck()
+                storageExit(storageFooter(this.contentEl), t('Close', 'Закрыть'), () => this.close())
+            } else if (plan) showStatusNotice(t(`Could not optimize the cache. ${message}`, `Не удалось оптимизировать кэш. ${message}`), t, 'error')
         } finally {
-            this.running = false
+            this.running = this.writing = false
+            if (this.closed && activePreviews.get(this.plugin) === this) activePreviews.delete(this.plugin)
         }
     }
 }

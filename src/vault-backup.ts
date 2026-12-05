@@ -9,6 +9,7 @@
 import { paths as path, fileOperations as fs, bytes as binary } from './desktop-io'
 import type { DesktopFileOperations, DesktopPaths, DirectoryEntry } from './desktop-io'
 import { Notice } from 'obsidian'
+import { showStatusNotice } from './status-notice'
 import type { FileSystemAdapter } from 'obsidian'
 import type MyPlugin from '../main'
 import { ankiProfileDirectory, backupAnkiCollection, backupAnkiDeck } from './anki-backup'
@@ -121,7 +122,8 @@ export function readBackupSettings(raw: unknown): BackupSettings {
         enabled: value.enabled === true,
         intervalDays: typeof days === 'number' && Number.isSafeInteger(days) && days >= 1 && days <= 365 ? days : 7,
         directory: typeof value.directory === 'string' ? value.directory.trim() : '',
-        includeAnki: value.includeAnki !== false,
+        // Older enabled schedules implicitly included the collection until the toggle was persisted.
+        includeAnki: value.includeAnki === true || (value.includeAnki === undefined && value.enabled === true),
         includeDeck: value.includeDeck === true,
         ...(value.selectedDeck && typeof value.selectedDeck.name === 'string' && value.selectedDeck.name.trim() &&
             typeof value.selectedDeck.profile === 'string' && value.selectedDeck.profile.trim()
@@ -129,7 +131,7 @@ export function readBackupSettings(raw: unknown): BackupSettings {
     }
 }
 
-function desktop(plugin: MyPlugin) {
+function desktop(plugin: Pick<MyPlugin, 'app'>) {
     const adapter = plugin.app.vault.adapter as Partial<FileSystemAdapter>
     if (typeof adapter.getBasePath !== 'function') {
         throw new Error('Vault Backup requires desktop Obsidian and a local vault.')
@@ -146,7 +148,7 @@ function missing(error: unknown): boolean {
     return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
 }
 
-async function destination(plugin: MyPlugin, settings: BackupSettings, create: boolean, ankiRoot?: string) {
+async function destination(plugin: Pick<MyPlugin, 'app'>, settings: BackupSettings, create: boolean, ankiRoot?: string) {
     const { fs, path, base } = desktop(plugin)
     const root = await fs.realpath(base)
     const configured = settings.directory || path.join(path.dirname(root), 'Obsidian Anki Backups', path.basename(root))
@@ -334,58 +336,79 @@ interface AnkiSnapshot {
 async function ankiSnapshot(plugin: MyPlugin, settings: BackupSettings, pinned?: string): Promise<AnkiSnapshot | undefined> {
     if (!settings.includeAnki && !settings.includeDeck) return undefined
     const profile = await requireExpectedAnkiProfile(plugin, pinned)
+    return sourceForBackup(profile, settings, plugin.settings.Defaults.Deck, uiFor(plugin.settings))
+}
+
+async function sourceForBackup(profile: string, settings: BackupSettings, defaultDeck: string | undefined, t: UiText): Promise<AnkiSnapshot> {
     const root = await ankiProfileDirectory(profile)
     if (!settings.includeDeck) return { profile, root, collection: true }
-    const t = uiFor(plugin.settings)
     const selection = settings.selectedDeck
     if (selection && selection.profile !== profile) throw new Error(t(
         `Backup deck “${selection.name}” belongs to Anki profile “${selection.profile}”. Open that profile or choose another backup deck.`,
         `Колода «${selection.name}» для копирования выбрана в профиле Anki «${selection.profile}». Откройте этот профиль или выберите другую колоду.`))
-    const deck = selection?.name ?? plugin.settings.Defaults.Deck
+    const deck = selection?.name ?? defaultDeck
     if (!deck || !deck.trim()) throw new Error(t('Choose an Anki deck in the backup settings.',
         'Выберите колоду Anki в настройках резервного копирования.'))
     return { profile, root, collection: settings.includeAnki, deck }
 }
 
+interface BackupSteps {
+    stage?(label: string): void
+    releaseProfile?(profile: string): Promise<void>
+}
+
 async function createSnapshot(loc: Awaited<ReturnType<typeof destination>>, anki: AnkiSnapshot | undefined, t: UiText,
-    scope?: BackupScope): Promise<string> {
+    scope?: BackupScope, checkActive?: () => void, steps?: BackupSteps): Promise<string> {
     const { fs, path, root, directory } = loc
     const status = displayProgress(scope ? t('Backing up selected Obsidian folders', 'Создаём копию выбранных папок Obsidian')
         : t('Creating a full vault backup', 'Создаём полную копию хранилища'), t)
     let stage: string | undefined
     try {
+        checkActive?.()
+        steps?.stage?.(t('Create backup folder', 'Создание папки копии'))
         stage = await fs.mkdtemp(path.join(directory, '.pending-'))
         const vaultArchive = path.join(stage, 'Obsidian.zip')
+        steps?.stage?.(t('Archive Obsidian files', 'Архивирование файлов Obsidian'))
         const result = await writeVaultZip(root, vaultArchive, p => status.update('Obsidian', p),
             scope ? { include: (relative, directory) => includedInBackup(scope, relative, directory) } : undefined)
         if (scope && !result.files) throw new Error(t('The selected backup folders contain no files.',
             'В выбранных папках резервного копирования нет файлов.'))
+        steps?.stage?.(t('Verify Obsidian archive', 'Проверка архива Obsidian'))
         await verifyVaultZip(vaultArchive, p => status.update('Obsidian', p))
         const manifest: BackupManifest = {
             version: 1, completedAt: 0, vaultRoot: root, vaultBytes: (await fs.stat(vaultArchive)).size,
             ...(scope ? { scope } : {}),
         }
-        if (anki?.collection) {
-            const profile = anki.profile
-            status.update(t('Anki · making a consistent copy', 'Anki · создаём согласованную копию'))
-            const ankiArchive = path.join(stage, 'Anki.zip')
-            const result = await backupAnkiCollection(ankiArchive, p => status.update('Anki', p), profile)
-            if (result.profile !== profile) throw new AnkiProfileError('mismatch', profile, result.profile)
-            await checkPinnedAnkiProfile(profile)
-            manifest.profile = profile
-            manifest.ankiBytes = (await fs.stat(ankiArchive)).size
-        }
+        checkActive?.()
         if (anki?.deck) {
             status.update(t(`Anki · exporting deck “${anki.deck}”`, `Anki · экспортируем колоду «${anki.deck}»`))
+            steps?.stage?.(t('Export Anki deck', 'Экспорт колоды Anki'))
             const bytes = await backupAnkiDeck(path.join(stage, 'Deck.apkg'), anki.deck, anki.profile,
                 p => status.update(anki.deck, p))
             manifest.deck = { profile: anki.profile, name: anki.deck, bytes }
             await checkPinnedAnkiProfile(anki.profile)
         }
+        checkActive?.()
+        if (anki?.collection) {
+            const profile = anki.profile
+            status.update(t('Anki · making a consistent copy', 'Anki · создаём согласованную копию'))
+            const ankiArchive = path.join(stage, 'Anki.zip')
+            steps?.stage?.(t('Copy and verify Anki collection and media', 'Копирование и проверка коллекции и медиафайлов Anki'))
+            const releaseProfile = steps?.releaseProfile
+            const result = await backupAnkiCollection(ankiArchive, p => status.update('Anki', p), profile,
+                releaseProfile && (() => releaseProfile(profile)))
+            if (result.profile !== profile) throw new AnkiProfileError('mismatch', profile, result.profile)
+            if (!result.closedForBackup) await checkPinnedAnkiProfile(profile)
+            manifest.profile = profile
+            manifest.ankiBytes = (await fs.stat(ankiArchive)).size
+        }
+        checkActive?.()
+        steps?.stage?.(t('Save verified backup', 'Сохранение проверенной копии'))
         manifest.completedAt = Date.now()
         await fs.writeFile(path.join(stage, 'backup.json'), JSON.stringify(manifest, null, 2), { flag: 'wx' })
         const date = new Date(manifest.completedAt).toISOString().replace(/:/g, '-').slice(0, 19)
         const saved = path.join(directory, `${backupPrefix}${date}-${path.basename(stage).slice('.pending-'.length)}`)
+        checkActive?.()
         await fs.rename(stage, saved)
         stage = undefined
         return saved
@@ -419,8 +442,8 @@ export async function ensureScheduledBackup(plugin: MyPlugin, expectedProfile?: 
         finally { await candidates.return(undefined) }
         if (created) {
             const folder = await createSnapshot(await destination(plugin, settings, true, anki?.root), anki, t, scope)
-            new Notice(t(`Backup verified. Continuing export.\n${folder}`,
-                `Резервная копия проверена. Продолжаем экспорт.\n${folder}`))
+            showStatusNotice(t(`Backup verified. Continuing export.\n${folder}`,
+                `Резервная копия проверена. Продолжаем экспорт.\n${folder}`), t, 'success')
         }
         if (profile) await checkPinnedAnkiProfile(profile)
         return { created, profile }
@@ -446,11 +469,12 @@ export async function createFullMigrationBackup(plugin: MyPlugin, override?: str
     return loc.path.join(folder, 'Obsidian.zip')
 }
 
-export function createBackupNow(plugin: MyPlugin): Promise<string> {
+export function createBackupNow(plugin: MyPlugin, releaseProfile?: (profile: string) => Promise<void>, signal?: AbortSignal): Promise<string> {
     return withFastScanReadLock(plugin, async () => {
         const settings = readBackupSettings(plugin.settings.VAULT_BACKUP)
         const anki = await ankiSnapshot(plugin, settings)
-        return createSnapshot(await destination(plugin, settings, true, anki?.root), anki, uiFor(plugin.settings), selectedBackupScope(plugin))
+        return createSnapshot(await destination(plugin, settings, true, anki?.root), anki, uiFor(plugin.settings),
+            selectedBackupScope(plugin), () => signal?.throwIfAborted(), { releaseProfile })
     })
 }
 

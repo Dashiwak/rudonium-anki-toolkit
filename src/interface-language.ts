@@ -83,6 +83,9 @@ const diagnosticRules: ReadonlyArray<readonly [RegExp, string]> = [
     [/^The Anki ID moved before writing this Markdown card\.?$/i, 'ID Anki переместился до сохранения карточки Markdown.'],
     [/^This value requires manual Markdown editing\.?$/i, 'Это значение нужно изменить в Markdown вручную.'],
     [/^Could not read note type [“"](.+?)[”"]\..*$/i, 'Не удалось прочитать тип записи «$1».'],
+    [/^conflicting unsaved edits in split views$/i, 'В двух открытых вкладках этой заметки разные несохранённые правки. Сохраните нужный вариант и повторите синхронизацию.'],
+    [/^could not save editor changes.*$/i, 'Не удалось сохранить открытую заметку. Сохраните её и повторите синхронизацию.'],
+    [/^the editor has unsaved changes.*$/i, 'В заметке есть несохранённые правки. Дождитесь сохранения и повторите синхронизацию.'],
     [/^Could not save note-type settings\..*$/i, 'Не удалось сохранить настройки типов записей.'],
     [/^Anki returned an invalid or empty list of note types\.?$/i, 'Anki вернула пустой или некорректный список типов записей.'],
     [/^AnkiConnect did not finish reading the note types within (\d+) seconds?\.?$/i, 'AnkiConnect не успел прочитать типы записей за $1 с.'],
@@ -104,10 +107,24 @@ const diagnosticRules: ReadonlyArray<readonly [RegExp, string]> = [
     [/^Could not find a regular collection\.anki2 beside the Anki media folder\.?$/i, 'Не удалось найти файл collection.anki2 рядом с папкой медиафайлов Anki.'],
     [/^Choose an absolute path for the Anki backup\.?$/i, 'Укажите абсолютный путь для резервной копии Anki.'],
     [/^Choose a backup location outside the active Anki profile\.?$/i, 'Выберите место для копии за пределами папки активного профиля Anki.'],
+    [/^File keeps changing during backup\. Save your changes and try again: (.+)$/i,
+        'Файл «$1» продолжает изменяться. Сохраните изменения и повторите копирование.'],
+    [/^Vault contents keep changing during backup\. Wait for the files to finish saving and try again\.$/i,
+        'Во время копирования меняется состав хранилища. Дождитесь окончания сохранения файлов и повторите копирование.'],
+    [/^The Anki collection is locked\. Use Create Backup Now in the backup settings, then retry sync\.$/i,
+        'Коллекция Anki заблокирована. В настройках резервного копирования нажмите «Создать резервную копию», затем повторите синхронизацию.'],
+    [/^(?:database is (?:locked|busy)|database table is locked)$/i, 'Коллекция Anki занята. Завершите текущее действие в Anki и повторите копирование.'],
+    [/^The Anki profile directory changed during the backup\.?$/i, 'Папка профиля Anki изменилась во время копирования. Откройте исходный профиль и повторите копирование.'],
+    [/^The Anki database file was replaced during the backup\..*$/i, 'Файл базы Anki заменён во время копирования. Откройте исходный профиль и повторите копирование.'],
+    [/^Anki media changed during the backup: (.+)$/i, 'Медиафайл Anki изменился во время копирования: «$1». Дождитесь сохранения и повторите копирование.'],
+    [/^(?:The Anki collection|Anki media) changed during the backup\..*$/i, 'Коллекция или медиафайлы Anki изменились во время копирования. Дождитесь окончания синхронизации Anki и повторите копирование.'],
+    [/^The vault contains a linked or unsupported file: (.+)$/i, 'Файл «$1» является ссылкой или имеет неподдерживаемый тип. Проверьте этот путь в хранилище.'],
+    [/^Conflicting paths in the vault: (.+)$/i, 'Путь «$1» совпадает с другим путём после нормализации имени. Уточните имена файлов и повторите копирование.'],
+    [/^ZIP contains a path that cannot be safely restored: (.+)$/i, 'Имя «$1» нельзя восстановить из ZIP. Измените имя файла и повторите копирование.'],
     [/^The active Anki profile changed during the backup\.?$/i, 'Активный профиль Anki изменился при создании резервной копии.'],
 ]
 
-export function uiDiagnostic(error: unknown, t: UiText): string {
+export function uiDiagnostic(error: unknown, t: UiText, fallback?: string, logUnknown = true): string {
     const text = error instanceof Error ? error.message : String(error)
     const bilingual = /^(.*?) \/ ([А-ЯЁа-яё][\s\S]*)$/su.exec(text)
     if (bilingual && !text.includes('Anki Browse: ID ')) {
@@ -122,6 +139,6 @@ export function uiDiagnostic(error: unknown, t: UiText): string {
         if (rule.test(message)) return prefix + message.replace(rule, translation)
     }
     if (/[А-ЯЁа-яё]/.test(message)) return prefix + message
-    console.warn('[Export to Anki] Подробности операции', text)
-    return prefix + 'Не удалось завершить операцию. Подробности доступны в консоли разработчика.'
+    if (logUnknown) console.warn('[Export to Anki] Подробности операции', text)
+    return prefix + (fallback ?? 'Не удалось завершить операцию. Подробности доступны в консоли разработчика.')
 }

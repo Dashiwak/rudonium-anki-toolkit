@@ -61,7 +61,7 @@ async function fixture(text = source, lang = 'en') {
             workspace: { getActiveViewOfType: () => state.active, getLeavesOfType: () => state.leaves } } }
     const modules = await load(['page-field-editor-ui','page-field-insertion','page-card','card-format-presets','anki-id-marker',
         'id-marker-literals','duplicate-markers','export-recovery','markdown-pipeline','interface-language'],
-        { MarkdownView, Modal, Notice: class { constructor(text) { state.notices.push(text) } } })
+        { MarkdownView, Modal, installModalLayout() {}, confirmDiscardChanges: async () => state.discard === true, Notice: class { constructor(text) { state.notices.push(text) } } })
     modules['page-field-editor-ui'].registerPageFieldEditor(plugin)
     const open = () => {
         const previous = state.modals.length
@@ -73,8 +73,8 @@ async function fixture(text = source, lang = 'en') {
         const input = nodes.find(el => el.tag === 'textarea')
         const submit = nodes.find(el => el.type === 'submit')
         return { modal, select, input, submit,
-            status: nodes.find(el => el.tag === 'p' && !el.text), cancel: nodes.find(el => el.type === 'button'),
-            another: nodes.filter(el => el.type === 'button')[1],
+            status: nodes.find(el => el.tag === 'p' && !el.text), cancel: nodes.filter(el => el.type === 'button').at(-1),
+            another: nodes.find(el => el.type === 'button'),
             fill(text) { input.value = text; input.oninput() } }
     }
     return { state, view, file, plugin, open, MarkdownView }
@@ -123,7 +123,15 @@ test('several fields use the same dialog; each confirmed value is a separate edi
         dialog.another.click()
         assert.equal(h.state.edits.length, 1)
         dialog.fill('de_DE')
-        if (last === 'cancel') dialog.cancel.click()
+        if (last === 'cancel') {
+            dialog.cancel.click()
+            await new Promise(resolve => setImmediate(resolve))
+            assert.equal(dialog.modal.closed, undefined)
+            assert.equal(dialog.input.value, 'de_DE')
+            h.state.discard = true
+            dialog.cancel.click()
+            await new Promise(resolve => setImmediate(resolve))
+        }
         else {
             if (last === 'stale') h.state.text += '\nRecent edit'
             dialog.submit.click()

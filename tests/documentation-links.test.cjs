@@ -41,3 +41,23 @@ test('published documentation links open existing Rudonium guides on GitFlic fro
         }
     }
 })
+
+test('both error guides use the same issue numbers and names as the plugin', async () => {
+    const { load } = require('./benchmark/migration-modules.cjs')
+    const modules = await load(['sync-outcome'], {})
+    const { issueKinds, issuePrimaryLabel, issueReviewLabel, issueCode, recordIssueKinds } = modules['sync-outcome']
+    const entries = Array.from(recordIssueKinds, kind => issueKinds[kind])
+    for (const [language, index] of [['en', 0], ['ru', 1]]) {
+        const name = 'docs/' + language + '/sync-errors.md'
+        const guide = readFileSync(path.join(root, name), 'utf8')
+        const rows = guide.split('\n').filter(line => /^\| \d+ \|/u.test(line)).map(line => line.split('|').slice(1, -1).map(cell => cell.trim()))
+        assert.deepEqual(rows.slice(0, entries.length).map(row => row[0] + '. ' + row[1]), entries.map(labels => labels[index]), name)
+        const translate = (en, ru) => index === 0 ? en : ru
+        const actions = Array.from(recordIssueKinds).map(kind => [String(issueCode(kind)), '**' + issuePrimaryLabel(kind, translate) + '**',
+            '**' + issueReviewLabel(kind, translate) + '**' + (kind === 'marker' ? ', **' + translate(
+                'Remove all unlinked ID markers in this file', 'Убрать все непривязанные маркеры ID в этом файле') + '**, **' + translate(
+                'Remove all unlinked ID markers in this sync', 'Убрать все непривязанные маркеры ID в этой синхронизации') + '**' : '')])
+        assert.deepEqual(rows.slice(entries.length).map(row => row.slice(0, 3)), actions, name)
+        assert.ok(readFileSync(path.join(root, 'docs/README.md'), 'utf8').includes('?file=' + name))
+    }
+})

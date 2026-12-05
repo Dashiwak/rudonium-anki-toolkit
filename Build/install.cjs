@@ -42,6 +42,7 @@ function offlineDefaults(body) {
 function patchMain(source, ts) {
     source = replaceOnce(source, /(class MyPlugin extends Plugin\s*\{)/,
         '$1\n    checkSetupProfile?: (verified: string) => void\n    openProfileSetup?: () => void');
+    source = replaceOnce(source, /^(\s*)settings: PluginSettings(?=[ \t]*\r?$)/m, "$1declare settings: PluginSettings");
     function editBody(name, edit) {
         const file = ts.createSourceFile("main.ts", source, ts.ScriptTarget.Latest, true);
         const plugin = file.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === "MyPlugin");
@@ -63,7 +64,7 @@ function patchMain(source, ts) {
     editBody("getDefaultSettings", body => body.replace(/^([ \t]*)(["']Frozen Fields Line["']\s*:)/m,
         '$1"Suspend Line": "SUSPEND",\n$1$2'));
     editBody("getDefaultSettings", body => replaceOnce(body, /([ \t]*)Defaults:\s*\{/,
-        '$1EXPECTED_ANKI_PROFILE: "",\n$1REQUIRE_ANKI_PROFILE: false,\n$1BIDIRECTIONAL_SYNC: false,\n$1BIDIRECTIONAL_PREVIEW: false,\n$1BIDIRECTIONAL_CONFLICT_POLICY: "latest",\n$1SKIP_SYNC_ERRORS: true,\n$1INTERFACE_LANGUAGE: "en",\n$1PAGE_ID_LOCATION: "yaml",\n$1COLLAPSE_ANKI_IDS: false,\n$1CLEAN_DELETED_BLOCKS: false,\n$1MARK_DELETED_BLOCKS: false,\n$1TRASH_DELETED_PAGES: false,\n$&'));
+        '$1EXPECTED_ANKI_PROFILE: "",\n$1REQUIRE_ANKI_PROFILE: false,\n$1BIDIRECTIONAL_SYNC: false,\n$1BIDIRECTIONAL_PREVIEW: false,\n$1BIDIRECTIONAL_CONFLICT_POLICY: "latest",\n$1SKIP_SYNC_ERRORS: false,\n$1INTERFACE_LANGUAGE: "en",\n$1PAGE_ID_LOCATION: "yaml",\n$1COLLAPSE_ANKI_IDS: false,\n$1CLEAN_DELETED_BLOCKS: false,\n$1MARK_DELETED_BLOCKS: false,\n$1TRASH_DELETED_PAGES: false,\n$&'));
     editBody("getDefaultSettings", offlineDefaults);
     editBody("loadSettings", body => {
         const load = replaceOnce(body.replace(/new Notice\(["'](?:Need to connect to Anki generate default settings\.\.\.|Default settings successfully generated!)["']\)\s*;?/g, ""), /current_data\s*==\s*null\s*\|\|\s*Object\.keys\(current_data\)\.length\s*!=\s*4/,
@@ -90,7 +91,7 @@ function patchMain(source, ts) {
     editBody("onload", body => replaceOnce(body,
         /this\.file_hashes\s*=\s*await this\.loadFileHashes\(\)/,
         "$&\n        if (this.rudoniumStopped) return\n        \n" +
-            "        registerFastScan(this, (deck, repair) => { void openAuditForExportIssue(this, deck, repair) }, () => refreshNoteTypes(this))\n" +
+            "        registerFastScan(this, (deck, repair) => { void openAuditForExportIssue(this, deck, repair) }, () => refreshNoteTypes(this), (scheduled, onSkipped) => checkAnkiOnlyBeforeSync(this, scheduled, onSkipped))\n" +
             "        registerSetupCommand(this, task => withFastScanReadLock(this, task), () => this.rudoniumStopped)\n" +
             "        registerCardPreview(this)\n" +
             "        registerSupportCommand(this)\n" +
@@ -182,7 +183,7 @@ function patchMain(source, ts) {
     source = replaceOnce(source, /export default class MyPlugin extends Plugin\s*\{/, "$&\n    openCompletedSyncAudit(context: CompletedSyncAuditContext): Promise<void> { return openCompletedSyncAudit(this, context) }\n    readonly matchIgnoredPaths = multimatch");
     return "import multimatch from 'multimatch'\nimport { importUpstreamSettings } from './src/sync-profiles'\n" +
         "import { uiFor } from './src/interface-language'\n" +
-        "import { openAuditForExportIssue, openCompletedSyncAudit, type CompletedSyncAuditContext, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'\n" +
+        "import { checkAnkiOnlyBeforeSync, openAuditForExportIssue, openCompletedSyncAudit, type CompletedSyncAuditContext, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'\n" +
         "import { registerPageMigrationCommand } from './src/page-migration-ui'\n" +
         "import { registerSupportCommand } from './src/interface-settings-ui'\n" +
         "import { registerFrozenFieldsCommand } from './src/frozen-fields-ui'\n" +
@@ -239,7 +240,7 @@ function patchIdDateInterfaces(source) {
     source = replaceOnce(source, /("ID Comments"\s*:\s*boolean,)(\r?\n)([ \t]*)/,
         '$1$2$3"Add Date to Anki IDs"?: boolean,$2$3');
     source = replaceOnce(source, /(export interface PluginSettings\s*\{)(\r?\n)/,
-        '$1$2    QUICK_START_STATUS?: "pending" | "complete" | "dismissed"$2    NOTE_TYPE_RULE_MODELS?: string[]$2    NOTE_TYPE_RULE_NAMES?: Record<string, string>$2    INACTIVE_CUSTOM_REGEXPS?: Record<string, string>$2    REGEXP_WIZARD_FIELDS?: Record<string, string[]>$2    PAGE_MODEL?: string$2    PAGE_ID_LOCATION?: "heading" | "yaml" | "after-answer"$2    AUDIT_READ_ONLY?: boolean$2    BIDIRECTIONAL_SYNC?: boolean$2    BIDIRECTIONAL_PREVIEW?: boolean$2    BIDIRECTIONAL_CONFLICT_POLICY?: "latest" | "skip"$2    SKIP_SYNC_ERRORS?: boolean$2' +
+        '$1$2    QUICK_START_STATUS?: "pending" | "complete" | "dismissed"$2    NOTE_TYPE_RULE_MODELS?: string[]$2    NOTE_TYPE_RULE_NAMES?: Record<string, string>$2    INACTIVE_CUSTOM_REGEXPS?: Record<string, string>$2    REGEXP_WIZARD_FIELDS?: Record<string, string[]>$2    PAGE_MODEL?: string$2    PAGE_ID_LOCATION?: "heading" | "yaml" | "after-answer"$2    AUDIT_READ_ONLY?: boolean$2    BIDIRECTIONAL_SYNC?: boolean$2    BIDIRECTIONAL_PREVIEW?: boolean$2    BIDIRECTIONAL_CONFLICT_POLICY?: "latest" | "skip"$2    SKIP_SYNC_ERRORS?: boolean$2    SKIP_SYNC_ISSUES?: import("../sync-outcome").SyncIssuePreferences["SKIP_SYNC_ISSUES"]$2' +
         '    LEGACY_IGNORED_FILE_GLOBS?: string[]$2    SYNC_FOLDER_PROFILES?: import("../sync-profiles").SyncFolderProfile[]$2    ACTIVE_SYNC_FOLDER_PROFILE?: string$2' +
         '    EFFECTIVE_EXPORT_RULES?: import("../export-rules").ExportRule[]$2' +
         '    BIDIRECTIONAL_FIELDS?: import("../bidirectional-fields").BidirectionalFieldRule[]$2' +

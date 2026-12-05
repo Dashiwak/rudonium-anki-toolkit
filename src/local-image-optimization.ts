@@ -8,7 +8,7 @@
  */
 import { checkedCount } from './sync-outcome'
 import { files as fs, paths as nodePath } from './desktop-io'
-import { Modal, Notice, TFile, TFolder } from 'obsidian'
+import { Modal, TFile, TFolder } from 'obsidian'
 import type { App, FileSystemAdapter } from 'obsidian'
 import type MyPlugin from '../main'
 import { withFastScanReadLock } from './fast-scan'
@@ -19,6 +19,8 @@ import { resolveSyncScope, syncScopeSignature } from './sync-profiles'
 import { uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { storageFooter, storageExit, storageStatus } from './storage-dialog'
+import { showStatusNotice } from './status-notice'
 
 type Scope = { mode: 'profile' } | { mode: 'folder'; path: string }
 type FileIssue = { path: string; message: string }
@@ -212,7 +214,7 @@ async function openBackup(app: App, t: UiText): Promise<BackupWriter> {
 }
 
 async function applyImages(plugin: MyPlugin, preview: Preview, selected: readonly PreviewRow[],
-    signal: AbortSignal, progress: Progress, t: UiText) {
+    signal: AbortSignal, stopRequested: () => boolean, progress: Progress, t: UiText) {
     return withFastScanReadLock(plugin, async (_revision, pathRevision) => {
         const { app } = plugin
         const { vault } = app
@@ -229,7 +231,7 @@ async function applyImages(plugin: MyPlugin, preview: Preview, selected: readonl
         const issues: FileIssue[] = []
         progress(completed, selected.length)
         for (const row of selected) {
-            if (signal.aborted) break
+            if (signal.aborted || stopRequested()) break
             const { file, path } = row
             try {
                 if (candidates.get(path)?.file !== file || !current(app, row, row.stamp, pathRevision)) throw new Error(staleImage(t))
@@ -257,7 +259,7 @@ async function applyImages(plugin: MyPlugin, preview: Preview, selected: readonl
             }
             progress(++completed, selected.length)
         }
-        return { confirmed, savedBytes, issues, backup: backup?.directory }
+        return { confirmed, completed, savedBytes, issues, backup: backup?.directory }
     })
 }
 
@@ -271,6 +273,12 @@ class LocalImageModal extends Modal {
     private readonly abort = new AbortController()
 
     private readonly t: UiText
+    private safeAction?: () => void
+
+    close(): void {
+        if (this.safeAction) this.safeAction()
+        else super.close()
+    }
 
     constructor(private readonly plugin: MyPlugin) {
         super(plugin.app)
@@ -292,18 +300,20 @@ class LocalImageModal extends Modal {
     }
 
     private footer(): HTMLElement {
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
+        const footer = storageFooter(this.contentEl)
         footer.classList.add('rudonium-wrap-controls')
         return footer
     }
 
     private picker(): void {
         const { t } = this
+        this.safeAction = undefined
         this.contentEl.empty()
         try {
             desktopAdapter(this.app, t)
         } catch (error) {
-            this.contentEl.createEl('p', { text: error instanceof Error ? error.message : String(error) })
+            storageStatus(this.contentEl.createEl('p'), error instanceof Error ? error.message : String(error), 'error')
+            storageExit(this.footer(), t('Close', 'Закрыть'), () => this.close())
             return
         }
         this.contentEl.createEl('p', { text: t('Preview JPEG and PNG savings. Selected originals can be replaced after a verified backup outside the vault.', 'Оцените экономию места для JPEG и PNG. Перед заменой плагин создаст и проверит резервную копию выбранных оригиналов вне хранилища.') })
@@ -322,6 +332,7 @@ class LocalImageModal extends Modal {
         const more = folderPanel.createEl('button', { text: t('Show More Folders', 'Показать ещё папки') })
         const footer = this.footer()
         const preview = footer.createEl('button', { text: t('Preview Images', 'Предпросмотр изображений'), cls: 'mod-cta' })
+        storageExit(footer, t('Cancel', 'Отмена'), () => this.close())
         let folders: string[] | undefined
         let folder = ''
         let limit = 80
@@ -358,7 +369,7 @@ class LocalImageModal extends Modal {
         const { t } = this
         this.contentEl.empty()
         const status = this.contentEl.createEl('p', { text: t('Reading images…', 'Чтение изображений…'), attr: { role: 'status' } })
-        this.footer().createEl('button', { text: t('Cancel', 'Отмена') }).onclick = () => this.close()
+        storageExit(this.footer(), t('Cancel', 'Отмена'), () => this.close())
         try {
             const result = await scanImages(this.plugin, scope, this.abort.signal,
                 (done, total) => status.setText(t(`Checking images · ${done} / ${total}`, `Проверка изображений · ${done} / ${total}`)), t)
@@ -384,8 +395,9 @@ class LocalImageModal extends Modal {
         list.classList.add('rudonium-image-results')
         const more = this.contentEl.createEl('button', { text: t('Show More Images', 'Показать ещё изображения') })
         const footer = this.footer()
-        footer.createEl('button', { text: t('Back', 'Назад') }).onclick = () => this.picker()
         const next = footer.createEl('button', { text: t('Review Selected Images', 'Проверить выбранные изображения'), cls: 'mod-cta' })
+        this.safeAction = () => this.picker()
+        storageExit(footer, t('Back', 'Назад'), () => this.close())
         const selected = new Set<string>()
         const inputs = new Map<string, HTMLInputElement>()
         let shown = 0
@@ -409,7 +421,7 @@ class LocalImageModal extends Modal {
                 }).classList.add('rudonium-block')
                 if (row.references.length) {
                     const uses = label.createEl('small', { text: t(`${row.references.length} linked notes · ${row.references.slice(0, 5).join(' · ')}`, `Связанных заметок: ${row.references.length} · ${row.references.slice(0, 5).join(' · ')}`) })
-                    uses.title = row.references.length > 5 ? t('First five linked notes shown', 'Показаны первые пять связанных заметок') : ''
+                    if (row.references.length > 5) uses.createSpan({ text: t(' (first five shown)', ' (показаны первые пять)') })
                 }
                 inputs.set(row.path, input)
                 input.checked = selected.has(row.path)
@@ -450,14 +462,15 @@ class LocalImageModal extends Modal {
         const confirm = this.contentEl.createDiv()
         confirm.createEl('h3', { text: t(`Replace ${selected.length} original ${selected.length === 1 ? 'image' : 'images'}?`, `Заменить оригиналы? Выбрано изображений: ${selected.length}.`) })
         confirm.createEl('p', { text: t('Obsidian will keep the existing paths. The backup folder will be created beside the vault.', 'Исходные пути сохранятся. Папка резервных копий будет создана рядом с хранилищем.') })
-        const footer = confirm.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        const back = footer.createEl('button', { text: t('Back to Selection', 'Вернуться к выбору') })
-        back.onclick = () => {
+        const footer = storageFooter(confirm)
+        footer.createEl('button', { text: t('Back Up and Replace', 'Создать копии и заменить'), cls: 'mod-warning' }).onclick = () => { void this.apply(preview, selected) }
+        this.safeAction = () => {
             confirm.remove()
             review.forEach((element, index) => { element.hidden = previousHidden[index] })
+            this.safeAction = () => this.picker()
+            this.contentEl.querySelector<HTMLButtonElement>('.mod-cta')?.focus()
         }
-        footer.createEl('button', { text: t('Back Up and Replace', 'Создать копии и заменить'), cls: 'mod-warning' }).onclick = () => { void this.apply(preview, selected) }
+        const back = storageExit(footer, t('Back to Selection', 'Вернуться к выбору'), () => this.close())
         back.focus()
     }
 
@@ -465,21 +478,30 @@ class LocalImageModal extends Modal {
         const { t } = this
         this.contentEl.empty()
         const status = this.contentEl.createEl('p', { text: t('Optimizing selected images…', 'Оптимизация выбранных изображений…'), attr: { role: 'status' } })
-        this.footer().createEl('button', { text: t('Stop After Current Image', 'Остановить после текущего изображения') }).onclick = () => this.close()
+        let stopping = false
+        const stop = storageExit(this.footer(), t('Stop After Current Image', 'Остановить после текущего изображения'), () => this.close())
+        this.safeAction = () => {
+            stopping = true
+            stop.disabled = true
+            status.setText(t('Stopping after the current image…', 'Остановка после текущего изображения…'))
+        }
         try {
-            const result = await applyImages(this.plugin, preview, selected, this.abort.signal,
-                (done, total) => status.setText(t(`Processed ${done} of ${total} images`, `Обработано изображений: ${done} из ${total}`)), t)
-            const summary = t(`Optimized ${result.confirmed} of ${selected.length} images · ${formatBytes(result.savedBytes)} saved`, `Оптимизировано изображений: ${result.confirmed} из ${selected.length} · Экономия: ${formatBytes(result.savedBytes)}`)
+            const result = await applyImages(this.plugin, preview, selected, this.abort.signal, () => stopping,
+                (done, total) => { if (!stopping) status.setText(t(`Processed ${done} of ${total} images`, `Обработано изображений: ${done} из ${total}`)) }, t)
+            let summary = t(`Optimized ${result.confirmed} of ${selected.length} images · ${formatBytes(result.savedBytes)} saved`, `Оптимизировано изображений: ${result.confirmed} из ${selected.length} · Экономия: ${formatBytes(result.savedBytes)}`)
+            if (stopping && result.completed < selected.length) summary = t('Optimization stopped. ', 'Оптимизация остановлена. ') + summary
+            const kind = result.issues.length || result.completed < selected.length ? 'warning' : 'success'
             if (this.abort.signal.aborted) {
-                if (result.backup) new Notice(t(`${summary}\nBackup: ${result.backup}`, `${summary}\nРезервные копии: ${result.backup}`), 9000)
+                showStatusNotice(summary + (result.backup ? '\n' + result.backup : ''), t, kind, { duration: 9000 })
                 return
             }
+            this.safeAction = undefined
             this.contentEl.empty()
-            this.contentEl.createEl('p', { text: summary })
+            storageStatus(this.contentEl.createEl('p'), summary, kind)
             if (result.backup) this.contentEl.createEl('p', { text: t(`Backups: ${result.backup}`, `Резервные копии: ${result.backup}`) }).classList.add('rudonium-wrap-anywhere')
             this.showIssues(result.issues)
-            const footer = this.footer()
-            footer.createEl('button', { text: t('Check More Images', 'Проверить другие изображения') }).onclick = () => this.picker()
+            this.contentEl.createEl('button', { text: t('Check More Images', 'Проверить другие изображения') }).onclick = () => this.picker()
+            storageExit(this.footer(), t('Done', 'Готово'), () => this.close()).focus()
         } catch (error) {
             if (!this.abort.signal.aborted) this.showError(error)
         }
@@ -506,11 +528,12 @@ class LocalImageModal extends Modal {
     }
 
     private showError(error: unknown): void {
+        this.safeAction = undefined
         const { t } = this
         this.contentEl.empty()
-        this.contentEl.createEl('p', { text: error instanceof Error ? error.message : String(error) })
-        const footer = this.footer()
-        footer.createEl('button', { text: t('Back', 'Назад') }).onclick = () => this.picker()
+        storageStatus(this.contentEl.createEl('p'), error instanceof Error ? error.message : String(error), 'error')
+        this.contentEl.createEl('button', { text: t('Choose scope', 'Выбрать область') }).onclick = () => this.picker()
+        storageExit(this.footer(), t('Close', 'Закрыть'), () => this.close())
     }
 }
 

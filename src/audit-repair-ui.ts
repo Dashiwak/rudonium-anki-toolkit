@@ -6,7 +6,9 @@
  * Показывает найденные совпадения и собирает выбранные пользователем исправления. Поиск и запись
  * разделены между модулями audit-repair-match и audit-repair-apply.
  */
-import { Notice, setIcon } from 'obsidian'
+import { renderIssueHeading } from './issue-badge'
+import { setIcon } from 'obsidian'
+import { showStatusNotice } from './status-notice'
 import type MyPlugin from '../main'
 import { searchAuditRepairMatches } from './audit-repair-match'
 import type { AuditRepairCandidate, AuditRepairRow, AuditRepairSearch } from './audit-repair-match'
@@ -21,6 +23,7 @@ import { installModalLayout } from './modal-layout'
 import { sameFieldValue } from './anki-field-value'
 import { AnkiProfileError, profileProblemText } from './anki-profile'
 
+const openRepairs = new WeakMap<MyPlugin, AuditRepairModal>()
 const pageSize = 30
 const actions = ['replace-id', 'delete-anki', 'delete-obsidian'] as const
 type AuditRepairAction = typeof actions[number]
@@ -88,23 +91,48 @@ class AuditRepairModal extends ReviewModal {
     private batch = false
     private page = 0
     private busy = false
+    private writing = false
+    private confirming = false
+    private changed = false
+    private rechecking = false
 
     constructor(private readonly plugin: MyPlugin, private readonly result: SyncAuditResult,
-        private readonly recheck: () => void, private readonly initialId?: number) {
+        private readonly recheck: () => void, private readonly initialId?: number, private readonly back?: () => void) {
         super(plugin.app)
         this.t = uiFor(plugin.settings)
     }
 
+    protected get guardTabClose(): boolean { return this.writing || this.confirming }
+
+    close(): void {
+        if (this.writing) return
+        if (this.confirming) { this.render(undefined, 'record'); return }
+        super.close()
+    }
+
     onOpen(): void {
+        if (this.resumingReview) return
         this.modalEl.classList.add('rudonium-modal-62rem')
         installModalLayout(this, this.t)
-        this.titleEl.setText(this.t('Repair Sync Audit Findings', 'Исправить расхождения Obsidian и Anki'))
+        renderIssueHeading(this.titleEl, 'obsidianOnly', this.t, this.t('Find a matching Anki note', 'Подобрать запись Anki для исходного блока'))
         void this.load()
     }
 
     protected releaseReview(): void {
         this.abort.abort()
         this.contentEl.empty()
+        if (openRepairs.get(this.plugin) === this) openRepairs.delete(this.plugin)
+        if (!this.rechecking && this.back) {
+            if (this.changed) this.recheck()
+            else this.back()
+        }
+    }
+
+    private exitButton(label: string, parent = this.buttons()): HTMLButtonElement {
+        parent.classList.add('rudonium-dialog-footer')
+        const button = parent.createEl('button', { text: label, attr: { type: 'button', 'data-rudonium-close-action': 'true' } })
+        button.onclick = () => this.close()
+        return button
     }
 
     private titleLine(): void {
@@ -122,10 +150,12 @@ class AuditRepairModal extends ReviewModal {
     }
 
     private notice(error: unknown): void {
-        if (!this.abort.signal.aborted) new Notice(displayDiagnostic(error, this.t))
+        if (!this.abort.signal.aborted) showStatusNotice(displayDiagnostic(error, this.t), this.t, 'error')
     }
 
     private goToAudit(): void {
+        if (this.writing) return
+        this.rechecking = true
         this.close()
         this.recheck()
     }
@@ -142,6 +172,7 @@ class AuditRepairModal extends ReviewModal {
         this.titleLine()
         const status = this.contentEl.createEl('p', { text: t('Finding records by the first field…', 'Ищу записи Anki по первому полю…'),
             attr: { role: 'status' } })
+        this.exitButton(t('Cancel', 'Отмена'))
         try {
             const profile = this.result.ankiProfile
             const [search, pending] = await Promise.allSettled([
@@ -186,6 +217,7 @@ class AuditRepairModal extends ReviewModal {
     }
 
     private render(error?: string, focus?: string): void {
+        this.confirming = false
         const t = this.t
         this.focusTargets.clear()
         this.contentEl.empty()
@@ -209,6 +241,7 @@ class AuditRepairModal extends ReviewModal {
         const footer = this.buttons(tools)
         footer.createEl('button', { text: t('Refresh First-field Search', 'Обновить поиск по первому полю') }).onclick = () => { void this.load() }
         this.addRecheck(footer)
+        this.exitButton(this.back ? t('Back to Report', 'К отчёту') : t('Close', 'Закрыть'))
         if (focus) this.focusTargets.get(focus)?.focus()
     }
 
@@ -298,8 +331,7 @@ class AuditRepairModal extends ReviewModal {
                 this.render(undefined, `select-${row.id}`)
             }
             const name = line.createEl('td')
-            const details = name.createEl('button', { text: `ID ${row.id}`, title: t('Compare Fields', 'Сравнить поля'),
-                attr: { 'aria-pressed': String(active) } })
+            const details = name.createEl('button', { text: `ID ${row.id}`, attr: { 'aria-description': t('Compare Fields', 'Сравнить поля'), 'aria-pressed': String(active) } })
             this.focusTargets.set(`row-${row.id}`, details)
             details.onclick = () => { this.selectedRow = row.id; this.render(undefined, `row-${row.id}`) }
             if (row.source) {
@@ -386,13 +418,20 @@ class AuditRepairModal extends ReviewModal {
             details.createEl('p', { text: fields.length ? t(`Different fields · ${fields.join(', ')}`, `Различаются поля · ${fields.join(', ')}`)
                 : t('All compared fields match.', 'Все сравниваемые поля совпадают.') }).classList.add('rudonium-wrap-anywhere')
         }
-        const first = source?.firstField
-        if (first || chosen) {
+        if (source || chosen) {
             const pairs = details.createDiv()
             pairs.classList.add('rudonium-audit-repair-pairs')
-            if (source && first) this.fieldPanel(pairs, 'Obsidian', first, source.fields)
+            if (source) this.fieldPanel(pairs, 'Obsidian', source.firstField, source.fields)
+            else this.emptyPanel(pairs, 'Obsidian')
             if (chosen) this.fieldPanel(pairs, `Anki · ID ${chosen.id}`, chosen.firstField, chosen.fields)
+            else this.emptyPanel(pairs, 'Anki')
         }
+    }
+
+    private emptyPanel(parent: HTMLElement, system: string): void {
+        const pane = parent.createDiv({ cls: 'rudonium-audit-repair-pane' })
+        pane.createEl('strong', { text: system })
+        pane.createEl('p', { text: this.t('No record selected.', 'Запись не выбрана.') })
     }
 
     private fieldPanel(parent: HTMLElement, system: string, first: string, fields: Readonly<Record<string, string>>): void {
@@ -420,7 +459,7 @@ class AuditRepairModal extends ReviewModal {
         if (matched.length) {
             const footer = this.buttons()
             const button = footer.createEl('button', { text: actionLabel('replace-id', t), cls: 'mod-cta',
-                title: actionDescription('replace-id', t) })
+                attr: { 'aria-description': actionDescription('replace-id', t) } })
             button.onclick = () => this.confirm('replace-id', matched)
         }
         if (!local.length && !matched.length) return
@@ -433,7 +472,7 @@ class AuditRepairModal extends ReviewModal {
             if (!plan.length) continue
             const label = actionLabel(action, t)
             const button = footer.createEl('button', { text: this.batch ? label + ` (${plan.length}/${count})` : label,
-                title: actionDescription(action, t) })
+                attr: { 'aria-description': actionDescription(action, t) } })
             button.onclick = () => this.confirm(action, plan)
         }
     }
@@ -458,6 +497,7 @@ class AuditRepairModal extends ReviewModal {
     private confirm(action: AuditRepairAction, rows: readonly AuditRepairSelection[]): void {
         const t = this.t
         if (this.busy || !this.data || !rows.length) return
+        this.confirming = true
         this.contentEl.empty()
         this.titleLine()
         this.contentEl.createEl('h3', { text: actionLabel(action, t) })
@@ -478,9 +518,9 @@ class AuditRepairModal extends ReviewModal {
             }
         })
         const footer = this.buttons()
-        footer.createEl('button', { text: t('Back to Records', 'Назад к записям') }).onclick = () => this.render()
         const button = footer.createEl('button', { text: t('Confirm Action', 'Подтвердить действие'), cls: action === 'replace-id' ? 'mod-cta' : 'mod-warning' })
         button.onclick = () => { button.disabled = true; void this.apply(action, rows) }
+        this.exitButton(t('Back to Records', 'Назад к записям'), footer).focus()
     }
 
     private pagedList<T>(items: readonly T[], append: (list: HTMLElement, item: T) => void): void {
@@ -500,17 +540,20 @@ class AuditRepairModal extends ReviewModal {
 
     private async apply(action: AuditRepairAction, rows: readonly AuditRepairSelection[]): Promise<void> {
         if (this.busy || !this.data || this.abort.signal.aborted) return
-        this.busy = true
+        this.confirming = false
+        this.writing = this.busy = true
         const t = this.t
         const { profile, deck, scopeSignature } = this.data
-        this.working(t('Verifying selected records and applying the approved action…', 'Проверяю выбранные записи и применяю подтверждённое действие…'))
+        this.working(t('Verifying and applying the approved changes. Leave this window open until the result appears.', 'Проверяем и записываем выбранные изменения. Окно останется открытым до получения результата.'))
+        this.exitButton(this.t('Finishing the write…', 'Завершается запись…')).disabled = true
         try {
+            this.changed = true
             const results = await applyAuditRepairs(this.plugin, { profile, deck, scopeSignature, action, rows, signal: this.abort.signal })
             if (!this.abort.signal.aborted) await this.showResults(results, profile)
         } catch (error) {
             this.showError(error)
         } finally {
-            this.busy = false
+            this.writing = this.busy = false
         }
     }
 
@@ -525,6 +568,7 @@ class AuditRepairModal extends ReviewModal {
         this.working(this.t('The action was interrupted.', 'Действие прервано.'))
         this.contentEl.createEl('p', { text: displayDiagnostic(error, this.t), attr: { role: 'alert' } }).classList.add('rudonium-text-error')
         this.addRecheck(this.buttons())
+        this.exitButton(this.back ? this.t('Back to Report', 'К отчёту') : this.t('Done', 'Готово'))
     }
 
     private async showResults(results: RepairResults, profile: string): Promise<void> {
@@ -549,6 +593,7 @@ class AuditRepairModal extends ReviewModal {
         if (this.abort.signal.aborted) return
         this.showPending()
         this.addRecheck(this.buttons())
+        this.exitButton(this.back ? this.t('Back to Report', 'К отчёту') : this.t('Done', 'Готово'))
     }
 
     private showPending(): void {
@@ -570,28 +615,37 @@ class AuditRepairModal extends ReviewModal {
     private confirmPending(item: PendingRepairs[number]): void {
         if (this.busy) return
         const t = this.t
+        this.confirming = true
         this.working(t('Confirm Unlinking', 'Подтвердите завершение отвязки'))
         this.contentEl.createEl('p', { text: t(`Check Anki ID ${item.candidateId} and remove obsolete ID ${item.oldId} from ${item.path} only if the earlier deletion is confirmed.`,
             `Проверить Anki ID ${item.candidateId} и удалить старый ID ${item.oldId} из ${item.path}, если прежнее удаление подтверждено.`) }).classList.add('rudonium-wrap-anywhere')
         const footer = this.buttons()
-        footer.createEl('button', { text: t('Back to Records', 'Назад к записям') }).onclick = () => this.render()
         footer.createEl('button', { text: t('Confirm Action', 'Подтвердить действие'), cls: 'mod-cta' })
             .onclick = () => { void this.finishPending(item) }
+        this.exitButton(t('Back to Records', 'Назад к записям'), footer).focus()
     }
 
     private async finishPending(item: PendingRepairs[number]): Promise<void> {
         const profile = this.result.ankiProfile
         if (this.busy || !profile || !('active' in profile) || this.abort.signal.aborted) return
-        this.busy = true
-        this.working(this.t('Verifying the previous deletion…', 'Проверяю предыдущее удаление…'))
+        this.confirming = false
+        this.writing = this.busy = true
+        this.working(this.t('Verifying the previous deletion. Leave this window open until the result appears.', 'Проверяем предыдущее удаление. Окно останется открытым до получения результата.'))
+        this.exitButton(this.t('Finishing the write…', 'Завершается запись…')).disabled = true
         try {
+            this.changed = true
             const result = await finishAuditRepairUnlink(this.plugin, profile.active, item.token, this.abort.signal)
             if (!this.abort.signal.aborted) await this.showResults([result], profile.active)
         } catch (error) { this.showError(error) }
-        finally { this.busy = false }
+        finally { this.writing = this.busy = false }
     }
 }
 
-export function openAuditRepair(plugin: MyPlugin, result: SyncAuditResult, recheck: () => void, initialId?: number): void {
-    new AuditRepairModal(plugin, result, recheck, initialId).open()
+export function openAuditRepair(plugin: MyPlugin, result: SyncAuditResult, recheck: () => void, initialId?: number,
+    back?: () => void, parent?: ReviewModal): void {
+    if (openRepairs.has(plugin)) return
+    const modal = new AuditRepairModal(plugin, result, recheck, initialId, back)
+    openRepairs.set(plugin, modal)
+    modal.parentReview = parent
+    modal.open()
 }

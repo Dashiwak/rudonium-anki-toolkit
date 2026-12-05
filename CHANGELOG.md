@@ -1,5 +1,110 @@
 # Changelog
 
+## 0.17.0 · Проверка формата карточек и исправление маркеров / Card format checks and ID marker repairs
+
+- Ошибки синхронизации получили коды 1–7. Для конфликтов правок действует отдельное правило. Обновлены проверка связанных карточек, удаление маркеров в отдельном файле, результат синхронизации и поиск в настройках.
+- Sync errors now use codes 1–7. Conflicting edits have their own policy. This release updates checks for linked cards, per-file marker cleanup, sync results and settings search.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.17.0.md)
+
+## 0.16.12 · Первый запуск, правила карточек и маркеры ID / First run, card rules and ID markers
+
+- Первый запуск и перенос настроек проходят без создания резервной копии. В редакторе правил появились типовые регулярные выражения, а в мастере можно скопировать результат. Из плашки ошибки 8 можно убрать непривязанные маркеры текущей синхронизации.
+- First-run setup and settings migration no longer create a backup. The rule editor offers regular expression presets, and the wizard can copy its result. The code 8 notice can remove unmatched markers for the current sync.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.12.md)
+
+## 0.16.11 · Аудит и итоги синхронизации / Audit and sync results
+
+- Поиск по файлу и ID работает прямо в списке ошибок аудита. Маркер можно просмотреть в строке отчёта. Итог синхронизации показывает причины пропуска и позволяет открыть записи этого запуска.
+- Search audit issues by file or ID and inspect a marker in place. The sync result groups skipped records by cause and opens the records from that run.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.11.md)
+
+## 0.16.10 · Резервная копия хранилища и действия при ошибках / Vault backup and sync issue actions
+
+- Перед первым переносом можно сохранить текущее хранилище Obsidian с закрытой Anki. В плашках ошибок синхронизации появились рекомендуемые действия, из аудита можно перейти к строке и вернуться к проверке.
+- First-run setup can back up the Obsidian vault while Anki is closed. Sync issue notices offer a correction for each issue. Audit links open the affected Markdown line and let you return to your place in the report.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.10.md)
+
+## 0.16.9 · Пропущенные записи и правила по образцу / Skipped records and rules from examples
+
+- Аудит и экспорт учитывают отдельные маркеры ID. В окне исправления доступно действие для найденной проблемы. Мастер регулярных выражений принимает образец Markdown.
+- Audit and export account for individual ID markers. The repair dialog names the available action, and the regular expression wizard accepts a Markdown example.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.9.md)
+
+## 0.16.8 · Правила карточек и исправления из аудита / Card rules and audit repairs
+
+- В быстром старте профили Anki выбираются из списка. В редакторе правил образец карточки и найденные поля видны рядом с настройками.
+- Quick Start offers an inline profile selector. The rule editor previews Markdown and the captured fields alongside its settings.
+- Исправлены выбор колоды из итогов синхронизации, переход от непривязанного ID к исправлению и фильтры состояний в аудите.
+- The sync result opens the configured deck. Audit repairs preserve the reported issue kind and the status filter reflects the current report.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.8.md)
+
+## 0.16.7 · Карточки Markdown и продолжение синхронизации / Markdown cards and sync recovery
+
+- Исправлено распознавание примеров Markdown. В правилах типов записи появился отдельный формат Knowledge с обязательным дефисом и пробелами вокруг разделителя. Обновлены обработка сохранений в открытых заметках, исправление и аудит во время синхронизации, резервное копирование и быстрый старт.
+- Markdown examples are excluded from card recognition. The rule editor offers a separate Knowledge format with a required dash and spaced separator. This release also updates open-file synchronization, issue repair and audit, backups and Quick Start.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.7.md)
+
+## 0.16.6 · Перенос карточек и синхронизация / Card migration and sync
+
+- Обновлены окна переноса и настройки синхронизации. Конфликт правок в Obsidian и Anki получил код № 1. Остальные причины остановки синхронизации перечислены под номерами 2–8.
+- Card migration dialogs and sync settings have been updated. Conflicting edits in Obsidian and Anki now use error code 1. The other sync issues use codes 2–8.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.6.md)
+
+## 0.16.5 Update 1 · Плашки синхронизации и окна исправления / Sync notices and repair dialogs
+
+- Накопительная редакция от 3 декабря 2026 г. применима к рабочему клону 0.16.4 Update 1. Плашки показывают код ошибки, расположение и меню пропуска. В окне исправления видны все связанные блоки Obsidian и поля Anki.
+- The cumulative update dated December 3, 2026 supports a 0.16.4 Update 1 checkout. Issue notices show the code, source location and skip menu. The repair dialog displays all linked Obsidian blocks and Anki fields.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.5.md)
+
+## 0.16.4 · Закрытие окон и ход операций / Dialogs and operation progress
+
+- Update 1 от 2 декабря 2026 г. исправляет ошибку TypeScript TS2551 при сборке меню пропуска.
+- Update 1 fixes TypeScript diagnostic TS2551 when building the skip menu.
+- Update 1 также уточняет закрытие окон импорта ZIP, восстановления и массовых операций с ID. Результаты и команды отчётов остаются доступны после перехода к исходной записи.
+- Update 1 also updates close behavior for ZIP import, recovery and bulk ID operations. Reports keep their results and actions when users navigate to the source record.
+
+- Уточнены команды в редакторе исправлений, отчётах, быстром старте и мастерах переноса. При закрытии окна результат зависит от этапа операции.
+- Repair dialogs, reports, Quick Start and migration wizards show actions specific to the current step. Progress views distinguish hiding the window from requesting a stop.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.4.md)
+
+## 0.16.3 · Плашки и исправление карточек / Notices and card repair
+
+- Единый код ошибки, выбор области пропуска и копирование ID Anki. Все связанные блоки Markdown видны рядом со значениями Anki. Выбранные правки записываются после подтверждения.
+- Error codes, skip choices and copying an Anki ID are available in the notice. Repair dialogs show all linked Markdown blocks alongside the Anki fields and save the selected edits.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.3.md)
+
+## 0.16.2 · Исправление карточек и окна синхронизации / Card repairs and sync dialogs
+
+- В уведомлениях появился числовой код ошибки. Редактор группирует блоки Obsidian слева и поля Anki справа, а меню пропуска различает решение для записи и правило для типа ошибки.
+- Sync notices display a numeric error code and a split skip button. Repair dialogs group Markdown blocks on the left and Anki fields on the right.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.2.md)
+
+## 0.16.1 · Профили Anki, журнал и перенос карточек / Profiles, history and migration
+
+- Выбор профиля Anki доступен в настройках и быстром старте. В журнале появились фильтры по результату и типу ошибки. Мастер переноса поддерживает страницы Obsidanki и многострочные карточки Spaced Repetition.
+- Select an Anki profile in Settings or Quick Start, filter sync history by result and issue number, and migrate Obsidanki pages and multiline Spaced Repetition cards.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.1.md)
+
+## 0.16.0 · Sync errors and repair / Ошибки синхронизации и исправление
+
+- Review eight distinct sync issues, resolve field collisions and optionally back up a vault and its Anki collection before migration.
+- Введены восемь типов ошибок, исправление коллизий и резервное копирование хранилища и коллекции Anki по выбору пользователя перед переносом.
+
+[Release notes / Примечания к выпуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.16.0.md)
+
 ## 0.15.0 · Community review fixes / Исправления по проверке каталога Obsidian
 
 - The plugin and the optional browser test suite now install from separate lockfiles. The settings tab uses Obsidian’s declarative API, and migration dialogs follow the language selected in Obsidian. The release workflow checks installability and attests the three installable assets individually.

@@ -26,6 +26,9 @@ const pageSize = 30
 class IdMarkerConversionModal extends Modal {
     private closed = false
     private busy = false
+    private writing = false
+    private completed = false
+    private exit!: HTMLButtonElement
     private conversionScope: 'current' | 'profile' = 'current'
     private plan?: IdMarkerConversionPlan
     private readonly selected = new Set<string>()
@@ -36,6 +39,8 @@ class IdMarkerConversionModal extends Modal {
     private apply!: HTMLButtonElement
 
     constructor(private readonly plugin: MyPlugin, private readonly direction: IdMarkerDirection) { super(plugin.app) }
+
+    get isWriting(): boolean { return this.writing }
 
     onOpen(): void {
         const t = uiFor(this.plugin.settings)
@@ -58,13 +63,17 @@ class IdMarkerConversionModal extends Modal {
         this.status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
         this.status.classList.add('rudonium-wrap-anywhere')
         this.results = this.contentEl.createDiv()
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         this.apply = footer.createEl('button', { text: t('Back Up and Apply Selected', 'Создать копию и применить выбранное'), cls: 'mod-cta' })
         this.apply.onclick = () => { void this.applySelected() }
+        this.exit = footer.createEl('button', { attr: { type: 'button', 'data-rudonium-close-action': 'true' } })
+        this.exit.onclick = () => this.close()
         this.update()
     }
 
     private update(): void {
+        const t = uiFor(this.plugin.settings)
+        this.exit.setText(this.writing ? t('Hide', 'Скрыть') : this.completed ? t('Done', 'Готово') : t('Cancel', 'Отмена'))
         for (const control of Array.from(this.controls.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button,select'))) control.disabled = this.busy
         this.results.setAttribute('aria-busy', String(this.busy))
         this.results.classList.toggle('rudonium-ignore-pointer', this.busy)
@@ -82,6 +91,7 @@ class IdMarkerConversionModal extends Modal {
     private async preview(): Promise<void> {
         if (this.busy) return
         const t = uiFor(this.plugin.settings)
+        this.completed = false
         this.busy = true; this.plan = undefined; this.results.empty(); this.selected.clear(); this.status.classList.remove('rudonium-text-error'); this.update()
         try {
             const plan = await previewIdMarkerConversion(this.plugin, this.direction, this.conversionScope, (done, total) => {
@@ -130,11 +140,11 @@ class IdMarkerConversionModal extends Modal {
         const pages = Math.ceil(plan.files.length / pageSize)
         if (pages > 1) {
             const paging = this.results.createDiv({ cls: 'modal-button-container' })
-            const previous = paging.createEl('button', { text: t('Previous', 'Назад') })
+            const previous = paging.createEl('button', { text: t('Previous Page', 'Предыдущая страница') })
             previous.disabled = this.page === 0
             previous.onclick = () => { if (!this.busy && this.page) { this.page--; this.render() } }
             paging.createSpan({ text: `${this.page + 1}/${pages}` })
-            const next = paging.createEl('button', { text: t('Next', 'Далее') })
+            const next = paging.createEl('button', { text: t('Next Page', 'Следующая страница') })
             next.disabled = this.page >= pages - 1
             next.onclick = () => { if (!this.busy && this.page < pages - 1) { this.page++; this.render() } }
         }
@@ -143,11 +153,13 @@ class IdMarkerConversionModal extends Modal {
     private async applySelected(): Promise<void> {
         if (this.busy || !this.plan || !this.selected.size) return
         const t = uiFor(this.plugin.settings)
-        this.busy = true; this.status.classList.remove('rudonium-text-error'); this.status.setText(t('Saving and verifying the backup, then updating selected notes…',
-            'Сохраняем и проверяем резервную копию, затем изменяем выбранные заметки…')); this.update()
+        this.writing = true
+        this.busy = true; this.status.classList.remove('rudonium-text-error'); this.status.setText(t('Saving the backup and updating selected notes. You can hide this window.',
+            'Сохраняем копию и обновляем выбранные заметки. Окно можно скрыть.')); this.update()
         try {
             const result = await applyIdMarkerConversion(this.plugin, this.plan, new Set(this.selected))
-            const message = t(`Updated ${result.files} files, ${result.markers} markers. Backup: ${result.backupPath}`,
+            this.completed = true
+            const message = t(`Files updated: ${result.files}. Markers: ${result.markers}. Backup: ${result.backupPath}`,
                 `Изменено файлов: ${result.files}, маркеров: ${result.markers}. Резервная копия: ${result.backupPath}`)
             if (this.closed) { new Notice(message, 15000); return }
             this.plan = undefined; this.selected.clear(); this.results.empty(); this.status.setText(message)
@@ -159,15 +171,31 @@ class IdMarkerConversionModal extends Modal {
         } catch (error) {
             const message = uiDiagnostic(error, t)
             if (this.closed) new Notice(message, 15000)
-            else { this.status.classList.add('rudonium-text-error'); this.status.setText(message) }
-        } finally { this.busy = false; if (!this.closed) this.update() }
+            else {
+                this.plan = undefined
+                this.selected.clear()
+                this.results.empty()
+                this.status.classList.add('rudonium-text-error')
+                this.status.setText(message)
+            }
+        } finally {
+            this.writing = this.busy = false
+            if (!this.closed) this.update()
+            else if (dialogs.get(this.plugin) === this) dialogs.delete(this.plugin)
+        }
     }
 
-    onClose(): void { this.closed = true; if (dialogs.get(this.plugin) === this) dialogs.delete(this.plugin) }
+    onClose(): void { this.closed = true; if (!this.writing && dialogs.get(this.plugin) === this) dialogs.delete(this.plugin) }
 }
 
 export function openIdMarkerConversion(plugin: MyPlugin, direction: IdMarkerDirection): void {
-    if (dialogs.has(plugin)) { new Notice(uiFor(plugin.settings)('Close the current ID conversion window first.', 'Сначала закройте текущее окно преобразования ID.')); return }
+    const current = dialogs.get(plugin)
+    if (current) {
+        const t = uiFor(plugin.settings)
+        new Notice(current.isWriting ? t('ID conversion is still writing. Wait for its result.', 'Преобразование ID ещё выполняется. Дождитесь результата.')
+            : t('An ID conversion window is already open.', 'Окно преобразования ID уже открыто.'))
+        return
+    }
     const modal = new IdMarkerConversionModal(plugin, direction)
     dialogs.set(plugin, modal); modal.open()
 }

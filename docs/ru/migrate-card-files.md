@@ -36,11 +36,16 @@
 | Anki Bridge от Aaron Ade | Простые строки Basic и многострочные блоки Dump с метками границ `%%oab:…:v1%%`. | При наличии прежнего реестра проверьте связь с записью в ожидаемой колоде. Обратные карточки, списки, пропуски и скрытые фрагменты изображений требуют проверки. |
 | Anki AST Sync | Разделы Basic в файле с `AnkiSync: on` или `true`. По умолчанию используются заголовок четвёртого уровня, отдельная строка `:::` и ответ. | Сохранённый UUID обозначает карточку исходного плагина. Проверьте связь с записью Anki. Собственные типы, встроенные заметки и нестандартные направления требуют проверки. |
 | Anki Exporter от Erik Mielke | Отдельные строки `Вопрос :: Ответ` с пробелами у разделителя. Непосредственно над строкой может находиться исходная метка `<!-- anki-note-id:123456789 -->`. | Чтобы включить строки без метки, явно выберите источник. Проверьте тип записи Anki и повреждённые ID. |
-| Spaced Repetition | Явно выберите источник для простых строк `Вопрос::Ответ`. Распознанный комментарий локального расписания `<!--SR:!…-->` сохраняется в Markdown. | В Anki действуют собственные ID и расписание повторений. Обратные карточки и пропуски требуют проверки. |
+| Obsidanki | Одна страница Basic на файл со свойством `deck`. Вопрос берётся из `anki-front`, `front` или имени файла. Ответ начинается после начального заголовка H1. Мастер сохраняет вложенную колоду, теги и подтверждённый числовой `anki-id`. | Для страниц без ID явно выберите источник. Отдельные строки встроенных Basic в файле без свойства deck переносятся в блоки. Сочетание страницы и встроенных карточек в одном файле, произвольные поля, пропуски и команды удаления остаются для проверки. |
+| Spaced Repetition | Выберите источник для односторонних строк `Вопрос::Ответ` и абзацев с отдельной строкой `?`. Карточка превращается в блок на прежнем месте. Распознанный комментарий расписания остаётся в Markdown. | Для оборотных форм (`:::`, `??`) и пропусков нужен исходный шаблон. Интервалы новых карточек определяет Anki. |
 
 Если перенос остановился после создания ZIP, сохраните архив и запустите проверку заново. Мастер распознаёт страницы, которые уже помечены `#anki-page`.
 
-В таблице приведены форматы, которые распознаёт Rudonium. Полный синтаксис каждого исходного плагина описан у его автора. [Yanki](https://github.com/kitschpatrol/yanki-obsidian) · [Flashcards](https://github.com/reuseman/flashcards-obsidian) · [Obsidian_to_Anki](https://github.com/ObsidianToAnki/Obsidian_to_Anki/wiki/Note-formatting) · [Deck To Anki](https://github.com/PandaNocturne/obsidian-deck-to-anki#parse-modes) · [Anki Forge](https://github.com/keptan/obsidian-anki#your-first-cards) · [Anki Bridge](https://github.com/aaronade0/obsidian-anki-bridge#card-formats) · [Anki AST Sync](https://community.obsidian.md/plugins/anki-ast-sync) · [Anki Exporter](https://github.com/erikmielke/Obsidian2Anki#smart-sync) · [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition)
+В таблице приведены форматы, которые распознаёт Rudonium. Полный синтаксис каждого исходного плагина описан у его автора. [Yanki](https://github.com/kitschpatrol/yanki-obsidian) · [Flashcards](https://github.com/reuseman/flashcards-obsidian) · [Obsidian_to_Anki](https://github.com/ObsidianToAnki/Obsidian_to_Anki/wiki/Note-formatting) · [Deck To Anki](https://github.com/PandaNocturne/obsidian-deck-to-anki#parse-modes) · [Anki Forge](https://github.com/keptan/obsidian-anki#your-first-cards) · [Anki Bridge](https://github.com/aaronade0/obsidian-anki-bridge#card-formats) · [Anki AST Sync](https://community.obsidian.md/plugins/anki-ast-sync) · [Anki Exporter](https://github.com/erikmielke/Obsidian2Anki#smart-sync) · [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) · [Obsidanki](https://github.com/zavanton123/obsidanki)
+
+В Anki AST Sync тип карточки может задаваться заголовком раздела. Мастер проверяет унаследованный тип перед переносом блока Basic и сохраняет простые иерархические теги, например `Биология::Генетика`.
+
+В Obsidanki можно переименовать свойства. Мастер распознаёт стандартные имена.
 
 **Better Flashcards.** Это форк Flashcards. Для файла с общей разметкой выберите в мастере **Flashcards** и проверьте результат предпросмотра. Перед записью мастер проверяет, отключён ли Better Flashcards. Специфичные для форка форматы отдельно не проверялись. [Проект Better Flashcards](https://github.com/mihirpatel1112/better-flashcards#attribution)
 
@@ -53,10 +58,10 @@
 ```markdown
 START
 Basic
-Front: Какова столица Австрии?
-Back: Вена
+Front: Какую русскую народную роспись напоминают красные ягоды и золотые листья на логотипе плагина Rudonium Anki Toolkit?
+Back: Хохлома
 END
-Какова столица Венгрии? :: Будапешт
+Какая буква образует контур логотипа Rudonium? :: R
 ```
 
 Свойства YAML, соседний текст и неотмеченные карточки сохраняются. Все выбранные карточки одного файла записываются вместе после создания резервной копии. Если файл изменился со времени предпросмотра, проверьте его заново. Позже можно снова открыть мастер и перенести оставшиеся карточки.
@@ -64,11 +69,11 @@ END
 Для формата `@page` мастер записывает вопрос в первый заголовок первого уровня. Настройка **Расположение ID страницы-карточки** определяет, куда будет записан проверенный ID. По умолчанию мастер записывает его в свойство YAML `anki-page-ID`. Если у страницы Rudonium остался прежний ключ `rudonium-id`, проверьте номер записи Anki и переименуйте свойство в `anki-page-ID` перед переносом. Для новых связей можно выбрать **Под заголовком** или **После ответа**. Во втором варианте служебный HTML-комментарий помещается в конец публичного ответа. Ниже приведён пример связанной страницы при выборе **Под заголовком**.
 
 ```markdown
-# Какой город является столицей Австрии? #anki-page
+# Какую русскую народную роспись напоминают красные ягоды и золотые листья на логотипе плагина Rudonium Anki Toolkit? #anki-page
 <!--ID: 1700000000001-->
 <!--rudonium-page-route: ["Yanki - Basic","Geography"]-->
 
-Вена.
+Хохлома.
 ```
 
 В скрытой строке под помеченным заголовком записаны подтверждённые тип записи и колода. Мастер также может сохранить теги связанной записи Anki в скрытом комментарии. Оставьте эти комментарии в заметке. Сохраняются сторонние свойства YAML и распознанные якоря блоков Flashcards. Для стандартного типа Deck To Anki могут использоваться поля `ob-deck-front` и `ob-deck-back`. У новой карточки ID появится при обычном экспорте после создания записи в Anki. Можно проверить работу мастера до отправки изменений в Anki. [Формат карточки-страницы](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/ru/card-formats.md)

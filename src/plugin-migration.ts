@@ -10,9 +10,10 @@ import { files as fs, paths as path, hashes as crypto, fileErrorCode } from './d
 import type { DesktopFiles as FileSystem, DesktopPaths as PathTools, DesktopHashes as Crypto } from './desktop-io'
 import { getLanguage, Modal, Notice } from 'obsidian'
 import type { FileSystemAdapter, Plugin } from 'obsidian'
-import { uiFor } from './interface-language'
+import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { addStatusIcon, showStatusNotice } from './status-notice'
 import { setImageReceiptDirectory } from './export-image-replacement'
 import { activeLegacyPlugins, hasActiveLegacyPlugin, legacyPluginName, previousRudoniumId, rudoniumPluginId, upstreamPluginId } from './plugin-identity'
 
@@ -26,6 +27,7 @@ const specialFiles = new Set(['data.json', 'fast-scan-index.json', 'last-export-
 const stateFile = /^(?:(?:pending-new-notes|export-operation-journal)\.json\.[01]|one-way-history\.json\.[a-f0-9]{32}\.[01]|bidirectional-sync\.json\.[a-f0-9]{32}\.(?:[01]|staged|journal\.(?:[01]|staged))|audit-repair-intent-[a-f0-9]{32}\.json)$/
 const stateDirectories = /^(?:image-replacements|zip-transfer-packages|(?:zip-imports|id-marker-conversions)(?:\/[a-f0-9-]{36})?)$/
 const nestedState = /^(?:image-replacements\/[a-f0-9]{64}\.json|zip-transfer-packages\/(?:[a-f0-9]{32}|archive-[a-f0-9]{64})\.json|zip-imports\/(?:pending\.json|receipts\.json|[a-f0-9-]{36}\/(?:transaction\.json|[0-9]+\.(?:before|after)))|id-marker-conversions\/[a-f0-9-]{36}\/(?:conversion\.json|Obsidian\.zip))$/
+const pluginVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
 const digestPattern = /^[a-f0-9]{64}$/
 type Entry = { path: string; hash: string }
 
@@ -46,7 +48,7 @@ type MigrationContext = {
 type MigrationPlan =
     | { kind: 'ready' }
     | { kind: 'legacy-enabled'; plugins: SourceId[] }
-    | { kind: 'preview'; sourceId: SourceId; files: Entry[]; cachedFiles: number; indexedIds?: number; interrupted: boolean }
+    | { kind: 'preview'; sourceId: SourceId; files: Entry[]; sourceLabel: string; interrupted: boolean }
 
 type JsonObject = Record<string, unknown>
 const object = (value: unknown): value is JsonObject => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -145,7 +147,7 @@ async function statePaths(context: MigrationContext, root: string): Promise<stri
     return paths.sort()
 }
 
-function isLegacyData(value: unknown): value is JsonObject {
+function isLegacyData(value: unknown): value is JsonObject & { settings: JsonObject; 'File Hashes': JsonObject } {
     return object(value) && object(value.settings) &&
         object(value.settings.Syntax) && object(value.settings.Defaults) && object(value.settings.CUSTOM_REGEXPS) &&
         object(value.fields_dict) && Object.values(value.fields_dict).every(fields =>
@@ -214,7 +216,7 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
     const origin = path.join(context.plugins, sourceId)
     const data = await readJson(context, path.join(origin, 'data.json'))
     if (!isLegacyData(data)) throw new Error('Could not read the previous plugin settings.')
-    const language = (data.settings as JsonObject).INTERFACE_LANGUAGE
+    const language = data.settings.INTERFACE_LANGUAGE
     if (language === 'ru' || language === 'en') context.t = uiFor({ INTERFACE_LANGUAGE: language })
     const files: Entry[] = []
     for (const relative of await statePaths(context, origin)) {
@@ -230,26 +232,18 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
         }
     }
 
-    let indexedIds: number | undefined
+    let sourceLabel = legacyPluginName(sourceId)
     try {
-        const index = await readJson(context, path.join(origin, 'fast-scan-index.json'))
-        if (object(index) && Array.isArray(index.idsByPath)) {
-            const ids = new Set<number>()
-            for (const row of index.idsByPath) {
-                if (!Array.isArray(row)) continue
-                const stored: unknown = row[1]
-                if (!Array.isArray(stored) || !Array.isArray(stored[3])) continue
-                const linked: readonly unknown[] = stored[3]
-                for (const id of linked) if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
-            }
-            indexedIds = ids.size
+        const manifest = await readJson(context, path.join(origin, 'manifest.json'))
+        if (object(manifest) && manifest.id === sourceId) {
+            if (typeof manifest.name === 'string' && manifest.name.trim() && manifest.name.length <= 100 &&
+                !/[\u0000-\u001f\u007f]/u.test(manifest.name)) sourceLabel = manifest.name.trim()
+            if (typeof manifest.version === 'string' && manifest.version.length <= 80 && pluginVersion.test(manifest.version)) sourceLabel += ' ' + manifest.version
         }
     } catch {
-        // The optional ID count is unavailable. Copy and verify the original index bytes as usual.
-        indexedIds = undefined
+        // Version information is optional and is never part of the transfer.
     }
-    return { kind: 'preview', sourceId, files, cachedFiles: Object.keys(data['File Hashes'] as JsonObject).length,
-        indexedIds, interrupted: saved !== undefined }
+    return { kind: 'preview', sourceId, sourceLabel, files, interrupted: saved !== undefined }
 }
 
 async function statePath(context: MigrationContext, root: string, relative: string, create: boolean): Promise<string> {
@@ -316,7 +310,8 @@ async function retireMigrationFiles(context: MigrationContext, ready: JsonObject
     }
 }
 
-async function copyMigration(context: MigrationContext, expected: Extract<MigrationPlan, { kind: 'preview' }>): Promise<void> {
+async function copyMigration(context: MigrationContext, expected: Extract<MigrationPlan, { kind: 'preview' }>,
+    verified: (count: number) => void): Promise<void> {
     const actual = await inspectMigration(context)
     if (actual.kind !== 'preview' || actual.sourceId !== expected.sourceId || JSON.stringify(actual.files) !== JSON.stringify(expected.files)) {
         throw new Error('The migration plan changed. Check the old plugin and preview again.')
@@ -325,6 +320,7 @@ async function copyMigration(context: MigrationContext, expected: Extract<Migrat
     const origin = path.join(context.plugins, actual.sourceId)
     if (!actual.interrupted) await writeCheckpoint(context, pendingName,
         { version: 2, sourceId: actual.sourceId, files: actual.files })
+    let count = 0
     for (const entry of actual.files) {
         const target = await statePath(context, destination, entry.path, true)
         if (!await regularPath(fs, target)) {
@@ -335,6 +331,8 @@ async function copyMigration(context: MigrationContext, expected: Extract<Migrat
                 if (await hashFile(context, stage) !== entry.hash) throw new Error('The source changed after preview.')
             })
         }
+        if (await hashFile(context, target) !== entry.hash) throw new Error('A migrated file could not be verified.')
+        verified(++count)
     }
     const confirmed = await inspectMigration(context)
     if (confirmed.kind !== 'preview' || confirmed.sourceId !== actual.sourceId || JSON.stringify(confirmed.files) !== JSON.stringify(actual.files)) {
@@ -370,84 +368,114 @@ async function migrationContext(plugin: Plugin, isStopped: () => boolean): Promi
 
 class MigrationModal extends Modal {
     busy = false
+    private readonly abort = new AbortController()
+    onClose(): void { this.abort.abort() }
+
     constructor(plugin: Plugin, private readonly context: MigrationContext,
         private readonly plan: Exclude<MigrationPlan, { kind: 'ready' }>,
-        private readonly actions: { refresh: () => Promise<void>; finish: () => Promise<void> }) {
+        private readonly actions: { refresh: () => Promise<void>; finish: (closed: AbortSignal, importedUpstream: boolean) => Promise<void> }) {
         super(plugin.app)
+    }
+
+    private page = 0
+
+    /** Replace the commands on each transition. Detached controls cannot restart an earlier step. */
+    private screen(title: string, message: string, kind: 'status' | 'alert' | 'success' = 'status') {
+        const { contentEl, titleEl } = this
+        const current = ++this.page
+        titleEl.setText(title)
+        contentEl.empty()
+        const row = contentEl.createDiv({ cls: kind === 'success' ? 'rudonium-status-row' : undefined,
+            attr: { role: kind === 'alert' ? 'alert' : 'status' } })
+        if (kind === 'success') addStatusIcon(row, 'success')
+        const status = row.createDiv({ text: message, cls: kind === 'alert' ? 'rudonium-text-error' : 'rudonium-status-text' })
+        const footer = contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const button = (label: string, run: () => void, primary = false, close = false) => {
+            const item = footer.createEl('button', { text: label, cls: primary ? 'mod-cta' : undefined, attr: { type: 'button' } })
+            if (close) item.setAttribute('data-rudonium-close-action', 'true')
+            item.onclick = () => { if (!this.abort.signal.aborted && this.page === current && !item.disabled) run() }
+            return item
+        }
+        return { status, footer, button }
     }
 
     onOpen(): void {
         const { context, plan } = this
         const { t } = context
         installModalLayout(this, t)
-        this.titleEl.setText(plan.kind === 'legacy-enabled' ? t('Set up Rudonium', 'Настройка Rudonium') :
-            t('First launch of Rudonium', 'Первый запуск Rudonium'))
-        const content = this.contentEl
-        content.empty()
-        const status = content.createEl('p', { attr: { role: 'status' } })
-        const controls = content.createDiv({ cls: 'modal-button-container' })
-        const recheck = controls.createEl('button', { text: t('Check again', 'Проверить ещё раз') })
-        recheck.hidden = plan.kind !== 'legacy-enabled'
-        const run = async (action: () => Promise<void>) => {
-            if (this.busy) return
-            this.busy = true
-            try { await action() }
-            catch (error) {
-                console.error('[Rudonium Anki Toolkit] Migration error', error)
-                const message = error instanceof Error ? error.message : String(error)
-                status.setText(t('Migration could not finish. Check the previous plugin and open the migration preview again.',
-                    'Перенос не завершился. Проверьте прежний плагин и заново откройте окно переноса.') + ' ' + message)
-                status.classList.add('rudonium-text-error')
-                recheck.hidden = false
-            } finally { this.busy = false }
-        }
-        recheck.onclick = () => void run(this.actions.refresh)
         if (plan.kind === 'legacy-enabled') {
             const names = plan.plugins.map(legacyPluginName).join(t(' and ', ' и '))
-            status.setText(t(`Turn off ${names} under Settings → Community plugins. Rudonium will continue automatically when the plugin is disabled.`,
-                `Отключите ${names} в разделе «Настройки → Сторонние плагины». Rudonium автоматически продолжит работу после отключения.`))
+            const view = this.screen(t('Set up Rudonium', 'Настройка Rudonium'), t(
+                `Turn off ${names} under Settings → Community plugins. Rudonium will continue automatically.`,
+                `Отключите ${names} в разделе «Настройки → Сторонние плагины». Rudonium продолжит настройку автоматически.`))
             if (plan.plugins.includes(upstreamPluginId)) {
-                const link = controls.createEl('a', { text: t('Open Obsidian to Anki', 'Открыть Obsidian to Anki'),
+                const link = view.status.createEl('p').createEl('a', { text: t('Open Obsidian to Anki', 'Открыть Obsidian to Anki'),
                     attr: { href: 'obsidian://show-plugin?id=' + upstreamPluginId } })
                 link.onclick = () => this.close()
             }
+            view.button(t('Close', 'Закрыть'), () => this.close(), false, true)
             return
         }
-        const source = legacyPluginName(plan.sourceId)
-        status.setText(plan.interrupted ? t(`Resume copying settings from ${source} to Rudonium?`,
-            `Продолжить копирование настроек из ${source} в Rudonium?`) :
-            t(`Copy settings from ${source} to Rudonium?`, `Скопировать настройки из ${source} в Rudonium?`))
-        content.insertBefore(content.createEl('p', { text: t(
-            'Rudonium can reuse your card syntax, field mappings and saved sync data. Existing Markdown cards keep their Anki IDs.',
-            'Rudonium сможет использовать прежний синтаксис карточек, привязки полей и сохранённые данные синхронизации. Карточки Markdown сохранят свои ID в Anki.') }), controls)
-        const details = content.createEl('details')
-        content.insertBefore(details, controls)
-        details.createEl('summary', { text: t('Transfer details', 'Что будет скопировано') })
-        details.createEl('p', { text: t('Source plugin folder: ', 'Папка прежнего плагина: ') + plan.sourceId })
-        details.createEl('p', { text: t(
-            `Plugin files to copy: ${plan.files.length}. Markdown files in the saved sync cache: ${plan.cachedFiles}.`,
-            `Файлов плагина для копирования — ${plan.files.length}. Файлов Markdown в сохранённом кеше синхронизации — ${plan.cachedFiles}.`) })
-        if (plan.indexedIds !== undefined) details.createEl('p', { text: t(
-            `Anki IDs recorded in the previous index: ${plan.indexedIds}.`,
-            `ID Anki в прежнем индексе — ${plan.indexedIds}.`) })
-        if (plan.sourceId === upstreamPluginId) details.createEl('p', { text: t(
-            'One-way export keeps its existing settings. Bidirectional sync, automatic backups and the change log start turned off.',
-            'Односторонний экспорт сохранит прежние параметры. Двусторонняя синхронизация, автоматические копии и журнал изменений изначально выключены.') })
-        controls.createEl('button', { text: plan.interrupted ? t('Resume migration', 'Продолжить перенос') :
-            t('Copy settings', 'Скопировать настройки'), cls: 'mod-cta' }).onclick = () => void run(async () => {
-            await copyMigration(context, plan)
-            await this.actions.finish()
-        })
-        if (!plan.interrupted) controls.createEl('button', { text: t('Start with defaults', 'Начать с настройками по умолчанию') }).onclick = () => void run(async () => {
-            const current = await inspectMigration(context)
-            if (current.kind !== 'preview' || current.sourceId !== plan.sourceId || current.interrupted) throw new Error('The migration plan changed.')
-            await writeCheckpoint(context, readyName, { version: 1, mode: 'fresh', sourceId: plan.sourceId })
-            await this.actions.finish()
-        })
+        const source = plan.sourceLabel
+        const view = this.screen(plan.interrupted
+            ? t(`Resume copying settings from ${source}?`, `Продолжить копирование настроек из плагина ${source}?`)
+            : t(`Copy settings from ${source}?`, `Скопировать настройки из плагина ${source}?`),
+        t(`Rudonium will use the card syntax, field mappings and sync data saved by ${source}. Existing cards will keep their Anki IDs.`,
+            `Rudonium сможет использовать синтаксис карточек, привязки полей и данные синхронизации, сохранённые в ${source}. У существующих карточек сохранятся ID Anki.`))
+        view.button(plan.interrupted ? t('Resume migration', 'Продолжить перенос') : t('Copy settings', 'Скопировать настройки'),
+            () => { void this.applySettings(plan, true) }, true)
+        if (!plan.interrupted) view.button(t('Start with defaults', 'Начать с настройками по умолчанию'), () => { void this.applySettings(plan, false) })
+        else view.button(t('Close', 'Закрыть'), () => this.close(), false, true)
     }
+
+    private async applySettings(plan: Extract<MigrationPlan, { kind: 'preview' }>, copy: boolean): Promise<void> {
+        if (this.busy || this.abort.signal.aborted) return
+        this.busy = true
+        const { t } = this.context
+        const title = t('Rudonium setup', 'Настройка Rudonium')
+        const background = t('You can hide this window. Setup will continue.', 'Можно скрыть окно. Настройка продолжится.')
+        const view = this.screen(title, t('Saving settings…', 'Сохраняем настройки…') + ' ' + background)
+        view.button(t('Hide', 'Скрыть'), () => this.close(), false, true)
+        let progress = ''
+        let saved = false
+        const result = copy ? t(`Settings copied from ${plan.sourceLabel}.`, `Настройки скопированы из ${plan.sourceLabel}.`)
+            : t('The default settings have been selected.', 'Выбраны настройки по умолчанию.')
+        try {
+            if (copy) {
+                await copyMigration(this.context, plan, count => {
+                    progress = t(`Files verified: ${count} / ${plan.files.length}.`, `Подтверждено файлов: ${count} из ${plan.files.length}.`)
+                    view.status.setText(progress + ' ' + background)
+                })
+            } else {
+                const current = await inspectMigration(this.context)
+                if (current.kind !== 'preview' || current.sourceId !== plan.sourceId || current.interrupted) throw new Error('The migration plan changed.')
+                await writeCheckpoint(this.context, readyName, { version: 1, mode: 'fresh', sourceId: plan.sourceId })
+            }
+            saved = true
+            view.status.setText(result + ' ' + t('Starting Rudonium…', 'Запускаем Rudonium…') + ' ' + background)
+            await this.actions.finish(this.abort.signal, copy && plan.sourceId === upstreamPluginId)
+            if (this.context.isStopped()) return
+            if (this.abort.signal.aborted) showStatusNotice(result, t, 'success')
+            else this.screen(title, result, 'success').button(t('Done', 'Готово'), () => this.close(), true, true).focus()
+        } catch (error) {
+            if (this.context.isStopped()) return
+            console.error('[Rudonium Anki Toolkit] Migration error', error)
+            const reason = error instanceof Error ? error.message : String(error)
+            const message = [saved ? result : progress, saved ? t('Rudonium could not start.', 'Не удалось запустить Rudonium.')
+                : t('Migration could not finish.', 'Перенос не завершён.'), reason].filter(Boolean).join(' ')
+            if (this.abort.signal.aborted) showStatusNotice(message, t, 'error')
+            else {
+                const failed = this.screen(title, message, 'alert')
+                failed.button(saved ? t('Start Rudonium', 'Запустить Rudonium') : t('Review transfer', 'Открыть перенос'),
+                    () => { void this.actions.refresh().catch(problem => failed.status.setText(uiDiagnostic(problem, t))) }, true)
+                failed.button(t('Close', 'Закрыть'), () => this.close(), false, true)
+            }
+        } finally { this.busy = false }
+    }
+
 }
 
-export async function pauseForMigration(plugin: Plugin, start: () => Promise<void>): Promise<boolean> {
+export async function pauseForMigration(plugin: Plugin, start: (migrationClosed?: AbortSignal, importedUpstream?: boolean) => Promise<void>): Promise<boolean> {
     if (plugin.manifest.id !== rudoniumPluginId) return false
     let modal: MigrationModal | undefined
     let started = false
@@ -464,11 +492,11 @@ export async function pauseForMigration(plugin: Plugin, start: () => Promise<voi
         const first = await inspectMigration(context)
         if (stopped) return true
         if (first.kind === 'ready') return false
-        const finish = async () => {
+        const finish = async (migrationClosed?: AbortSignal, importedUpstream = false) => {
             if (context.isStopped() || started) return
             checkMigrationActive(context)
             started = true
-            try { await start(); stopMonitoring(); migrationRibbon.remove(); modal?.close() }
+            try { await start(migrationClosed, importedUpstream); stopMonitoring(); migrationRibbon.remove(); if (!migrationClosed) modal?.close() }
             catch (error) { started = false; throw error }
         }
         let displayed: Exclude<MigrationPlan, { kind: 'ready' }> = first
@@ -481,16 +509,20 @@ export async function pauseForMigration(plugin: Plugin, start: () => Promise<voi
                 }, 1000)
             } else if (plan.kind === 'preview') stopMonitoring()
             modal?.close()
-            modal = new MigrationModal(plugin, context, plan, { finish, refresh })
-            modal.open()
+            const current: MigrationModal = new MigrationModal(plugin, context, plan, {
+                finish, refresh: () => refresh(false, current),
+            })
+            modal = current
+            current.open()
         }
         let refreshing = false
-        const refresh = async (automatic = false) => {
+        const refresh = async (automatic = false, requester?: MigrationModal) => {
             if (context.isStopped() || started || refreshing) return
+            const original = modal
             refreshing = true
             try {
                 const next = await inspectMigration(context)
-                if (context.isStopped() || started) return
+                if (context.isStopped() || started || modal !== original || modal?.busy && modal !== requester) return
                 if (next.kind === 'ready') await finish()
                 else if (!automatic || next.kind !== 'legacy-enabled' || displayed.kind !== 'legacy-enabled' ||
                     next.plugins.join() !== displayed.plugins.join()) review(next)
@@ -502,8 +534,9 @@ export async function pauseForMigration(plugin: Plugin, start: () => Promise<voi
             new Notice(context.t('Could not check migration. Review the source plugin files and try again from the Rudonium ribbon button.',
                 'Не удалось проверить перенос. Проверьте файлы прежнего плагина и повторите попытку через кнопку Rudonium на боковой панели.'))
         }
-        const reopen = () => { if (!modal?.busy) void refresh().catch(report) }
+        const reopen = async () => { if (!modal?.busy) await refresh().catch(report) }
         const migrationRibbon = plugin.addRibbonIcon('arrow-right-left', context.t('Switch to Rudonium', 'Перейти на Rudonium'), reopen)
+        migrationRibbon.classList.add('rudonium-ribbon-action')
         plugin.addCommand({ id: 'review-legacy-migration', name: context.t('Review migration', 'Проверить перенос настроек'),
             checkCallback: checking => {
                 if (context.isStopped() || started || modal?.busy) return false

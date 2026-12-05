@@ -95,7 +95,7 @@ export function registerEditorCardWarnings(plugin: MyPlugin): void {
                     })
                     this.decorations = Decoration.set(warnings.map(warning => Decoration.mark({
                         class: warningClass,
-                        attributes: { title: warningText(warning, t), 'data-rupos-anki-warning': 'true' },
+                        attributes: { 'aria-description': warningText(warning, t), 'data-rupos-anki-warning': 'true' },
                     }).range(warning.from, warning.to)), true)
                 } else if (update.docChanged || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
                     if (update.docChanged) this.decorations = Decoration.none

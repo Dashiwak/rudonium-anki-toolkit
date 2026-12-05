@@ -19,20 +19,36 @@ const answerLine = headerGuard + String.raw`[^\r\n]*`
 const answer = '(' + String.raw`(?=[ \t]*\S)` + answerLine + '(?:' + newline + answerLine + ')*)'
 const question = String.raw`([^\s](?:[^\r\n]*[^\s])?)`
 const twoFieldBlock = blockStart + headerGuard + question + padding + newline + answer + blockEnd
-export type DelimitedFormat = { count: number; separator: string; multiline?: true }
+type LineMarker = '-' | '+' | '*' | ''
+export interface InferredLine { marker: LineMarker; spaced: boolean }
+export type DelimitedFormat = { count: number; separator: string; multiline?: true; line?: InferredLine }
+
+// Keep the old optional-list prefix for manually configured and previously saved rules.
+function inferredStart(marker: LineMarker): string {
+    const prefix = marker === '' ? String.raw`(?![-*+][ \t])` :
+        marker === '-' ? '- ' : '\\' + marker + ' '
+    return '^' + prefix + String.raw`(?!(?:[Tt][Aa][Gg][Ss]|(?:<!--[ \t]*)?ID)[ \t]*:)`
+}
+
+export function formattedWizardSample(layout: DelimitedFormat, values: readonly string[], eol = '\n'): string {
+    if (layout.multiline) return [':::anki', values.slice(0, -1).join(' ' + layout.separator + ' '), values[values.length - 1], ':::'].join(eol)
+    const join = layout.line?.spaced === false ? layout.separator : ' ' + layout.separator + ' '
+    return (layout.line?.marker ? layout.line.marker + ' ' : '') + values.join(join)
+}
 
 function fieldPattern(literal: string): string {
     return String.raw`((?!${literal})\S(?:(?:(?!${literal})[^\r\n])*(?!${literal})\S)?)`
 }
-export function delimitedRule(count: number, separator: string, multiline = false): string | undefined {
+export function delimitedRule(count: number, separator: string, multiline = false, line?: InferredLine): string | undefined {
     if (!Number.isSafeInteger(count) || count < 2) return
     if (multiline && count === 2) return twoFieldBlock
     if (!separator || separator.trim() !== separator || /[\p{Cc}\u2028\u2029]/u.test(separator)) return
     const literal = separator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const field = fieldPattern(literal)
-    const between = padding + literal + padding
+    const gap = line?.spaced && !multiline ? String.raw`[ \t]+` : padding
+    const between = gap + literal + gap
     const fields = multiline ? count - 1 : count
-    const prefix = multiline ? blockStart + headerGuard : start
+    const prefix = multiline ? blockStart + headerGuard : line ? inferredStart(line.marker) : start
     const suffix = multiline ? padding + newline + answer + blockEnd : padding + end
     if (prefix.length + fields * field.length + (fields - 1) * between.length + suffix.length > 65536) return
     return prefix + Array(fields).fill(field).join(between) + suffix
@@ -42,14 +58,54 @@ export function readDelimitedRule(expression: string): DelimitedFormat | undefin
     if (typeof expression !== 'string' || expression.length > 65536) return
     if (expression === twoFieldBlock) return { count: 2, separator: ':', multiline: true }
     const multiline = expression.startsWith(blockStart + headerGuard)
-    const prefix = multiline ? blockStart + headerGuard : start
+    const marker = (['-', '+', '*', ''] as const).find(item => expression.startsWith(inferredStart(item)))
+    const prefix = multiline ? blockStart + headerGuard : marker !== undefined ? inferredStart(marker) : start
     if (!expression.startsWith(prefix)) return
     const first = /^\(\(\?!((?:\\.|[^)\\])+)\)\\S/u.exec(expression.slice(prefix.length))
     if (!first) return
     const literal = first[1]
     const count = expression.split(fieldPattern(literal)).length - 1 + Number(multiline)
     const separator = literal.replace(/\\(.)/gu, '$1')
+    if (marker !== undefined) {
+        for (const spaced of [true, false]) {
+            const line = { marker, spaced }
+            if (delimitedRule(count, separator, false, line) === expression) return { count, separator, line }
+        }
+        return
+    }
     if (delimitedRule(count, separator, multiline) === expression) return multiline ? { count, separator, multiline: true } : { count, separator }
+}
+
+type Inference = { format: DelimitedFormat } | { error: 'unsupported' | 'ambiguous' | 'fields' }
+
+/** Infer only repeated literal separators. A single example cannot establish arbitrary regexp semantics. */
+export function inferDelimitedFormat(sample: string, availableFields: number, visible: (offset: number, token: string) => boolean): Inference {
+    if (!sample.trim() || sample.length > 16384) return { error: 'unsupported' }
+    const lines = sample.split(/\r?\n/u)
+    const multiline = lines.length > 1
+    if (multiline && (lines[0] !== ':::anki' || lines[lines.length - 1] !== ':::' || lines.length < 4)) return { error: 'unsupported' }
+    const header = lines[multiline ? 1 : 0]
+    const bullet = !multiline && /^([-+*]) /u.exec(header)
+    const marker: LineMarker = bullet ? bullet[1] as LineMarker : ''
+    const content = marker ? header.slice(2) : header
+    if (!content.trim() || /^\s*(?:```|~~~|<!--|(?:Tags|ID)\s*:)/iu.test(content)) return { error: 'unsupported' }
+    const offset = (multiline ? sample.indexOf('\n') + 1 : 0) + (marker ? 2 : 0)
+    const candidates = [...content.matchAll(/::+|\|+|=>|→|:(?=[ \t])/gu)]
+        .filter(token => token[0] !== ':' || /[ \t]/u.test(content[token.index - 1] ?? ''))
+        .filter(token => visible(offset + token.index, token[0]))
+    const choices = new Set(candidates.map(token => token[0]))
+    if (choices.size > 1) return { error: 'ambiguous' }
+    if (!choices.size && !multiline) return { error: 'unsupported' }
+    const separator = candidates[0]?.[0] ?? ':'
+    const count = candidates.length + 1 + Number(multiline)
+    if (count > availableFields) return { error: 'fields' }
+    const spaced = candidates.every(m => /[ \t]/u.test(content[m.index - 1] ?? '') &&
+        /[ \t]/u.test(content[m.index + m[0].length] ?? ''))
+    const format: DelimitedFormat = multiline ? { count, separator, multiline: true } : { count, separator, line: { marker, spaced } }
+    const expression = delimitedRule(count, separator, multiline, format.line)
+    const match = expression && new RegExp(expression, 'm').exec(sample)
+    if (!match || match.index !== 0 || match[0] !== sample || match.length !== count + 1) return { error: 'unsupported' }
+    return { format }
 }
 
 interface RuleSources {

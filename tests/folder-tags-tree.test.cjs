@@ -84,7 +84,10 @@ test('a saved folder profile reopens with its included and excluded branches and
         getAbstractFileByPath: path => root.children.find(folder => folder.path === path) } },
         async saveData(data) { stored = JSON.stringify(data.settings) } }
     const lock = (_plugin, run) => run()
+    const confirmations = [], discards = []
+    const settle = () => new Promise(resolve => setImmediate(resolve))
     const modules = await load(['sync-profiles-ui', 'folder-tree', 'sync-profiles'], { Modal, Setting, TFolder,
+        confirmDialog: async () => confirmations.shift(), confirmDiscardChanges: async () => discards.shift(),
         installModalLayout() {}, withFastScanReadLock: lock, savePluginDataInOrder: lock, uiFor: () => (_en, ru) => ru,
         uiDiagnostic: String }, {}, { crypto: require('node:crypto').webcrypto })
     const ui = modules['sync-profiles-ui']
@@ -112,6 +115,24 @@ test('a saved folder profile reopens with its included and excluded branches and
     choose(view, 'Изменить').click()
     assert.ok(choose(view, 'Включённые папки (2)'))
     assert.ok(choose(view, 'Исключённые папки (1)'))
+    const folderRule = view.elements().find(el => el.attr['aria-label'] === 'Правило для папки ' + core.path)
+    folderRule.value = 'include'
+    folderRule.onchange()
+    confirmations.push(false)
+    await choose(view, 'Удалить профиль').onclick()
+    assert.equal(folderRule.value, 'include')
+    assert.ok(view.elements().includes(folderRule), 'cancelled deletion keeps the editable draft')
+    discards.push(false)
+    activeModal.close()
+    await settle()
+    assert.equal(activeModal.titleEl.textContent, 'Редактирование профиля папок')
+    assert.equal(folderRule.value, 'include')
+    discards.push(true)
+    choose(view, 'Отмена').click()
+    await settle()
+    assert.equal(activeModal.titleEl.textContent, 'Профили папок')
+    assert.deepEqual(JSON.parse(stored).SYNC_FOLDER_PROFILES[0].excludedFolders, [core.path])
+
 })
 
 test('folder tags mount on demand, survive toggles, and edit only the selected path', async () => {
@@ -292,4 +313,100 @@ test('migration chooses an existing scope in a large vault by mouse or keyboard;
     text('Entire vault').click()
     text('Preview files').click()
     assert.equal(calls.at(-1),'')
+})
+
+test('deck assignment cancellation and its native close preserve the folder rule during a pending save', async () => {
+    const selector = new Element('div'), folder = new TFolder('Lessons'), root = new TFolder('/', folder)
+    const find = (el, text) => el.elements().find(node => node.textContent === text)
+    const tick = () => new Promise(resolve => setImmediate(resolve))
+    let modal, writes = 0, release, discard = false
+    class Modal {
+        contentEl = new Element('div'); titleEl = new Element('h2'); modalEl = new Element('div')
+        open() { modal = this; this.onOpen() }
+        close() { this.onClose() }
+    }
+    class Setting {
+        constructor(el) { this.el = el }
+        setName() { return this }
+        setDesc() { return this }
+        addButton(build) {
+            const button = this.el.createEl('button')
+            build({ setButtonText(text) { button.setText(text); return this }, onClick(cb) { button.onclick = cb; return this } })
+            return this
+        }
+    }
+    const plugin = { settings: { Defaults: { Deck: 'Default' } },
+        app: { vault: { getRoot: () => root, getAbstractFileByPath: path => path === folder.path ? folder : undefined } },
+        async saveData() { writes++; await new Promise(resolve => { release = resolve }) } }
+    const lock = (_plugin, run) => run()
+    const modules = await load(['deck-routes-ui', 'folder-tree', 'deck-routes'], { Modal, Setting, TFolder,
+        uiFor: () => en => en, uiDiagnostic: String, installModalLayout() {}, confirmDiscardChanges: async () => discard,
+        confirmDialog: async () => false, savePluginDataInOrder: lock, withFastScanReadLock: lock })
+    modules['deck-routes-ui'].installDeckRoutingSettings(selector, plugin)
+    find(selector, 'Manage Deck Assignments').click()
+    const view = modal.contentEl
+    find(view, 'Add Folder Rule').click()
+    find(view, 'Select').click()
+    const mode = view.elements().find(el => el.classList.contains('rudonium-deck-routes-mode-select'))
+    mode.value = 'default'; mode.onchange()
+    modal.close(); await tick()
+    assert.equal(find(view, 'Save Rule').disabled, false)
+    const saving = find(view, 'Save Rule').onclick()
+    modal.close()
+    assert.equal(writes, 1)
+    assert.ok(find(view, 'Saving the folder rule…'))
+    release(); await saving
+    assert.deepEqual(Object.keys(plugin.settings.FOLDER_DEFAULT_DECKS), [folder.path])
+    find(view, 'Edit').click()
+    await find(view, 'Remove Rule').onclick()
+    assert.equal(writes, 1)
+    find(view, 'Cancel').click()
+    assert.equal(find(view, 'Close').attr['data-rudonium-close-action'], 'true')
+})
+
+test('export rule draft survives a failed save and guards both explicit and native exits', async () => {
+    let modal, writes = 0, completed = 0, rejectSave, discard = false
+    const tick = () => new Promise(resolve => setImmediate(resolve))
+    const button = label => modal.contentEl.elements().find(el => el.textContent === label)
+    class Modal {
+        contentEl = new Element('div'); titleEl = new Element('h2'); modalEl = new Element('div')
+        open() { modal = this; this.onOpen() }
+        close() { this.closedByHost = true; this.onClose() }
+    }
+    class Setting {
+        constructor(el) { this.el = el.createEl('label') }
+        setName(name) { this.el.setText(name); return this }
+        setDesc() { return this }
+        control(build, tag) {
+            const field = this.el.createEl(tag)
+            const control = { inputEl: field, selectEl: field, setPlaceholder() { return this },
+                setValue(value) { field.value = value; return this }, addOption() { return this },
+                onChange(callback) { field.onchange = () => callback(field.value); return this } }
+            build(control); return this
+        }
+        addText(build) { return this.control(build, 'input') }
+        addDropdown(build) { return this.control(build, 'select') }
+    }
+    const mods = await load(['export-rules-ui', 'export-rules'], { Modal, Setting, installModalLayout() {},
+        uiFor: () => en => en, uiDiagnostic: String, confirmDiscardChanges: async () => discard })
+    const profile = { id: 'p', name: 'Profile', exportRules: [{ id: 'r', name: 'Rule', deck: 'Deck', fields: [], tags: [] }] }
+    const plugin = { app: {}, settings: {}, fields_dict: {} }
+    mods['export-rules-ui'].openExportRulesEditor(plugin, profile, async () => {
+        if (++writes === 1) await new Promise((ok, fail) => { rejectSave = fail })
+    }, () => { completed++ })
+    const name = button('Rule name').children[0]
+    name.value = 'Changed'; name.onchange()
+    modal.close(); await tick()
+    assert.equal(name.value, 'Changed')
+    const save = button('Save Rules'), cancel = button('Cancel')
+    assert.equal(save.parentElement.children.at(-1), cancel)
+    assert.equal(cancel.attr['data-rudonium-close-action'], 'true')
+    const writing = save.onclick()
+    modal.close()
+    assert.equal(modal.closedByHost, undefined)
+    rejectSave(new Error('offline')); await writing
+    assert.equal(writes, 1); assert.equal(completed, 0)
+    assert.equal(name.value, 'Changed'); assert.equal(profile.exportRules[0].name, 'Rule')
+    await save.onclick()
+    assert.equal(writes, 2); assert.equal(completed, 1); assert.equal(modal.closedByHost, true)
 })

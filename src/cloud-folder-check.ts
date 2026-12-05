@@ -14,6 +14,7 @@ import { Md5 } from 'ts-md5'
 import { englishUi } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { storageFooter, storageExit, storageStatus } from './storage-dialog'
 import { vaultFolderEntries } from './folder-tree'
 
 export interface CloudFolderIssue { path: string; reason: string }
@@ -188,7 +189,7 @@ class CloudFolderModal extends Modal {
         this.contentEl.empty()
     }
 
-    private footer(): HTMLElement { return this.contentEl.createDiv({ cls: 'modal-button-container' }) }
+    private footer(): HTMLElement { return storageFooter(this.contentEl) }
 
     private showPicker(): void {
         this.contentEl.empty()
@@ -203,6 +204,7 @@ class CloudFolderModal extends Modal {
         list.classList.add('rudonium-cloud-folder-check-list')
         const footer = this.footer()
         const check = footer.createEl('button', { text: this.t('Check Folder', 'Проверить папку'), cls: 'mod-cta' })
+        storageExit(footer, this.t('Cancel', 'Отмена'), () => this.close())
         let selected = folders.includes(this.preferred) ? this.preferred : ''
         const filter = () => {
             const query = search.value.trim().toLocaleLowerCase()
@@ -227,7 +229,7 @@ class CloudFolderModal extends Modal {
     private async check(path: string): Promise<void> {
         this.contentEl.empty()
         const status = this.contentEl.createEl('p', { text: this.t('Reading saved Markdown…', 'Читаем сохранённые заметки…'), attr: { role: 'status' } })
-        this.footer().createEl('button', { text: this.t('Cancel', 'Отмена') }).onclick = () => this.close()
+        storageExit(this.footer(), this.t('Cancel', 'Отмена'), () => this.close())
         try {
             let updated = 0
             const result = await this.run(path, this.abort.signal, (completed, total) => {
@@ -240,22 +242,24 @@ class CloudFolderModal extends Modal {
             if (!this.abort.signal.aborted) this.showResult(result)
         } catch (error) {
             if (this.abort.signal.aborted) return
-            status.setText(error instanceof Error ? error.message : String(error))
-            this.footer().createEl('button', { text: this.t('Choose Folder', 'Выбрать папку') }).onclick = () => this.showPicker()
+            this.contentEl.empty()
+            storageStatus(this.contentEl.createEl('p'), error instanceof Error ? error.message : String(error), 'error')
+            this.contentEl.createEl('button', { text: this.t('Choose Folder', 'Выбрать папку') }).onclick = () => this.showPicker()
+            storageExit(this.footer(), this.t('Close', 'Закрыть'), () => this.close())
         }
     }
 
     private showResult(result: CloudFolderResult): void {
         this.contentEl.empty()
         this.contentEl.createEl('p', { text: result.folder || this.t('Entire vault (/)', 'Всё хранилище (/)') })
-        this.contentEl.createEl('p', { text: checkedCount(result.checked, 'file', this.t) + ' ' + this.t(`Unchanged ${result.unchanged} · Changed ${result.changed.length} · Unindexed ${result.unindexed.length} · Unavailable ${result.unavailable.length}`,
-            `Без правок: ${result.unchanged} · Изменено: ${result.changed.length} · Без экспорта: ${result.unindexed.length} · Недоступно: ${result.unavailable.length}`) })
+        storageStatus(this.contentEl.createEl('p'), checkedCount(result.checked, 'file', this.t) + ' ' + this.t(`Unchanged ${result.unchanged} · Changed ${result.changed.length} · Unindexed ${result.unindexed.length} · Unavailable ${result.unavailable.length}`,
+            `Без правок: ${result.unchanged} · Изменено: ${result.changed.length} · Без экспорта: ${result.unindexed.length} · Недоступно: ${result.unavailable.length}`), result.complete ? 'success' : 'warning')
         if (!result.complete) this.contentEl.createEl('p', { text: this.t('The check is incomplete. Resolve the unavailable files and run it again.', 'Проверка завершилась частично. Устраните ошибки доступа и повторите её.'), cls: 'mod-warning' })
         this.showIssues(this.t('Changed since last confirmed export', 'Изменены после последнего экспорта'), result.changed)
         this.showIssues(this.t('Unavailable', 'Недоступны'), result.unavailable)
         this.showIssues(this.t('Without a confirmed export', 'Без подтверждённого экспорта'), result.unindexed)
-        const footer = this.footer()
-        footer.createEl('button', { text: this.t('Choose Folder', 'Выбрать папку') }).onclick = () => this.showPicker()
+        this.contentEl.createEl('button', { text: this.t('Choose Folder', 'Выбрать папку') }).onclick = () => this.showPicker()
+        storageExit(this.footer(), this.t('Close', 'Закрыть'), () => this.close())
     }
 
     private showIssues(title: string, rows: readonly CloudFolderIssue[]): void {

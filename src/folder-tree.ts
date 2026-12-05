@@ -184,7 +184,7 @@ export function createFolderTree<Action extends RowAction>(parent: HTMLElement, 
             let toggle: HTMLButtonElement | undefined
             if (hasChildren) {
                 const ariaLabel = open ? t(`Collapse ${node.path}`, `Свернуть ${node.path}`) : t(`Expand ${node.path}`, `Развернуть ${node.path}`)
-                toggle = row.createEl('button', { text: open ? '▾' : '▸', title: ariaLabel,
+                toggle = row.createEl('button', { text: open ? '▾' : '▸',
                     attr: { type: 'button', 'aria-label': ariaLabel, 'aria-expanded': String(open) } })
                 toggle.classList.add('rudonium-folder-tree-toggle')
                 toggle.disabled = disabled
@@ -207,7 +207,7 @@ export function createFolderTree<Action extends RowAction>(parent: HTMLElement, 
                     }
                 }
             } else row.createSpan({ attr: { 'aria-hidden': 'true' } })
-            const label = row.createDiv({ title: node.path })
+            const label = row.createDiv({ attr: { 'aria-description': node.path } })
             label.classList.add('rudonium-wrap-anywhere')
             const name = (options.pickSearchResults && query.includes('/') ? node.path : node.name).normalize('NFC')
             const at = options.pickSearchResults && query ? name.toLowerCase().indexOf(query) : -1

@@ -6,7 +6,8 @@
  * Интерфейс выбора папок, включаемых в синхронизацию. Изменение профиля передаётся правилам
  * sync-profiles, которыми пользуются сканирование и аудит.
  */
-import { Modal, Notice, Setting, TFolder } from 'obsidian'
+import { Modal, Setting, TFolder } from 'obsidian'
+import { showStatusNotice } from './status-notice'
 import type MyPlugin from '../main'
 import { savePluginDataInOrder, withFastScanReadLock } from './fast-scan'
 import { createFolderTree, vaultFolderEntries } from './folder-tree'
@@ -15,6 +16,7 @@ import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
 import { readSyncProfiles } from './sync-profiles'
 import type { SyncFolderProfile } from './sync-profiles'
+import { confirmDialog, confirmDiscardChanges } from './dialog-confirmation'
 import { openExportRulesEditor } from './export-rules-ui'
 
 type ProfileSettings = ReturnType<typeof readSyncProfiles>
@@ -82,6 +84,14 @@ function assertUnchanged(profiles: readonly SyncFolderProfile[], expected: SyncF
 class SyncProfilesModal extends Modal {
     private busy = false
     private closed = false
+    private prompting = false
+    private exitEditor?: () => void
+
+    close(): void {
+        if (this.closed || this.busy || this.prompting) return
+        if (this.exitEditor) this.exitEditor()
+        else super.close()
+    }
 
     constructor(private readonly plugin: MyPlugin, private readonly onChange: () => void) {
         super(plugin.app)
@@ -98,7 +108,8 @@ class SyncProfilesModal extends Modal {
         this.contentEl.empty()
     }
 
-    private showProfiles(): void {
+    private showProfiles(focusProfile?: string): void {
+        this.exitEditor = undefined
         const t = uiFor(this.plugin.settings)
         this.titleEl.setText(t('Manage Sync Profiles', 'Профили папок'))
         this.contentEl.empty()
@@ -109,7 +120,10 @@ class SyncProfilesModal extends Modal {
             const setting = new Setting(this.contentEl)
                 .setName(profile.id === activeId ? t(`${profile.name} (active)`, `${profile.name} (активен)`) : profile.name)
                 .setDesc(profileDescription(this.plugin, profile, t))
-                .addButton(button => button.setButtonText(t('Edit', 'Изменить')).onClick(() => this.editProfile(profile)))
+                .addButton(button => {
+                    button.setButtonText(t('Edit', 'Изменить')).onClick(() => this.editProfile(profile))
+                    if (profile.id === focusProfile) button.buttonEl?.focus()
+                })
                 .addButton(button => button.setButtonText(t('Export Rules', 'Правила экспорта')).onClick(() => {
                     openExportRulesEditor(this.plugin, profile, rules => saveProfiles(this.plugin, state => {
                         assertUnchanged(state.profiles, profile, t)
@@ -122,9 +136,11 @@ class SyncProfilesModal extends Modal {
                 }))
             setting.descEl.classList.add('rudonium-wrap-anywhere')
         }
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        footer.createEl('button', { text: t('New Profile', 'Создать профиль'), cls: 'mod-cta' }).onclick = () => this.editProfile()
+        const add = this.contentEl.createEl('button', { text: t('New Profile', 'Создать профиль') })
+        add.onclick = () => this.editProfile()
+        if (focusProfile === '') add.focus()
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        footer.createEl('button', { text: t('Close', 'Закрыть'), attr: { 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
     private editProfile(profile?: SyncFolderProfile): void {
@@ -148,11 +164,11 @@ class SyncProfilesModal extends Modal {
         const excluded = summary.createDiv()
         const treeHost = this.contentEl.createDiv()
         const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
+        const remove = profile ? this.contentEl.createEl('button', { text: t('Delete Profile', 'Удалить профиль') }) : undefined
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         const save = footer.createEl('button', { text: t('Save Profile', 'Сохранить профиль'), cls: 'mod-cta' })
-        const cancel = footer.createEl('button', { text: t('Cancel', 'Отмена') })
-        const remove = profile ? footer.createEl('button', { text: t('Delete Profile', 'Удалить профиль'), cls: 'mod-warning' }) : undefined
+        const cancel = footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } })
+        const originalRules = new Map(rules)
 
         const pathsFor = (rule: FolderRule) =>
             [...rules].flatMap(([path, value]) => value === rule ? [path] : []).sort((a, b) => a.localeCompare(b))
@@ -212,8 +228,34 @@ class SyncProfilesModal extends Modal {
                 return control
             },
         })
-        cancel.onclick = () => this.showProfiles()
-        if (remove && profile) remove.onclick = () => this.confirmDelete(profile)
+        this.exitEditor = () => {
+            const dirty = name.value !== (profile?.name ?? '') || rules.size !== originalRules.size ||
+                [...rules].some(([path, value]) => originalRules.get(path) !== value)
+            if (!dirty) { this.showProfiles(profile?.id ?? ''); return }
+            this.prompting = true
+            void confirmDiscardChanges(this.app, t).then(discard => {
+                if (discard && !this.closed) this.showProfiles(profile?.id ?? '')
+            }).finally(() => { this.prompting = false })
+        }
+        cancel.onclick = () => this.close()
+        if (remove && profile) remove.onclick = async () => {
+            if (this.prompting || this.busy) return
+            this.prompting = true
+            let message = t(`Delete “${profile.name}” and its export rules?`, `Удалить профиль «${profile.name}» и его правила экспорта?`)
+            if (readSyncProfiles(this.plugin.settings).activeId === profile.id) message += ' ' + t(
+                'The folder filter will turn off. Future runs will use all folders.',
+                'Фильтр по папкам отключится. При следующем запуске будут использованы все папки.')
+            try {
+                const approved = await confirmDialog(this.app, t, { title: t('Delete Sync Profile', 'Удаление профиля папок'),
+                    message, accept: t('Delete Profile', 'Удалить профиль'), cancel: t('Cancel', 'Отмена'), destructive: true })
+                if (!approved || this.closed) return
+                await this.runSave(status, [remove, cancel, save, name], state => {
+                    assertUnchanged(state.profiles, profile, t)
+                    return { activeId: state.activeId === profile.id ? '' : state.activeId,
+                        profiles: state.profiles.filter(item => item.id !== profile.id) }
+                })
+            } finally { this.prompting = false }
+        }
         save.onclick = async () => {
             if (this.busy) return
             const label = name.value.trim()
@@ -243,29 +285,6 @@ class SyncProfilesModal extends Modal {
         name.focus()
     }
 
-    private confirmDelete(profile: SyncFolderProfile): void {
-        const t = uiFor(this.plugin.settings)
-        this.titleEl.setText(t('Delete Sync Profile', 'Удаление профиля папок'))
-        this.contentEl.empty()
-        this.contentEl.createEl('p', { text: t(`Delete “${profile.name}”?`, `Удалить профиль «${profile.name}»?`) })
-        if (readSyncProfiles(this.plugin.settings).activeId === profile.id) {
-            this.contentEl.createEl('p', { text: t('The folder filter will turn off. Future runs will use all folders.',
-                'Фильтр по папкам отключится. При следующем запуске будут использованы все папки.') })
-        }
-        const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        footer.classList.add('rudonium-wrap-controls')
-        const remove = footer.createEl('button', { text: t('Delete Profile', 'Удалить профиль'), cls: 'mod-warning' })
-        const cancel = footer.createEl('button', { text: t('Cancel', 'Отмена') })
-        cancel.onclick = () => this.editProfile(profile)
-        remove.onclick = () => this.runSave(status, [remove, cancel], state => {
-            assertUnchanged(state.profiles, profile, t)
-            return { activeId: state.activeId === profile.id ? '' : state.activeId,
-                profiles: state.profiles.filter(item => item.id !== profile.id) }
-        })
-        cancel.focus()
-    }
-
     private async runSave(status: HTMLElement, controls: (HTMLInputElement | HTMLButtonElement)[],
         change: (state: ProfileSettings) => ProfileSettings): Promise<void> {
         if (this.busy) return
@@ -277,7 +296,7 @@ class SyncProfilesModal extends Modal {
             await saveProfiles(this.plugin, change)
         } catch (error) {
             const message = uiDiagnostic(error, t)
-            if (this.closed) new Notice(t(`Could not save the sync profile. ${message}`, `Не удалось сохранить профиль папок. ${message}`))
+            if (this.closed) showStatusNotice(t(`Could not save the sync profile. ${message}`, `Не удалось сохранить профиль папок. ${message}`), t, 'error')
             else status.setText(message)
             return
         } finally {
@@ -319,7 +338,7 @@ export function installSyncProfileSettings(container: HTMLElement, plugin: MyPlu
                     })
                 } catch (error) {
                     const message = uiDiagnostic(error, t)
-                    new Notice(t(`Could not select the sync profile. ${message}`, `Не удалось выбрать профиль папок. ${message}`))
+                    showStatusNotice(t(`Could not select the sync profile. ${message}`, `Не удалось выбрать профиль папок. ${message}`), t, 'error')
                 } finally {
                     const focused = root.contains(root.ownerDocument.activeElement)
                     render()

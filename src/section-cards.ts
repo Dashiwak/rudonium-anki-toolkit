@@ -30,7 +30,7 @@ export function readSectionCards(text: string, expressions: Readonly<Record<stri
     // End this answer at the next peer or ancestor. A tagged child also starts a new
     // card, so a paragraph can never be exported as the answer to two questions.
     let boundary = text.length
-    const nextByLevel: number[] = Array(7).fill(text.length)
+    const nextByLevel = Array<number>(7).fill(text.length)
     for (let i = headings.length - 1; i >= 0; i--) {
         const { position, level, heading } = headings[i]
         // The writer inserts its plain ID directly below the tagged heading. A thematic

@@ -8,7 +8,7 @@
  */
 import { separatorRepair, type SeparatorRepair } from './card-format-presets'
 import { activeCardMarkdown } from './archived-card'
-import { maskIdMarkerHtmlLiterals } from './id-marker-literals'
+import { cardSeparatorVisible, maskIdMarkerHtmlLiterals } from './id-marker-literals'
 import { readSuspendLine } from './suspend-label'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 import { markedPageAnswerBoundary, parseAnkiIdMarker } from './anki-id-marker'
@@ -83,6 +83,7 @@ export function findLinkedBullets(content: string, trackLines = false, syntax?: 
     content = content.slice(0, markedPageAnswerBoundary(content))
 
     const visible = /%%|\$|\x60|<(?!!--[ \t]*ID:)|\\\[/u.test(content) ? maskIdMarkerHtmlLiterals(content, true) : content
+    const separatorVisible = cardSeparatorVisible(content)
     const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(content)
     const closing = opening && /^---[ \t]*(?:\r?\n|$)/m.exec(content.slice(opening[0].length))
     if (opening && !closing) return result
@@ -152,6 +153,8 @@ export function findLinkedBullets(content: string, trackLines = false, syntax?: 
         if (!Number.isSafeInteger(id) || id <= 0) continue
         const repair = line === content.slice(start, endOfLine) ? separatorRepair(line, true) : undefined
         const body = repair ? repair.after.slice(2) : item[1]
+        if (!repair && Array.from(item[1].matchAll(/[ \t]+::[ \t]+/gu)).some(delimiter =>
+            !separatorVisible(start + item[0].length - item[1].length + delimiter.index + delimiter[0].indexOf('::'), '::'))) continue
         const [front, back, ...parts] = body.split(/[ \t]+::[ \t]+/).map(value => value.trim())
         // A cleared second slot belongs to the configured regex reader. Never take its next separator as the answer.
         if (!front || !back || /^::(?:[ \t]|$)/u.test(back)) continue
@@ -183,6 +186,7 @@ export async function readLinkedBulletModels(ids: ReadonlySet<number>,
     snapshots?: Map<number, NoteSnapshot>,
     readNotes: (notes: number[]) => Promise<unknown> = notes =>
         withAnkiDeadline(() => AnkiConnect.invoke('notesInfo', { notes }), 'Anki linked note types'),
+    ownerNames?: Map<number, string>,
 ): Promise<Map<number, LinkedBulletModel>> {
     const models = new Map<number, LinkedBulletModel>()
     const requested = Array.from(ids)
@@ -197,6 +201,7 @@ export async function readLinkedBulletModels(ids: ReadonlySet<number>,
             if (typeof note !== 'object' || note === null || !('noteId' in note) ||
                 typeof note.noteId !== 'number' || !requestedIds.has(note.noteId)) continue
             if (seen.has(note.noteId)) {
+                ownerNames?.delete(note.noteId)
                 models.delete(note.noteId)
                 snapshots?.delete(note.noteId)
                 continue
@@ -204,6 +209,7 @@ export async function readLinkedBulletModels(ids: ReadonlySet<number>,
             seen.add(note.noteId)
             if (!('modelName' in note) || typeof note.modelName !== 'string' || !note.modelName ||
                 !('fields' in note) || !note.fields || typeof note.fields !== 'object' || Array.isArray(note.fields)) continue
+            ownerNames?.set(note.noteId, note.modelName)
             const fieldNames = new Set(Object.keys(note.fields))
             if (fieldNames.has('Front') && fieldNames.has('Back')) {
                 models.set(note.noteId, { name: note.modelName, fieldNames })

@@ -133,7 +133,8 @@ test("settings targets the current Markdown editor; previews, detects changed bu
         constructor() { modal = this; this.contentEl = new Element("main"); this.titleEl = new Element("h2"); }
         open() {} close() { this.closed = true; }
     }
-    const api = { MarkdownView, Modal, Notice: class { constructor(msg) { notices.push(msg); } }, uiFor: () => t,
+    const discard = [];
+    const api = { MarkdownView, Modal, installModalLayout() {}, confirmDiscardChanges: async () => discard.shift() ?? true, Notice: class { constructor(msg) { notices.push(msg); } }, uiFor: () => t,
         settingToData: async () => ({ FROZEN_REGEXP: normal }) };
     const loaded = await load([...names, "frozen-fields-ui"], api);
     const plugin = { app: { workspace: { getActiveViewOfType: () => active, getActiveFile: () => file, getLeavesOfType: () => [{ view }] } },
@@ -180,7 +181,12 @@ test("settings targets the current Markdown editor; previews, detects changed bu
     for (let i = 0; i < 3; i++) buttonByText(last, "Remove field").onclick();
     assert.equal(buffer, saved);
     assert.ok(buttonByText(last, "Remove block"));
-    buttonByText(last, "Cancel").onclick();
+    discard.push(false);
+    modal.close(); await settle();
+    assert.equal(modal.closed, undefined);
+    assert.ok(buttonByText(last, "Remove block"));
+    buttonByText(last, "Cancel").onclick(); await settle();
+    assert.equal(modal.closed, true);
     assert.equal(buffer, saved);
     assert.equal(writes, 2);
     const changedSchema = await open();

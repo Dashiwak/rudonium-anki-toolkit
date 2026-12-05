@@ -44,7 +44,7 @@ async function fixture(values = fields) {
         'custom-regexp-worker','anki','constants','format','note','file','portable-parser','bidirectional-blocks','card-export-diagnostics',
         'markdown-pipeline','card-format-presets','page-card','deck-routes','page-id-location','bidirectional-markdown'], api,
         { anki: 'export {}' })
-    return { ...modules['anki-source-restore'], plugin, file, note, presets: modules['card-format-presets'].cardFormatPresets }
+    return { ...modules['anki-source-restore'], plugin, file, note, presets: modules['card-format-presets'].selectableCardFormats }
 }
 
 test('restore the upstream dictionary note at its linked path with its ID, fields and custom markers', async () => {
@@ -243,4 +243,90 @@ test('cancelling restoration while the vault queues its write preserves the dest
     plugin.app.vault.process = process
     await commitAnkiSourceRestore(plugin, plan)
     assert.equal(file.text.split(String(id)).length, 2)
+})
+
+test('Anki-only repair previews staged HTML without writing and validates the destination before saving either side', async () => {
+    const { prepareAnkiSourceRestore, commitAnkiSourceRestore, plugin, note, file } = await fixture()
+    const original = structuredClone(note)
+    const source = file.text
+    let writes = 0
+    const edits = { original, fields: { '-FW': 'LOOK WELL' }, async apply() {
+        writes++
+        note.fields['-FW'].value = 'LOOK WELL'
+    } }
+    const plan = await prepareAnkiSourceRestore(plugin, id, 'User', { path, edits })
+    assert.match(plan.block, /LOOK WELL/)
+    assert.equal(note.fields['-FW'].value, 'LOOK YOUNG')
+    assert.equal(file.text, source)
+    await assert.rejects(commitAnkiSourceRestore(plugin, plan, undefined, { line: 0, block: plan.block }), e => e.code === 'position')
+    assert.equal(writes, 0)
+    file.text += 'changed'
+    await assert.rejects(commitAnkiSourceRestore(plugin, plan), e => e.code === 'stale')
+    assert.equal(writes, 0)
+    file.text = source
+    await commitAnkiSourceRestore(plugin, plan)
+    assert.equal(writes, 1)
+    assert.equal(note.fields['-FW'].value, 'LOOK WELL')
+    assert.match(file.text, /LOOK WELL/)
+})
+
+test('interrupted cross-application restoration retries the confirmed Anki state and inserts a single Markdown block', async () => {
+    const { prepareAnkiSourceRestore, commitAnkiSourceRestore, plugin, note, file } = await fixture()
+    let writes = 0
+    const edits = { original: structuredClone(note), fields: { '-FW': 'LOOK WELL' }, async apply() {
+        if (note.fields['-FW'].value === 'LOOK WELL') return
+        writes++
+        note.fields['-FW'].value = 'LOOK WELL'
+    } }
+    const prepare = () => prepareAnkiSourceRestore(plugin, id, 'User', { path, edits })
+    const plan = await prepare()
+    const vault = plugin.app.vault
+    const process = vault.process
+    vault.process = async () => { throw new Error('test write failure') }
+    await assert.rejects(commitAnkiSourceRestore(plugin, plan), /Anki edits were saved/)
+    assert.equal(writes, 1)
+    assert.equal(file.text, '# look young\r\n')
+    vault.process = process
+    await commitAnkiSourceRestore(plugin, await prepare())
+    assert.equal(writes, 1)
+    assert.equal(file.text.split(String(id)).length, 2)
+})
+
+test('Anki-only repair refuses outdated, generated, and unknown fields before preview or write', async () => {
+    const { prepareAnkiSourceRestore, commitAnkiSourceRestore, plugin, note, file } = await fixture()
+    const original = structuredClone(note)
+    let writes = 0
+    const prepare = fields => prepareAnkiSourceRestore(plugin, id, 'User', { path, edits: { original, fields, apply: async () => { writes++ } } })
+    for (const fields of [{ Context: 'new' }, { File: 'other.md' }, { unknown: 'unexpected' }]) {
+        await assert.rejects(prepare(fields), e => e.code === 'stale')
+    }
+    const plan = await prepare({ '-FW': 'LOOK WELL' })
+    note.fields['-NW'].value = 'concurrent edit'
+    await assert.rejects(prepare({ '-FW': 'LOOK WELL' }), e => e.code === 'stale')
+    await assert.rejects(commitAnkiSourceRestore(plugin, plan), e => e.code === 'stale')
+    assert.equal(writes, 0)
+    assert.equal(file.text, '# look young\r\n')
+})
+
+test('restoring saved inferred syntax writes a parseable Markdown line with its required dash and original ID', async () => {
+    const { prepareAnkiSourceRestore, commitAnkiSourceRestore, plugin, note, file } = await fixture({Front: 'Орнамент?', Back: 'Хохлома'})
+    const { delimitedRule } = (await load(['delimited-rule'], {}))['delimited-rule']
+    plugin.settings.CUSTOM_REGEXPS[model] = delimitedRule(2, '::', false, { marker: '-', spaced: true })
+    note.tags = []
+    const plan = await prepareAnkiSourceRestore(plugin, id, 'User', {path})
+    assert.equal(plan.manualReason, undefined)
+    assert.match(plan.block, /^- Орнамент\? :: Хохлома\r?\nID: 1778136066587$/u)
+    await commitAnkiSourceRestore(plugin, plan)
+    assert.ok(file.text.includes('- Орнамент? :: Хохлома'))
+})
+
+test('tab-separated cards with three fields restore and re-export the reviewed ID and example', async () => {
+    const { prepareAnkiSourceRestore, commitAnkiSourceRestore, plugin, note, file, presets } =
+        await fixture({ Word: 'lacquer', Meaning: 'a protective coating', Example: 'A lacquered spoon.' })
+    plugin.settings.CUSTOM_REGEXPS[model] = presets.find(item => item.id === 'tsv-triple').expression
+    note.tags = []
+    const plan = await prepareAnkiSourceRestore(plugin, id, 'User', { path })
+    assert.match(plan.block, /^lacquer\ta protective coating\tA lacquered spoon\.\r?\nID: 1778136066587$/u)
+    await commitAnkiSourceRestore(plugin,plan)
+    assert.ok(file.text.includes('lacquer\ta protective coating\tA lacquered spoon.'))
 })

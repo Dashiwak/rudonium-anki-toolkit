@@ -6,6 +6,7 @@
  * Элементы управления оптимизацией изображений. Сохранённые параметры проходят проверку в
  * image-optimizer перед использованием при экспорте.
  */
+import { storageStatus } from './storage-dialog'
 import { Setting } from 'obsidian'
 import type { ToggleComponent } from 'obsidian'
 import type MyPlugin from '../main'
@@ -204,6 +205,7 @@ export function installImageOptimizationSettings(container: HTMLElement, plugin:
             : feedback?.text ?? (invalidFolder ? t('Enter a full folder path to keep originals.', 'Введите полный путь к папке для оригиналов.')
                 : pendingFolder ? t('Save the folder to apply this choice.', 'Сохраните папку, чтобы применить настройку.')
                     : edited ? t('Save the limits before opening the Obsidian preview.', 'Сохраните ограничения перед открытием предпросмотра.') : ''))
+        if (!busy && valid && feedback) storageStatus(status, feedback.text, feedback.error ? 'error' : 'success')
         status.hidden = !status.textContent
     }
 

@@ -115,7 +115,7 @@ test('one-way: canonically equivalent YAML, folder and note tags are sent once o
 test('one-way: 768 mixed local/remote updates, conflicts and untouched fields use the correct file and ID', async () => {
     const api = await all, total=768, notes=[], snapshots=new Map(), records=new Map(), expected=new Map()
     const digest = api['oneway-history'].oneWayFieldDigest
-    const expectedConflicts = new Set()
+
     for(let i=0;i<total;i++) {
         const id = 80000+i
         const modelName=i%2 ? 'Vocab' : 'Basic'
@@ -127,13 +127,12 @@ test('one-way: 768 mixed local/remote updates, conflicts and untouched fields us
         notes.push({id,modelName,path,deck:'Geo',fields,authoredFields:['Front','Back'],tags:[]})
         snapshots.set(id,{modelName,tags:['marked','Private'],cards:[id+90000],fields:fieldsInAnki({...fields,Back:actual,Extra:'Anki only '+id})})
         records.set(id,{fields:{Front:digest(fields.Front),Back:digest(old)}})
-        if ([0,2,3].includes(i%7)) expected.set(id,{path,fields:{Back:wanted}})
-        if(i%7===6) expectedConflicts.add(id)
+        if (wanted !== actual) expected.set(id,{path,fields:{Back:wanted}})
     }
     const conflicts=new Set()
     const changes=await api['anki-delta'].prepareExistingNoteChanges(notes,()=>{},
         snapshots,undefined,{history:{get:id=>records.get(id)},allowDeckMoves:false,onFieldConflict:row=>conflicts.add(row.id)})
-    assert.deepEqual(conflicts,expectedConflicts)
+    assert.equal(conflicts.size,0)
     for(const [path,actions] of changes) for(const action of actions) {
         assert.equal(action.action,'updateNoteFields')
         const id=action.params.note.id, row=expected.get(id)
@@ -144,31 +143,31 @@ test('one-way: 768 mixed local/remote updates, conflicts and untouched fields us
     assert.equal(expected.size,0)
 })
 
-test('one-way: the edited Markdown question wins on a tracked ID; destructive, rich and untracked differences await review', async () => {
+test('one-way: authored values win for empty, rich, cloze and untracked fields', async () => {
     const api = await all
     const digest = api['oneway-history'].oneWayFieldDigest
     const cases = [
-        ['Казематы', 'Казематы+', 'Казематы0000', true],
-        ['Old', 'New', 'Old', true],
-        ['Old', '', 'Old', true],
-        ['Old', 'Old', 'Anki edit', false],
-        ['Old', 'New', 'New', false],
-        ['Old', 'New', 'Remote<img src="ink.png">', false],
-        ['Old', '', 'Remote', false],
-        ['Old', 'New', '', false],
-        ['Old', 'New', '[sound:record.mp3]', false],
-        ['Old', 'New', '{{c1::Cloze}}', false],
-        ['{{c1::Old}}', '{{c1::Local}}', '{{c1::Anki}}', false],
-        ['{{c1::Old}}', '{{c1::Local}}', '{{c1::Old}}', true],
-        ['Old', 'New', String.raw`\(E=mc^2\)`, false],
-        ['Old', String.raw`\[a+b\]`, 'Remote', false],
-        ['Old', 'New', '[latex]x^2[/latex]', false],
-        ['Old', 'New', '[$$]x^2[/$$]', false],
-        ['Old', 'New', '[$]x^2[/$]', false],
-        ['Old', 'The fee is $2.50', 'The fee is $3.00', true],
-        [undefined, 'New', 'Remote', false],
+        ['Казематы', 'Казематы+', 'Казематы0000'],
+        ['Old', 'New', 'Old'],
+        ['Old', '', 'Old'],
+        ['Old', 'Old', 'Anki edit'],
+        ['Old', 'New', 'New'],
+        ['Old', 'New', 'Remote<img src="ink.png">'],
+        ['Old', '', 'Remote'],
+        ['Old', 'New', ''],
+        ['Old', 'New', '[sound:record.mp3]'],
+        ['Old', 'New', '{{c1::Cloze}}'],
+        ['{{c1::Old}}', '{{c1::Local}}', '{{c1::Anki}}'],
+        ['{{c1::Old}}', '{{c1::Local}}', '{{c1::Old}}'],
+        ['Old', 'New', String.raw`\(E=mc^2\)`],
+        ['Old', String.raw`\[a+b\]`, 'Remote'],
+        ['Old', 'New', '[latex]x^2[/latex]'],
+        ['Old', 'New', '[$$]x^2[/$$]'],
+        ['Old', 'New', '[$]x^2[/$]'],
+        ['Old', 'The fee is $2.50', 'The fee is $3.00'],
+        [undefined, 'New', 'Remote'],
     ]
-    for (const [old,local,anki,changed] of cases) {
+    for (const [old,local,anki] of cases) {
         const src = source({ Front:local })
         src.authoredFields = ['Front']
         const available = old !== undefined ? {fields:{Front:digest(old)}} : undefined
@@ -177,10 +176,8 @@ test('one-way: the edited Markdown question wins on a tracked ID; destructive, r
         const changes = await api['anki-delta'].prepareExistingNoteChanges([src], (_,reason) => errors.push(reason),
             new Map([[src.id,note]]),undefined,{history:{get:()=>available},allowDeckMoves:false})
         const actions = changes.get(src.path) ?? []
-        assert.deepEqual(plain(actions), changed ? [request('updateNoteFields',{note:{id:src.id,fields:{Front:local}}})] : [])
-        const review = !changed && local !== old && local !== anki
-        assert.equal(errors.length, review ? 1 : 0, String(local)+' vs '+anki)
-        if (review) assert.match(errors[0], /Preview Export/)
+        assert.deepEqual(plain(actions), local !== anki ? [request('updateNoteFields',{note:{id:src.id,fields:{Front:local}}})] : [])
+        assert.deepEqual(errors, [], String(local)+' vs '+anki)
     }
 })
 
@@ -233,4 +230,22 @@ test('one-way: unchanged receipts do not checkpoint; a changed field and tag sur
     assert.equal(saved.fields.Back,oneWayFieldDigest(''))
     assert.deepEqual([...saved.managedTags],['y'])
     assert.equal((await OneWayHistory.open(disk,'history','Beta')).get(77,model),undefined)
+})
+
+test('a warm Markdown file is reconsidered if a live authored Anki field changed', async () => {
+    const modules = await all
+    const conf = modules['oneway-history'].confirmedFieldDigest
+    const matches = modules['anki-delta'].matchesExportedFields
+    const history = { modelName:'Basic', fields:{Front:conf('Q'), Back:conf('A')}, namedFields:[] }
+    const note = { modelName:'Basic', tags:['private'], cards:[501],
+        fields:fieldsInAnki({Front:'Q',Back:'A',Extra:'Anki only'}) }
+    assert.equal(matches(note,history),true)
+    note.fields.Extra.value = 'Private edit'
+    assert.equal(matches(note,history),true)
+    note.fields.Back.value = 'Changed outside Obsidian'
+    assert.equal(matches(note,history),false)
+    note.fields.Back.value = 'A'
+    assert.equal(matches({...note,modelName:'Changed model'},history),false)
+    assert.equal(matches(undefined,history),false)
+    assert.equal(matches(note,undefined),false)
 })

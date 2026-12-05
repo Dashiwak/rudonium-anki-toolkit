@@ -33,7 +33,7 @@ export function addPreviewPreference(container: HTMLElement, plugin: MyPlugin, s
         .addToggle(toggle => {
             mounted = state[surface] = toggle
             render()
-            toggle.onChange(async value => {
+            const save = async (value: boolean) => {
                 if (state.busy || value === (plugin.settings.BIDIRECTIONAL_PREVIEW === true)) return
                 state.busy = true
                 for (const item of [state.settings, state.preview]) item?.setDisabled(true)
@@ -53,7 +53,8 @@ export function addPreviewPreference(container: HTMLElement, plugin: MyPlugin, s
                     state.busy = false
                     render()
                 }
-            })
+            }
+            toggle.onChange(value => { void save(value) })
         })
     return () => { if (state[surface] === mounted) delete state[surface] }
 }

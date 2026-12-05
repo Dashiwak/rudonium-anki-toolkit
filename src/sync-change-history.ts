@@ -6,23 +6,26 @@
 import type MyPlugin from '../main'
 import type { ExportCardIssue } from './card-export-diagnostics'
 
-/** One skipped note can have both a block diagnostic and an ID diagnostic. */
+import { exportIssueKind, issueCode, issueKinds, type SyncIssueKind } from './sync-outcome'
+
+/** Keep one row per note/location and issue type, including multiple causes on the same note. */
 export function exportIssueHistory(path: string, issues: readonly ExportCardIssue[],
     describe: (issue: ExportCardIssue) => string): Omit<SyncHistoryChange, 'mode' | 'profile'>[] {
-    const groups = new Map<string, { noteId?: number; action: 'skip' | 'unknown'; messages: Set<string> }>()
+    const groups = new Map<string, { noteId?: number; issueKind?: SyncIssueKind; action: 'skip' | 'unknown'; messages: Set<string> }>()
     for (const issue of issues) {
         const action = issue.code === 'unconfirmed-response' ? 'unknown' : 'skip'
         const location = (issue.source?.line ?? issue.line) + ':' + (issue.source?.startColumn ?? 0)
-        const key = action + ':' + (issue.id === undefined ? location : issue.id)
+        const issueKind = exportIssueKind(issue)
+        const key = action + ':' + (issueKind ?? '') + ':' + (issue.id === undefined ? location : issue.id)
         let group = groups.get(key)
         if (!group) {
-            group = { noteId: issue.id, action, messages: new Set() }
+            group = { noteId: issue.id, issueKind, action, messages: new Set() }
             groups.set(key, group)
         }
         group.messages.add(describe(issue))
     }
-    return Array.from(groups.values(), ({ noteId, action, messages }) =>
-        ({ path, noteId, action, direction: 'to-anki', detail: Array.from(messages).join('\n') }))
+    return Array.from(groups.values(), ({ noteId, issueKind, action, messages }) =>
+        ({ path, noteId, issueKind, action, direction: 'to-anki', detail: Array.from(messages).join('\n') }))
 }
 
 const actions = ['add', 'edit', 'delete', 'move', 'tags', 'suspend', 'unsuspend', 'link', 'unlink', 'skip', 'error', 'unknown', 'normalize', 'cleanup', 'media', 'id-date', 'check'] as const
@@ -42,6 +45,7 @@ export type HistoryUndo =
     | { kind: 'markdown'; before: string; after: string }
 
 export interface SyncHistoryChange {
+    issueKind?: SyncIssueKind
     undo?: HistoryUndo
     mode: 'one-way' | 'two-way'
     direction: typeof directions[number]
@@ -60,6 +64,23 @@ export interface SyncHistoryRow extends SyncHistoryChange {
     undoState?: 'pending' | 'done'
     compact?: boolean
     omittedFields?: number
+}
+
+export function historyResult(row: SyncHistoryChange): 'success' | 'error' | 'skip' | 'unknown' | 'check' | 'conflict' {
+    if (row.issueKind === 'collision' && row.action === 'error') return 'conflict'
+    switch (row.action) {
+        case 'error': case 'skip': case 'unknown': case 'check': return row.action
+        default: return 'success'
+    }
+}
+
+export function matchesHistoryResult(row: SyncHistoryChange, outcome: string, issue: string): boolean {
+    const result = historyResult(row)
+    const conflict = row.issueKind === 'collision'
+    const problem = !conflict && (result === 'error' || result === 'unknown' || (result === 'skip' && !!row.issueKind))
+    if (outcome === 'conflicts' ? !conflict : outcome === 'problems' ? !problem : outcome && outcome !== result) return false
+    if (issue === 'unnumbered') return !row.issueKind && (problem || result === 'skip')
+    return !issue || row.issueKind === issue
 }
 
 interface Snapshot {
@@ -111,7 +132,7 @@ function snapshot(change: SyncHistoryChange, at: string): SyncHistoryRow {
     const undo = complete && validUndo(change.undo) && (change.undo.kind !== 'fields' ||
         fields.every(field => field.before !== undefined && field.after !== undefined)) ? structuredClone(change.undo) : undefined
     return {
-        undo, at, mode: change.mode, direction: change.direction, action: change.action,
+        undo, at, issueKind: change.issueKind, mode: change.mode, direction: change.direction, action: change.action,
         path: clip(change.path, 2048), noteId: Number.isSafeInteger(change.noteId) && change.noteId > 0 ? change.noteId : undefined,
         profile: change.profile && clip(change.profile, 256),
         title: change.title && clip(change.title, 256),
@@ -156,6 +177,7 @@ function validRow(raw: unknown): raw is SyncHistoryRow {
         directions.includes(row.direction) && typeof row.path === 'string' &&
         optional(row.operationId) && (row.undo === undefined || validUndo(row.undo)) &&
         (row.undoState === undefined || row.undoState === 'pending' || row.undoState === 'done') &&
+        (row.issueKind === undefined || Object.hasOwn(issueKinds, row.issueKind)) &&
         optional(row.profile) && optional(row.title) && optional(row.detail) &&
         (row.noteId === undefined || Number.isSafeInteger(row.noteId) && row.noteId > 0) &&
         (row.omittedFields === undefined || Number.isSafeInteger(row.omittedFields) && row.omittedFields > 0) &&
@@ -210,13 +232,21 @@ async function saveRows(plugin: MyPlugin, previous: Snapshot, rows: SyncHistoryR
     return next
 }
 
-export function setHistoryRetention(plugin: MyPlugin, limit: number): Promise<void> {
+export function setHistoryRetention(plugin: MyPlugin, limit: number): Promise<void>
+export function setHistoryRetention(plugin: MyPlugin, limit: number, approvedRemovals: number): Promise<number>
+export function setHistoryRetention(plugin: MyPlugin, limit: number, approvedRemovals?: number): Promise<void | number> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > maximumHistoryLimit) throw new RangeError('Invalid history limit')
     batches.delete(plugin)
     return inOrder(plugin, async () => {
         const old = plugin.settings.SYNC_CHANGE_HISTORY_LIMIT
         const previous = await load(plugin)
         const currentLimit = historyRetention(plugin)
+        // Re-evaluate the exact removal count in the history write queue. New sync events
+        // may have arrived while the confirmation was visible.
+        if (approvedRemovals !== undefined) {
+            const removed = Math.max(0, Math.min(previous.rows.length, currentLimit) - limit)
+            if (removed > approvedRemovals) return removed
+        }
         // A previous trim may have failed after its smaller setting reached disk.
         // Finish that trim before a larger limit can expose the discarded rows.
         if (limit > currentLimit && previous.rows.length > currentLimit) {
@@ -228,6 +258,7 @@ export function setHistoryRetention(plugin: MyPlugin, limit: number): Promise<vo
             throw error
         }
         if (limit <= currentLimit && previous.rows.length > limit) await saveRows(plugin, previous, previous.rows)
+        return approvedRemovals === undefined ? undefined : 0
     })
 }
 
@@ -274,9 +305,32 @@ export function recordSyncChanges(plugin: MyPlugin, changes: readonly SyncHistor
     return batch.done
 }
 
+/** Older releases sometimes saved a generated numbered label in addition to the stable cause.
+ * Convert just that label when displaying a row, preserving diagnostics and the stored receipt. */
+function displayHistoryRow(row: SyncHistoryRow): SyncHistoryRow {
+    const { issueKind, detail } = row
+    if (!issueKind || !detail) return row
+    const code = issueCode(issueKind)
+    const previousCodes = code === undefined ? [8, 1] : [code, code + 1]
+    const titles = issueKinds[issueKind]
+    const previousNames = issueKind === 'collision' ? ['Two-way sync collision', 'Коллизия двусторонней синхронизации']
+        : issueKind === 'ankiOnly' ? ['Note exists only in Anki', 'Запись существует только в Anki']
+        : issueKind === 'obsidianOnly' ? ['Note exists only in Obsidian', 'Запись существует только в Obsidian'] : []
+    const parts = detail.split(' · ')
+    // The generated label may precede a resolution or follow the deck in an audit receipt.
+    for (const index of new Set([0, parts.length - 1])) {
+        const match = /^(\d+)\. (.+)$/u.exec(parts[index])
+        if (!match || !previousCodes.includes(Number(match[1]))) continue
+        const language = titles.findIndex((title, i) => match[2] === title.replace(/^\d+\. /u, '') || match[2] === previousNames[i])
+        if (language !== -1) parts[index] = titles[language]
+    }
+    const normalized = parts.join(' · ')
+    return normalized === detail ? row : { ...row, detail: normalized }
+}
+
 export function readSyncChanges(plugin: MyPlugin): Promise<SyncHistoryRow[]> {
     batches.delete(plugin)
-    return inOrder(plugin, async () => (await load(plugin)).rows.slice(-historyRetention(plugin)).reverse())
+    return inOrder(plugin, async () => (await load(plugin)).rows.slice(-historyRetention(plugin)).reverse().map(displayHistoryRow))
 }
 
 export function clearSyncChanges(plugin: MyPlugin): Promise<void> {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { parseYaml } from 'obsidian'
+import { obsidankiTags } from './migrate-obsidanki'
 import { inspectMigrationFile } from './page-migration-router'
 import type { ExistingPage } from './page-migration-router'
 import { splitMigrationMarkdown, withoutMigrationKeys } from './migration-markdown'
@@ -88,6 +89,60 @@ function flashcardHeader(yaml: string, fragment: string): string | undefined {
     return remaining && close >= 0 ? remaining.slice(0, close+1) + mapEntry + remaining.slice(close+1) : '---' + eol + mapEntry + '---' + eol
 }
 
+function astHeadingTags(title: string): string[] {
+    return [...title.matchAll(/(?:^|\s)#([^\s#]+)/gu)].map(match => match[1])
+}
+
+/** A sliced AST card loses its parent headings. Resolve their scope before parsing
+ * the fragment so an inherited Cloze or custom model cannot become Basic. */
+function astSectionTags(parents: readonly string[], title: string, setting: unknown): string[] | undefined {
+    const directive = (tag: string) => /^anki(?:\/|_card_)/u.test(tag)
+    const scopes = [...parents, title].map(astHeadingTags)
+    const types = scopes.map(tags => tags.filter(directive)).reverse().find(tags => tags.length)
+    if (types?.some(type => type !== 'anki/cardType/basic')) return
+    const tags = scopes.slice(0, -1).flat().filter(tag => !directive(tag))
+    if (tags.some(tag => !/^[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*$/u.test(tag))) return
+    if (setting === false || setting === 'false' || !parents.length) return tags
+    if (setting !== undefined && setting !== true && setting !== 'true') return
+    const hierarchy = parents.map(heading => heading.replace(/(?:^|\s)#[^\s#]+/gu, '').replace(/[ \t]+#+$/u, '').trim())
+    if (hierarchy.some(name => !/^[\p{L}\p{N}_-]+$/u.test(name))) return
+    return [...tags, hierarchy.join('::')]
+}
+
+const srSchedule = /[ \t]*(<!--SR:!\d{4}-\d{2}-\d{2},\d+(?:\.\d+)?,\d+(?:\.\d+)?-->)[ \t]*$/u
+const srSpecial = /:::|\{\{c\d+::|==[^=]+==|<!--|%%|\x60|\\|\$|\s\^[\w-]+(?:\s|$)/u
+
+function srReview(context: MigrationContext): MigrationCandidate {
+    return { source: 'spaced-repetition', status: 'review', reason: context.t(
+        'Check the card direction, cloze syntax or field boundaries before migration.',
+        'Проверьте направление карточки, разметку пропусков и границы полей перед переносом.') }
+}
+
+/** Spaced Repetition's default multiline separator applies to the whole paragraph.
+ * A protected line within that paragraph makes its boundaries ambiguous. */
+function srParagraph(lines: Line[], at: number, eol: string, context: MigrationContext) {
+    if (at && lines[at - 1].text.trim()) return
+    let finish = at
+    while (finish < lines.length && lines[finish].text.trim()) finish++
+    const para = lines.slice(at, finish)
+    const dividers = para.flatMap((line, i) => line.visible && /^\?\??$/u.test(line.text.trim()) ? [i] : [])
+    if (!dividers.length) return
+    const divider = dividers[0]
+    const last = para[para.length - 1]
+    const schedule = srSchedule.exec(last.text)
+    const clean = para.map(line => line.text)
+    if (schedule) clean[clean.length - 1] = last.text.slice(0, schedule.index)
+    const front = clean.slice(0, divider).join(eol).trim()
+    const back = clean.slice(divider + 1).join(eol).trim()
+    const protectedLines = para.some((line, i) => !line.visible && !(i === para.length - 1 && schedule && !clean[i].trim()))
+    const ambiguous = dividers.length !== 1 || para[divider].text.trim() !== '?' || protectedLines ||
+        clean.some(line => srSpecial.test(line) || line.includes('::') || heading.test(line))
+    const candidate: MigrationCandidate = !ambiguous && front && back
+        ? { source: 'spaced-repetition', status: 'candidate', front, back }
+        : srReview(context)
+    return { finish, candidate, retained: schedule?.[1] ?? '' }
+}
+
 /** Ask the original format's parser to validate each complete range. Multiple
  * records keep the source file's YAML and every byte outside the selected ranges.
  * A whole-file format (notably Yanki) retains its own note-boundary semantics. */
@@ -111,10 +166,12 @@ export function inspectMigrationRecords(path: string, text: string, context: Mig
     }
     // Whole-file identifiers, archived decks, or native page properties cannot
     // safely be inherited by each child. Leave those pages to their own adapters.
-    if (['noteId','deckID','anki-page-ID','rudonium-id','test'].some(k => Object.hasOwn(props, k)) ||
+    if (['anki-id','noteId','deckID','anki-page-ID','rudonium-id','test'].some(k => Object.hasOwn(props, k)) ||
         (Object.hasOwn(props, 'deckStatus') && props.deckStatus !== false) || props.deckFile ||
         (Object.hasOwn(props, 'deckNumbering') && props.deckNumbering !== false) ||
         /^(?:[ \t]*<<\s*:|[^#\n]+:\s*[&*][\w-]+)/mu.test(parts.yaml)) return single
+    if (Object.hasOwn(props, 'deck') && (source === 'obsidanki' ||
+        ((!source || source === 'auto') && /\|>\s*\[|<\|/u.test(parts.body)))) return single
     const offset = parts.bom.length + parts.yaml.length
     const lines = readLines(parts.body, offset, context)
     const headerLines = (parts.yaml.match(/\n/gu) || []).length
@@ -123,14 +180,44 @@ export function inspectMigrationRecords(path: string, text: string, context: Mig
     const hasDeckMode = props.deckType === 'head' || props.deckType === 'list'
     const isAst = props.AnkiSync === true || props.AnkiSync === 'on' || props.AnkiSync === 'true'
     const astDepth = Number(props.cardDeclarationHeadingLevel ?? 4)
+    const astParents: { depth: number; title: string }[] = []
     for (let i = 0; i < lines.length; i++) {
         const row = lines[i], s = row.text
         if (!row.visible || !s.trim()) continue
         const h = heading.exec(s)
+        if (isAst && allowed('anki-ast-sync') && h && h[1].length < astDepth) {
+            const depth = h[1].length
+            while (astParents.length && astParents[astParents.length - 1].depth >= depth) astParents.pop()
+            astParents.push({ depth, title: h[2] })
+            continue
+        }
+        let sectionTags: string[] | undefined
         let finish = i + 1, origin: MigrationSource | undefined, candidate: MigrationCandidate | ExistingPage | undefined
         let retained = ''
         if (h && lines[i+1]?.text.trim() === (context.syntax?.['Begin Note'] ?? 'START')) continue
-        if (allowed('deck-to-anki') && hasDeckMode) {
+        const paragraph = source === 'spaced-repetition' ? srParagraph(lines, i, parts.eol, context) : undefined
+        if (paragraph) {
+            origin = 'spaced-repetition'
+            finish = paragraph.finish
+            candidate = paragraph.candidate
+            retained = paragraph.retained
+        } else if (allowed('obsidanki') && /\|>\s*\[/u.test(s)) {
+            origin = 'obsidanki'
+            // The documented Basic form can omit "Front:". Consume only an entire
+            // independently delimited line, so prose, clozes and custom fields survive.
+            const basic = /^[ \t]*\|>[ \t]*\[Basic\][ \t]+(?:Front:[ \t]+)?(.+?)[ \t]+Back:[ \t]+(.+?)[ \t]*<\|[ \t]*$/u.exec(s)
+            const tags = obsidankiTags(props.tags)
+            const hasFieldMarker = basic && /\|>|<\||<!--[\s\S]*|(?:^|\s)(?:Front|Back|Tags|ID):|\{\{c\d+::/u.test(basic[1] + ' ' + basic[2])
+            const adjacentId = [lines[i-1], lines[i+1]].some(line =>
+                line && /^\s*(?:(?:<!--\s*)?ID:|<!--\s*anki-note-id:|\^[1-9]\d+\s*$)/iu.test(line.text))
+            if (basic && tags && !hasFieldMarker && !adjacentId) {
+                candidate = { source: origin, status: 'candidate', front: basic[1].trim(), back: basic[2].trim(),
+                    fieldNames: ['Front','Back'], model: 'Basic', recoveryModel: 'Basic', preservedTags: tags }
+            } else {
+                candidate = { source: origin, status: 'review', reason: context.t('Review the original inline note type, fields and ID.',
+                    'Проверьте исходный тип, поля и ID встроенной карточки.') }
+            }
+        } else if (allowed('deck-to-anki') && hasDeckMode) {
             const list = /^[-*+]\s+(\S.*?)(?:[ \t]+\^(\d+))?[ \t]*$/u.exec(s)
             if (props.deckType === 'head' && h && h[1].length === Number(props.deckLevel ?? 1)) {
                 finish = finishHeading(lines, i, h[1].length)
@@ -162,6 +249,9 @@ export function inspectMigrationRecords(path: string, text: string, context: Mig
                 : { source:origin, status:'review', reason:context.t('Check the Deck To Anki fields, ID and template.', 'Проверьте поля, ID и шаблон Deck To Anki.') }
         } else if (allowed('anki-ast-sync') && isAst && h?.[1].length === astDepth) {
             origin = 'anki-ast-sync'; finish = finishHeading(lines, i, astDepth)
+            sectionTags = astSectionTags(astParents.map(parent => parent.title), h[2], props.includeParentHeadersAsTags)
+            if (!sectionTags) candidate = { source: origin, status: 'review', reason: context.t(
+                'Check the Anki type or tags inherited from this section.', 'Проверьте тип Anki или теги, унаследованные от раздела.') }
         } else if (isAst || props.deckType) continue
         else if (allowed('anki-bridge') && s.includes('%%oab:')) {
             origin = 'anki-bridge'
@@ -202,13 +292,18 @@ export function inspectMigrationRecords(path: string, text: string, context: Mig
             if (origin === 'flashcards' && /^\^(?:q-[\w-]+|[1-9]\d{12})\s*$/u.test(lines[finish]?.text || '')) finish++
             if (origin === 'anki-forge' && /^\^af-/u.test(lines[finish]?.text || '')) finish++
             if (origin === 'spaced-repetition') {
-                const local = /[ \t]*(<!--SR:![\d-]+,[^<>]*-->)[ \t]*$/u.exec(s)
-                const pair = s.slice(0, local?.index ?? s.length).split('::')
-                if (pair.length === 2 && pair.every(v => v.trim()) && !/[`$\\]|<!--|%%/u.test(pair.join(''))) {
+                const local = srSchedule.exec(s)
+                const raw = s.slice(0, local?.index ?? s.length)
+                const pair = raw.split('::')
+                if (pair.length === 2 && pair.every(v => v.trim()) && !srSpecial.test(raw)) {
                     retained = local?.[1] || ''
                     candidate = { source:origin, status:'candidate', front:pair[0].trim(), back:pair[1].trim() }
-                } else candidate = { source:origin, status:'review', reason:context.t('Check the card direction or cloze syntax.', 'Проверьте направление карточки или разметку пропуска.') }
+                } else candidate = srReview(context)
             }
+        }
+        if (!origin && source === 'spaced-repetition' && /==[^=]+==|\{\{c\d+::/u.test(s)) {
+            origin = source
+            candidate = srReview(context)
         }
         if (!origin) continue
         const end = lines[finish-1].end
@@ -231,11 +326,11 @@ export function inspectMigrationRecords(path: string, text: string, context: Mig
                 : undefined
             let tags: string[] | undefined
             if (origin === 'anki-ast-sync' && h) {
-                tags = [...h[2].matchAll(/(?:^|\s)#([^\s#]+)/gu)].map(m => m[1]).filter(tag => tag !== 'anki/cardType/basic')
+                tags = [...(sectionTags ?? []), ...astHeadingTags(h[2]).filter(tag => tag !== 'anki/cardType/basic')]
                 if (typeof props.file_anki_tags === 'string') tags.push(...props.file_anki_tags.split(',').map(t => t.trim()).filter(Boolean))
                 tags = tags.map(tag => tag.replace(/\//gu, '::'))
             }
-            candidate = { ...candidate, heading:title, preservedTags:tags, retained: [anchor, retained].filter(Boolean).join(parts.eol) }
+            candidate = { ...candidate, heading:title, preservedTags:tags ?? candidate.preservedTags, retained: [anchor, retained].filter(Boolean).join(parts.eol) }
         }
         records.push({candidate, range:{start:row.start,end,line:i+1+headerLines}})
         i = finish-1

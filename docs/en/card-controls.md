@@ -88,8 +88,8 @@ If ten cards in one note came from the same book chapter, run **Edit shared fiel
 
 ```markdown
 FROZEN - Geography:
-Source: Atlas of Austria
-Chapter: Lower Austria
+Source: Russian folk art
+Chapter: Khokhloma painting
 ```
 
 The editor displays every field already in the block. Review the complete preview and choose **Save in note**. **Remove field** removes a row from the draft. Removing the last field requires choosing **Remove block**. **Cancel** closes without saving. A single editor undo reverses the entire saved change.
@@ -103,11 +103,11 @@ For `START/END` blocks and standard regex cards, choose a field in your Anki mod
 Run **Edit shared fields in this note** on a marked page. The editor places the declaration before the answer, after the heading, any command and any ID stored under the heading. Keep one blank line after the last shared field. This example uses an Anki type named `Geography` with an additional field named `Source`.
 
 ```markdown
-# What is the capital of Austria? #anki-page
+# Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? #anki-page
 FROZEN - Geography:
-Source: Atlas of Austria
+Source: Russian folk art
 
-Vienna.
+Khokhloma.
 ```
 
 Use your configured marker in place of `FROZEN`. The shared value goes from Markdown to the Anki field. Anki edits do not replace this declaration. The question, answer, file link and context keep their existing sources. Define an extra field in one place on this page. If the same field appears both here and under `<!--anki-fields-->`, remove one definition and sync again.
@@ -124,7 +124,7 @@ A directive such as `TARGET DECK: Knowledge::Vienna` selects the destination for
 
 ## Date and text after an ID
 
-On a separate marker line, the number after `ID:` links the block to Anki. With dates enabled, a confirmed `ID: 1795000000001 ★ checked` becomes `ID: 1795000000001 | 2026-11-20 ★ checked` (example date). Disabling dates preserves existing dates. Separate any annotation beginning with a digit from the ID with a space. Digits attached directly extend the ID.
+On a separate marker line, the number after `ID:` links the block to Anki. If date stamping was enabled in an earlier release, a confirmed `ID: 1795000000001 ★ checked` becomes `ID: 1795000000001 | 2026-11-20 ★ checked` (example date). New vaults write the ID alone by default. Upgrading preserves the previous choice and existing dates. Separate any annotation beginning with a digit from the ID with a space. Digits attached directly extend the ID.
 
 ### Undo a sync change
 

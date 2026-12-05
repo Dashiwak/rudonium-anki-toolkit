@@ -6,7 +6,7 @@
  * Создаёт резервные копии колоды и коллекции. Для изменения состава копии сначала определите
  * активный профиль, затем проследите проверку уже записанного архива.
  */
-import { files as fs, paths as path, fileErrorCode } from './desktop-io'
+import { files as fs, paths as path, hashes, fileErrorCode } from './desktop-io'
 import type { DesktopFiles as NodeFiles, DesktopPaths as NodePath, FileStat } from './desktop-io'
 import * as AnkiConnect from './anki'
 import { withAnkiDeadline } from './anki-transport'
@@ -103,6 +103,15 @@ function sameFile(before: FileStat, after: FileStat): boolean {
         before.ctimeMs === after.ctimeMs && before.ino === after.ino && before.dev === after.dev
 }
 
+async function mediaDigest(source: string): Promise<string> {
+    const file = await fs.promises.open(source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+    try {
+        const hash = hashes.createHash('sha256')
+        for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)
+        return hash.digest('hex')
+    } finally { await file.close() }
+}
+
 function inside(path: NodePath, candidate: string, directory: string): boolean {
     const relative = path.relative(directory, candidate)
     return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))
@@ -132,7 +141,8 @@ function verifyCollection(sqlite: OnlineSqlite, path: string): 'sqlite-quick-che
             verify('PRAGMA quick_check')
             return 'sqlite-quick-check'
         } catch (error) {
-            if (!(error instanceof Error) || !/^no such collation sequence: unicase$/i.test(error.message)) throw error
+            if (!error || typeof error !== 'object' || !('message' in error) ||
+                typeof error.message !== 'string' || !/^no such collation sequence: unicase$/i.test(error.message)) throw error
             for (const table of tables) verify(`PRAGMA quick_check('${table}')`)
             return 'sqlite-core-tables'
         }
@@ -175,13 +185,34 @@ export async function backupAnkiDeck(outputArchive: string, deck: string, profil
     return info.size
 }
 
+// Anki can hold an exclusive SQLite lock for the lifetime of an open profile.
+async function openCollection(sqlite: OnlineSqlite, source: string, release?: () => Promise<void>) {
+    let closedForBackup = false
+    for (;;) {
+        let db: BackupDatabase | undefined
+        try {
+            db = new sqlite.DatabaseSync(source, { readOnly: true, timeout: release ? 250 : 5000 })
+            return { db, version: dataVersion(db), closedForBackup }
+        } catch (error) {
+            db?.close()
+            const code = error && typeof error === 'object' && 'errcode' in error ? error.errcode : undefined
+            if (typeof code !== 'number' || ![5, 6].includes(code & 255)) throw error
+            if (!release) throw new Error('The Anki collection is locked. Use Create Backup Now in the backup settings, then retry sync.')
+            await release()
+            closedForBackup = true
+        }
+    }
+}
+
 export async function backupAnkiCollection(outputArchive: string, onProgress?: VaultZipProgressCallback,
-    expectedProfile?: string): Promise<{ profile: string; files: number; bytes: number }> {
+    expectedProfile?: string, releaseProfile?: () => Promise<void>): Promise<{ profile: string; files: number; bytes: number; closedForBackup?: boolean }> {
     const sqlite = sqliteBackupApi()
     const profile = expectedProfile === undefined ? await activeAnkiBackupProfile() : await checkPinnedAnkiProfile(expectedProfile)
     const sourceMedia = await profileMediaPath(fs, path)
     await checkPinnedAnkiProfile(profile)
     const sourceRoot = path.dirname(sourceMedia)
+    const sourceRootStat = await fs.promises.stat(sourceRoot)
+    const sourceMediaStat = await fs.promises.stat(sourceMedia)
     const sourceDb = path.join(sourceRoot, collectionFilename)
     const sourceStat = await fs.promises.lstat(sourceDb)
     if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) {
@@ -193,15 +224,16 @@ export async function backupAnkiCollection(outputArchive: string, onProgress?: V
     const output = path.join(outputDirectory, path.basename(outputArchive))
     const staging = await fs.promises.mkdtemp(path.join(outputDirectory, '.anki-backup-'))
     let created = false
+    const mediaDigests = new Map<string, string>()
+    const entryName = (relative: string) => mediaDirectory + '/' + relative.split(path.sep).join('/')
     let verification: ReturnType<typeof verifyCollection>
     try {
         const stagedDb = path.join(staging, collectionFilename)
         const stagedMedia = path.join(staging, mediaDirectory)
         await fs.promises.mkdir(stagedMedia)
         onProgress?.({ phase: 'enumerate', files: 0, totalFiles: 0, bytes: 0, totalBytes: 0, path: mediaDirectory })
-        const db = new sqlite.DatabaseSync(sourceDb, { readOnly: true, timeout: 5000 })
+        const { db, version, closedForBackup } = await openCollection(sqlite, sourceDb, releaseProfile)
         try {
-            const version = dataVersion(db)
             const media = await mediaFiles(fs, path, sourceMedia)
             const totalFiles = 1 + media.size
             const totalMediaBytes = [...media.values()].reduce((sum, file) => sum + file.stat.size, 0)
@@ -238,17 +270,24 @@ export async function backupAnkiCollection(outputArchive: string, onProgress?: V
                 onProgress?.({ phase: 'write', files, totalFiles, bytes, totalBytes, path: path.join(mediaDirectory, relative) })
                 await fs.promises.mkdir(path.dirname(destination), { recursive: true })
                 await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL)
-                if (!sameFile(stat, await fs.promises.lstat(source)) || (await fs.promises.stat(destination)).size !== stat.size) {
+                const sourceAfter = await fs.promises.lstat(source)
+                if (!sourceAfter.isFile() || sourceAfter.size !== stat.size || (await fs.promises.stat(destination)).size !== stat.size) {
                     throw new Error(`Anki media changed during the backup: ${relative}`)
                 }
+                // Check the archived bytes against the original media, independent of temporary-file timestamps.
+                mediaDigests.set(entryName(relative), await mediaDigest(source))
                 bytes += stat.size
                 files++
             }
             const latest = await mediaFiles(fs, path, sourceMedia)
-            if (latest.size !== media.size || [...media].some(([name, file]) => {
+            if (latest.size !== media.size) throw new Error('Anki media changed during the backup. Retry after the changes finish.')
+            for (const [name, file] of media) {
                 const current = latest.get(name)
-                return !current || !sameFile(file.stat, current.stat)
-            })) throw new Error('Anki media changed during the backup. Retry after the changes finish.')
+                if (current && sameFile(file.stat, current.stat)) continue
+                if (current?.stat.size === file.stat.size &&
+                    await mediaDigest(path.join(sourceMedia, name)) === mediaDigests.get(entryName(name))) continue
+                throw new Error(`Anki media changed during the backup: ${name}`)
+            }
             if (dataVersion(db) !== version) throw new Error('The Anki collection changed during the backup. Retry after the changes finish.')
             const latestDb = await fs.promises.lstat(sourceDb)
             if (!latestDb.isFile() || latestDb.ino !== sourceStat.ino || latestDb.dev !== sourceStat.dev) {
@@ -257,19 +296,27 @@ export async function backupAnkiCollection(outputArchive: string, onProgress?: V
         } finally {
             db.close()
         }
-        await checkPinnedAnkiProfile(profile)
-        if (await profileMediaPath(fs, path) !== sourceMedia) {
-            throw new Error('The active Anki profile changed during the backup.')
+        if (closedForBackup) {
+            const root = await fs.promises.lstat(sourceRoot)
+            const media = await fs.promises.lstat(sourceMedia)
+            if (!root.isDirectory() || root.ino !== sourceRootStat.ino || root.dev !== sourceRootStat.dev ||
+                !media.isDirectory() || media.ino !== sourceMediaStat.ino || media.dev !== sourceMediaStat.dev ||
+                await fs.promises.realpath(sourceMedia) !== sourceMedia) {
+                throw new Error('The Anki profile directory changed during the backup.')
+            }
+        } else {
+            await checkPinnedAnkiProfile(profile)
+            if (await profileMediaPath(fs, path) !== sourceMedia) throw new Error('The active Anki profile changed during the backup.')
         }
         await fs.promises.writeFile(path.join(staging, 'anki-backup-info.json'), JSON.stringify({
             format: 'export-to-anki-profile-backup', version: 1, profile, createdAt: new Date().toISOString(), verification,
         }, null, 2) + '\n', { flag: 'wx' })
-        await writeVaultZip(staging, output, onProgress)
+        await writeVaultZip(staging, output, onProgress, { sourceDigests: mediaDigests })
         created = true
         const result = await verifyVaultZip(output, onProgress)
-        await checkPinnedAnkiProfile(profile)
+        if (!closedForBackup) await checkPinnedAnkiProfile(profile)
         await fs.promises.rm(staging, { recursive: true, force: true })
-        return { profile, ...result }
+        return { profile, ...result, ...(closedForBackup ? { closedForBackup } : {}) }
     } catch (error) {
         if (created) await fs.promises.rm(output, { force: true }).catch(() => {})
         await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {})

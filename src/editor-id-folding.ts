@@ -60,7 +60,6 @@ export function registerEditorIdFolding(plugin: MyPlugin): void {
                 button.type = 'button'
                 button.className = badgeClass + (this.warning ? ` ${badgeClass}-warning` : '')
                 button.textContent = this.warning ? 'Anki ⚠' : 'Anki'
-                button.title = this.title
                 button.setAttribute('aria-label', this.title)
                 button.onmousedown = event => { if (event.button === 0) event.preventDefault() }
                 button.onclick = event => {

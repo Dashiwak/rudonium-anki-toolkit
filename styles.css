@@ -18,7 +18,74 @@
     transform: rotate(-90deg);
 }
 
+.rudonium-audit-short-path { display: inline-flex; flex-direction: column; vertical-align: top; max-width: 100%; }
+.rudonium-audit-source-folder, .rudonium-audit-marker-id { color: var(--text-muted); font-size: var(--font-ui-small); }
+.rudonium-audit-marker-row, .rudonium-audit-marker-source, .rudonium-audit-marker-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: .35rem .65rem;
+}
+.rudonium-audit-marker-source { min-width: 0; flex: 1 1 18rem; overflow-wrap: anywhere; }
+.rudonium-audit-marker-source > .rudonium-audit-short-path { display: contents; }
+.rudonium-audit-marker-source .rudonium-audit-source-folder { flex-basis: 100%; order: 1; }
+.rudonium-audit-marker-excerpt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
+  margin-block: .5rem;
+}
+
 /* Rudonium settings, review dialogs and notices. */
+/* Completed run: rows open the original snapshot, and switches control future runs. */
+.notice.rudonium-native-summary.rudonium-skipped-summary {
+  width: min(41rem, calc(100vw - 24px));
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+}
+.rudonium-skipped-summary .rudonium-status-row > div { flex: 1; }
+.rudonium-run-heading { margin-top: .5rem; }
+.rudonium-run-causes { list-style: none; padding: 0; margin: .25rem 0; }
+.rudonium-run-causes li { margin: 0; }
+.rudonium-run-causes button, button.rudonium-run-all {
+  color: var(--rudonium-toast-text); border: 0; background: transparent; box-shadow: none;
+  padding: .25em 0; height: auto; font: inherit; text-align: start; white-space: normal;
+}
+.rudonium-run-causes button {
+  display: grid; width: 100%; grid-template-columns: auto 1fr auto auto; gap: .55em; align-items: baseline;
+}
+.rudonium-run-causes button::before { content: '–'; }
+.rudonium-run-causes button:hover, button.rudonium-run-all:hover {
+  background: var(--rudonium-toast-hover); text-decoration: underline;
+}
+.rudonium-run-count { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+button.rudonium-run-all { color: var(--rudonium-toast-primary); text-decoration: underline; }
+.rudonium-run-configure { margin-inline-end: auto; }
+.rudonium-run-preferences { order: 10; flex-basis: 100%; padding: .5em; text-align: start; }
+.rudonium-run-preferences[hidden] { display: none; }
+.rudonium-run-preferences-header, .rudonium-run-pref, .rudonium-run-bulk {
+  display: flex; align-items: center; justify-content: space-between; gap: .65em; padding: .45em 0;
+}
+.rudonium-run-preferences-header { border-bottom: 1px solid var(--rudonium-toast-border); }
+.rudonium-run-preferences-header > span, .rudonium-run-meta { font-size: var(--font-ui-small); }
+.rudonium-run-bulk { flex-wrap: wrap; border-top: 1px solid var(--rudonium-toast-border); }
+.rudonium-run-bulk > span { flex: 1 1 10rem; }
+.rudonium-run-pref input.rudonium-run-switch {
+  appearance: none; position: relative; flex: none; width: 2rem; height: 1.15rem; margin: 0;
+  background: var(--background-modifier-border-hover); border: 1px solid var(--text-muted);
+  border-radius: 1rem; cursor: pointer;
+}
+.rudonium-run-pref input.rudonium-run-switch::after {
+  content: ''; position: absolute; inset: .1rem auto auto .12rem; width: .8rem; height: .8rem;
+  background: var(--text-muted); border-radius: 50%; mask: none;
+}
+.rudonium-run-pref input.rudonium-run-switch:checked { background: var(--rudonium-toast-primary); }
+.rudonium-run-pref input.rudonium-run-switch:checked::after { left: 1rem; background: var(--text-on-accent); }
+.rudonium-run-records li { padding: .5rem 0; border-bottom: 1px solid var(--background-modifier-border); overflow-wrap: anywhere; }
+.rudonium-run-meta { color: var(--text-muted); }
+.rudonium-run-meta button { margin-inline-start: .7em; }
+.rudonium-run-pages { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
 .rudonium-settings-group { margin-block: .6rem; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 8px); }
 .rudonium-settings-group > summary { cursor: pointer; font-weight: var(--font-semibold, 600); padding: .65rem .8rem; }
 .rudonium-settings-group > summary:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
@@ -27,16 +94,40 @@
 .rudonium-skip-all[aria-checked="mixed"] {
   background-image: linear-gradient(90deg, transparent 50%, var(--interactive-accent) 50%);
 }
+.rudonium-brand-mark {
+  display: block;
+  float: inline-end;
+  inline-size: 4rem;
+  block-size: 4rem;
+  margin-inline-start: .75rem;
+  background: center / contain no-repeat url("data:image/webp;base64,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");
+}
 .rudonium-settings-about { margin-block-start: 1.2rem; padding-block-start: .4rem; }
 .rudonium-settings-about .setting-item { padding-block: .55rem; }
 .anki-settings-disclosure[data-rudonium-settings-group] { margin-block: .75rem 1.25rem; }
-.anki-settings-disclosure[data-rudonium-settings-group] > summary { cursor: pointer; font-weight: var(--font-medium, 500); }
+.anki-settings-disclosure[data-rudonium-settings-group] > summary { cursor: pointer; }
+.anki-settings-disclosure[data-rudonium-settings-group] > summary {
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-medium, 1rem);
+  font-weight: var(--font-medium, 500);
+}
 .rudonium-settings-group-body .anki-note-type-refresh {
     margin-block: .75rem .25rem;
     padding-block-start: .5rem;
     border-block-start: 1px solid var(--background-modifier-border);
 }
 .rudonium-settings-group-body .anki-note-type-refresh:empty { display: none; }
+
+/* Obsidian uses this inherited property to suppress hover labels without hiding accessible names. */
+:where(.rudonium-settings-pane, .rudonium-managed-window, .rudonium-docked-content, .rudonium-file-prompt,
+  .rudonium-native-notice, .rudonium-audit-return, .workspace-tab-header[data-type="rudonium-anki-record-review"],
+  .workspace-leaf-content[data-type="rudonium-anki-record-review"], .rudonium-docked-title, .rudonium-skip-menu, .rudonium-ribbon-action, .rudonium-anki-id-badge, .rupos-anki-card-warning) {
+  --no-tooltip: true;
+}
+.rudonium-sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 
 .rudonium-settings-pane {
   --rudonium-setting-inset: var(--size-4-4, 16px);
@@ -51,6 +142,45 @@
     inline-size: 100%;
     padding-block: .25rem .5rem;
   }
+
+  & .rudonium-pane-search-tools { flex: 1 0 100%; }
+  & input.rudonium-pane-search { width: 100%; }
+  & .rudonium-search-result:not(:empty) { margin-block-start: .6rem; color: var(--text-muted); }
+  & [data-rudonium-search-hidden] { display: none !important; }
+
+  & .rudonium-errors-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+
+  & .rudonium-errors-section > details { grid-area: 1 / 1 / 2 / -1; }
+  & .rudonium-errors-section > details[data-rudonium-settings-group] > summary {
+    padding-inline-end: 9.5em;
+    min-block-size: 2.8em;
+  }
+  & .rudonium-skip-count {
+    display: inline-block;
+    margin-inline-start: .55em;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+    font-weight: normal;
+  }
+  & .rudonium-skip-count:empty { display: none; }
+  & .setting-item.rudonium-errors-master {
+    grid-area: 1 / 2;
+    position: relative;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    width: auto;
+    margin: 0;
+    margin-block-start: .75rem;
+    margin-inline-end: var(--rudonium-setting-inset);
+    padding: .65rem 0;
+    gap: .5em;
+  }
+  & .rudonium-errors-master > :is(.setting-item-info, .setting-item-control) { flex: 0 0 auto; }
 
   & .rudonium-settings-help {
     min-inline-size: 0;
@@ -1047,13 +1177,6 @@ button.rudonium-hidden,
   margin-inline-start: auto;
 }
 
-.rudonium-first-run-preference {
-  display: flex;
-  align-items: center;
-  gap: .5rem;
-  margin-block: .75rem;
-}
-
 /* The note-type editor has the same columns for every control. They stack
    automatically when a narrow modal cannot fit the label and input together. */
 .rudonium-rule-form {
@@ -1190,3 +1313,1348 @@ button.rudonium-hidden,
   font-size: var(--font-ui-small);
   line-height: 1.5;
 }
+
+/* Standard final commands for Rudonium dialogs. In-content actions retain their
+   own positions, and Obsidian supplies the native close and resize affordances. */
+.modal.rudonium-managed-window > .modal-content {
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.modal.rudonium-managed-window .rudonium-modal-title {
+  overflow-wrap: anywhere;
+}
+.modal .rudonium-dialog-footer:not([hidden]),
+.modal .rudonium-legacy-window-commands:not([hidden]),
+.rudonium-docked-content .rudonium-dialog-footer:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--size-4-2, 8px);
+  margin-block-start: var(--size-4-4, 16px);
+  padding-block: var(--size-4-3, 12px);
+  border-block-start: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+.modal .modal-content .rudonium-dialog-footer,
+.modal .modal-content .rudonium-legacy-window-commands,
+.rudonium-docked-content .rudonium-dialog-footer {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+}
+.modal .rudonium-shell-footer {
+  flex: 0 0 auto;
+}
+.modal .rudonium-shell-footer[hidden] {
+  display: none;
+}
+.rudonium-dialog-footer button,
+.rudonium-legacy-window-commands button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: var(--input-height);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+@media (forced-colors: active) {
+  .modal.rudonium-managed-window :focus-visible,
+  .rudonium-dialog-footer button:focus-visible,
+  .rudonium-legacy-window-commands button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .modal.rudonium-managed-window .rudonium-dialog-footer,
+  .modal.rudonium-managed-window .rudonium-legacy-window-commands {
+    border-block-start-color: CanvasText;
+  }
+}
+
+.rudonium-settings-about {
+  display: grid;
+  grid-template-columns: minmax(2rem, 3.5rem) minmax(0, 1fr);
+  column-gap: var(--size-4-3, .75rem);
+  align-items: start;
+}
+.rudonium-settings-about .rudonium-brand-mark {
+  float: none;
+  margin: .4rem 0 0;
+  inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 1;
+}
+.rudonium-about-copy { min-inline-size: 0; overflow-wrap: anywhere; }
+.rudonium-quick-profile {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem .65rem;
+  padding-block: .6rem;
+}
+.rudonium-quick-profile button {
+  color: var(--text-accent);
+  font-size: var(--font-ui-small);
+}
+.rudonium-connection-status.is-problem {
+  background-color: color-mix(in srgb, var(--text-warning, var(--color-orange)) 10%, var(--background-primary));
+}
+.rudonium-connection-status.is-problem > .rudonium-status-icon.is-warning {
+  color: var(--text-warning, var(--color-orange));
+}
+
+.rudonium-issue-header, .rudonium-issue-heading, .rudonium-id-row { display: flex; align-items: center; gap: .55em; flex-wrap: wrap; }
+.rudonium-issue-header { flex-wrap: nowrap; }
+.rudonium-issue-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; flex: 1; min-width: 0; }
+.rudonium-issue-heading strong { overflow-wrap: anywhere; }
+.rudonium-issue-code { font-size: var(--font-ui-small); line-height: 1.5; white-space: nowrap; font-weight: var(--font-medium); padding: 0 .45em; border: 1px solid currentColor; border-radius: var(--radius-s); }
+.rudonium-issue-notice { display: grid; gap: .5em; }
+.rudonium-issue-notice small:empty, .rudonium-issue-locations:empty { display: none; }
+.rudonium-issue-locations { display: grid; gap: .3em; }
+.rudonium-issue-location { text-align: start; justify-content: flex-start; height: auto; overflow-wrap: anywhere; white-space: normal; }
+.rudonium-issue-notice .rudonium-notice-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .35em; }
+.rudonium-split-skip { display: inline-grid; grid-template-columns: minmax(0,1fr) auto; align-items: stretch; max-width: 100%; }
+.rudonium-split-skip > button:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.rudonium-split-skip > button:nth-child(2) { border-start-start-radius: 0; border-end-start-radius: 0; padding-inline: .5em; }
+.rudonium-skip-menu { grid-column: 1 / -1; display: grid; gap: .2em; margin-block-start: .35em; }
+.rudonium-skip-menu[hidden] { display: none; }
+.rudonium-skip-menu button { text-align: start; white-space: normal; height: auto; justify-content: flex-start; }
+.rudonium-skip-menu [role="menuitem"]:last-child {
+  margin-block-start: .35em;
+  border-block-start: 2px solid var(--background-modifier-border-hover, currentColor);
+}
+.rudonium-issue-notice code { user-select: all; }
+
+/* A shape and a readable result accompany every state, including in forced-colors mode. */
+.rudonium-status-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: .45em .65em;
+}
+.rudonium-status-text { white-space: pre-line; overflow-wrap: anywhere; }
+.rudonium-status-icon {
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.4em;
+  block-size: 1.4em;
+  font-weight: 700;
+  font-family: var(--font-interface);
+  line-height: 1;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  flex: none;
+}
+.rudonium-status-icon.is-success { color: var(--text-success, var(--color-green)); }
+.rudonium-status-icon.is-warning { color: var(--text-warning, var(--color-orange)); border-radius: .25em; }
+.rudonium-status-icon.is-error { color: var(--text-error, var(--color-red)); }
+.rudonium-status-icon.is-info { color: var(--text-accent); }
+
+.rudonium-repair-record {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.rudonium-repair-record + .rudonium-repair-record {
+    border-block-start: 1px solid var(--background-modifier-border);
+    margin-block-start: 1rem;
+    padding-block-start: .5rem;
+}
+.rudonium-repair-record.is-marked-for-removal {
+    border-inline-start: .2rem solid var(--text-warning);
+    padding-inline-start: .5rem;
+}
+.rudonium-repair-record .rudonium-repair-link {
+    display: inline-flex;
+    align-items: center;
+    gap: .3em;
+    font-size: var(--font-ui-small);
+    color: var(--text-accent);
+    background: transparent;
+    box-shadow: none;
+    padding-inline: .25rem;
+}
+.rudonium-repair-link svg {
+    display: block;
+    width: 1em;
+    height: 1em;
+}
+.rudonium-repair-close-hint {
+    order: 1;
+    flex-basis: 100%;
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
+}
+
+/* The native Modal remains the dialog, focus scope and owner of Escape. */
+body {
+  --rudonium-window-surface: #fff;
+  --rudonium-window-canvas: #f6f7fa;
+  --rudonium-window-footer: #f5f6f9;
+  --rudonium-window-ink: #242b3b;
+  --rudonium-window-muted: #526178;
+  --rudonium-window-border: #cbd3df;
+  --rudonium-window-accent: #64459a;
+  --rudonium-window-success: #196945;
+  --rudonium-window-warning: #974719;
+  --rudonium-window-pad: 20px;
+}
+.theme-dark {
+  --rudonium-window-surface: #25272d;
+  --rudonium-window-canvas: #202227;
+  --rudonium-window-footer: #2b2e35;
+  --rudonium-window-ink: #eff0f5;
+  --rudonium-window-muted: #bac3d1;
+  --rudonium-window-border: #4a5160;
+  --rudonium-window-accent: #c4a4ef;
+  --rudonium-window-success: #83d8aa;
+  --rudonium-window-warning: #ffba83;
+}
+.modal.rudonium-managed-window {
+  --rudonium-window-width: 39rem;
+  --rudonium-window-gutter: 24px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(var(--rudonium-window-width), calc(100vw - var(--rudonium-window-gutter)));
+  max-width: calc(100vw - var(--rudonium-window-gutter));
+  min-width: 0;
+  height: auto;
+  max-height: calc(100vh - var(--rudonium-window-gutter));
+  max-height: calc(100dvh - var(--rudonium-window-gutter));
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  color: var(--rudonium-window-ink);
+  background: var(--rudonium-window-surface);
+  border: 1px solid var(--rudonium-window-border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgb(22 28 42 / 19%), 0 2px 6px rgb(22 28 42 / 14%);
+  font-family: var(--font-interface, "Segoe UI", system-ui, sans-serif);
+  font-size: var(--font-ui-small, 14px);
+  line-height: 1.45;
+}
+.modal.rudonium-modal-38rem { --rudonium-window-width: 38rem; }
+.modal.rudonium-modal-42rem { --rudonium-window-width: 42rem; }
+.modal.rudonium-modal-48rem { --rudonium-window-width: 48rem; }
+.modal.rudonium-modal-50rem { --rudonium-window-width: 50rem; }
+.modal.rudonium-modal-52rem { --rudonium-window-width: 52rem; }
+.modal.rudonium-modal-54rem { --rudonium-window-width: 54rem; }
+.modal.rudonium-modal-56rem { --rudonium-window-width: 56rem; }
+.modal.rudonium-modal-58rem { --rudonium-window-width: 58rem; }
+.modal.rudonium-modal-62rem { --rudonium-window-width: 62rem; }
+.modal.rudonium-modal-64rem { --rudonium-window-width: 64rem; }
+.modal.rudonium-modal-72rem { --rudonium-window-width: 72rem; }
+.modal.rudonium-managed-window.rudonium-modal-expanded {
+  width: calc(100vw - 1rem);
+  max-width: calc(100vw - 1rem);
+  height: calc(100vh - 1rem);
+  max-height: calc(100vh - 1rem);
+  height: calc(100dvh - 1rem);
+  max-height: calc(100dvh - 1rem);
+}
+.modal.rudonium-managed-window:where(:not(.rudonium-repair-window)) > .modal-header,
+.modal.rudonium-managed-window:where(:not(.rudonium-repair-window)) > .rudonium-modal-title {
+  flex: none;
+  min-height: 44px;
+  height: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px 78px 10px var(--rudonium-window-pad);
+}
+.modal.rudonium-managed-window .modal-header > .rudonium-modal-title {
+  height: auto;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.rudonium-managed-window .rudonium-modal-title,
+.rudonium-docked-title {
+  color: var(--rudonium-window-ink);
+  font-size: 1.17rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.modal.rudonium-managed-window .modal-close-button,
+.modal.rudonium-managed-window > .anki-modal-size {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 9px;
+  inset-inline-end: 8px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  inline-size: 30px;
+  block-size: 30px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  color: var(--rudonium-window-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+  cursor: pointer;
+}
+.modal.rudonium-managed-window > .anki-modal-size { inset-inline-end: 40px; }
+.modal.rudonium-managed-window > .anki-modal-size svg { width: 15px; height: 15px; }
+.modal.rudonium-managed-window :is(.modal-close-button, .anki-modal-size):hover {
+  color: var(--rudonium-window-ink);
+  background: var(--rudonium-window-canvas);
+}
+.modal.rudonium-managed-window > .rudonium-window-body {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 4px var(--rudonium-window-pad) 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: .5rem 4rem;
+}
+.modal.rudonium-managed-window > .rudonium-window-body:has(> :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands)) {
+  padding-block-end: 0;
+}
+.modal.rudonium-modal-expanded > .rudonium-window-body:has(> :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands)) {
+  display: flex;
+  flex-direction: column;
+}
+.modal.rudonium-modal-expanded > .rudonium-window-body > * { flex-shrink: 0; }
+.modal.rudonium-modal-expanded > .rudonium-window-body > button { align-self: flex-start; }
+.modal.rudonium-managed-window :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands):not([hidden]),
+.rudonium-docked-content .rudonium-dialog-footer:not([hidden]) {
+  box-sizing: border-box;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 9px var(--rudonium-window-pad);
+  background: var(--rudonium-window-footer);
+  border-block-start: 1px solid var(--rudonium-window-border);
+  margin-block: 16px 0;
+}
+.modal.rudonium-managed-window > .rudonium-window-body > :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands),
+.rudonium-docked-content > .rudonium-dialog-footer {
+  margin-inline: calc(0px - var(--rudonium-window-pad));
+}
+.modal.rudonium-managed-window > .rudonium-shell-footer { margin: 0; }
+.modal.rudonium-managed-window.rudonium-modal-expanded > .rudonium-window-body > :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands) {
+  margin-block-start: auto;
+}
+:is(.rudonium-managed-window, .rudonium-docked-content) :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands) button {
+  min-height: 32px;
+  padding: 4px 13px;
+  font: inherit;
+  line-height: 1.3;
+  color: var(--rudonium-window-ink);
+  background: var(--rudonium-window-surface);
+  border: 1px solid var(--rudonium-window-border);
+  border-radius: 5px;
+  box-shadow: none;
+}
+:is(.rudonium-managed-window, .rudonium-docked-content) :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands) button.mod-cta {
+  color: white;
+  background: #66479b;
+  border-color: #66479b;
+}
+:is(.rudonium-managed-window, .rudonium-docked-content) :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands) button.mod-warning {
+  color: white;
+  background: #a4352d;
+  border-color: #a4352d;
+}
+:is(.rudonium-managed-window, .rudonium-docked-content) :is(.rudonium-dialog-footer, .rudonium-legacy-window-commands) button:enabled:hover {
+  border-color: var(--rudonium-window-accent);
+  box-shadow: inset 0 0 0 1px var(--rudonium-window-accent);
+}
+:is(.rudonium-managed-window, .rudonium-docked-content) :focus-visible {
+  outline: 2px solid var(--rudonium-window-accent);
+  outline-offset: 2px;
+}
+.rudonium-docked-content.rudonium-window-body {
+  box-sizing: border-box;
+  min-width: 0;
+  overflow: visible;
+  padding: 4px var(--rudonium-window-pad) 0;
+  color: var(--rudonium-window-ink);
+}
+.modal.rudonium-export-progress { --rudonium-window-width: 37rem; }
+.rudonium-progress-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.rudonium-progress-summary > span { color: var(--rudonium-window-muted); font-variant-numeric: tabular-nums; }
+progress.rudonium-progress-track {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 7px;
+  margin: 10px 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 4px;
+  color: var(--rudonium-window-accent);
+  background: var(--rudonium-window-border);
+  accent-color: var(--rudonium-window-accent);
+}
+progress.rudonium-progress-track::-webkit-progress-bar { background: var(--rudonium-window-border); }
+progress.rudonium-progress-track::-webkit-progress-value { background: var(--rudonium-window-accent); border-radius: 4px; }
+progress.rudonium-progress-track::-moz-progress-bar { background: var(--rudonium-window-accent); border-radius: 4px; }
+.rudonium-progress-stage, .rudonium-progress-hint { margin: 8px 0; color: var(--rudonium-window-muted); }
+.rudonium-progress-hint { margin-block: 14px 17px; }
+.modal.rudonium-history-window { --rudonium-window-width: 49rem; }
+.rudonium-history-filters, .rudonium-history-extra-filters {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0;
+}
+:is(.rudonium-history-filters, .rudonium-history-extra-filters) label {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 10rem;
+  min-width: 0;
+  color: var(--rudonium-window-muted);
+  font-size: .84em;
+}
+:is(.rudonium-history-filters, .rudonium-history-extra-filters) :is(select,input) {
+  width: 100%;
+  max-width: 100%;
+  height: 32px;
+  padding-inline-start: 9px;
+  color: var(--rudonium-window-ink);
+  background-color: var(--rudonium-window-surface);
+  border: 1px solid var(--rudonium-window-border);
+  border-radius: 4px;
+  font-size: var(--font-ui-small, 14px);
+}
+.rudonium-history-filters > button,
+button.rudonium-history-row-toggle {
+  height: auto;
+  padding: 4px 6px;
+  color: var(--rudonium-window-accent);
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  box-shadow: none;
+  font: inherit;
+  text-align: start;
+}
+.rudonium-history-filters > button { min-height: 32px; }
+.rudonium-history-disclosure { margin-block: 10px; }
+.rudonium-history-disclosure > summary { cursor: pointer; color: var(--rudonium-window-muted); font-size: .9em; }
+.rudonium-history-disclosure[open] > summary { margin-block-end: .5rem; }
+.rudonium-history-storage { border: 1px solid var(--rudonium-window-border); border-radius: 5px; padding: 10px; }
+.rudonium-history-storage > button { margin-inline-end: 12px; }
+.rudonium-history-storage input { width: 6rem; }
+.rudonium-history-list { min-width: 0; }
+.rudonium-history-count {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.rudonium-history-table-wrap { overflow: auto; border: 1px solid var(--rudonium-window-border); border-radius: 5px; }
+.rudonium-history-table {
+  width: 100%;
+  border-spacing: 0;
+  font: inherit;
+  color: var(--rudonium-window-ink);
+  background: var(--rudonium-window-surface);
+}
+.rudonium-history-table :is(td, th) { padding: 7px 10px; vertical-align: top; text-align: start; border: 0; }
+.rudonium-history-table th { color: var(--rudonium-window-muted); background: var(--rudonium-window-footer); font-size: .9em; font-weight: 600; }
+.rudonium-history-table td { border-block-start: 1px solid var(--rudonium-window-border); overflow-wrap: anywhere; }
+.rudonium-history-table time { font-variant-numeric: tabular-nums; }
+.rudonium-history-table [data-result=success] { color: var(--rudonium-window-success); }
+.rudonium-history-table :is([data-result=issue], [data-result=error], [data-result=unknown]) { color: var(--rudonium-window-warning); }
+.rudonium-history-table td[data-result] > span:first-child { display: block; }
+button.rudonium-history-row-toggle { padding: 0; min-height: 24px; color: var(--rudonium-window-ink); white-space: normal; overflow-wrap: anywhere; }
+button.rudonium-history-row-toggle:hover { color: var(--rudonium-window-accent); text-decoration: underline; }
+.rudonium-history-detail > td { background: var(--rudonium-window-canvas); padding: 10px; }
+.rudonium-history-detail[hidden] { display: none; }
+@media (max-width: 560px) {
+  .modal.rudonium-managed-window { --rudonium-window-pad: 12px; --rudonium-window-gutter: 12px; }
+  .rudonium-history-table :is(th,td) { padding-inline: 5px; }
+  .rudonium-history-extra-filters label { flex-basis: 100%; }
+}
+@media (forced-colors: active) {
+  :is(.rudonium-managed-window, .rudonium-docked-content) { --rudonium-window-ink: CanvasText; --rudonium-window-muted: CanvasText; --rudonium-window-surface: Canvas; --rudonium-window-border: ButtonBorder; --rudonium-window-accent: Highlight; }
+  .modal.rudonium-managed-window { border-color: CanvasText; }
+  :is(.rudonium-managed-window, .rudonium-docked-content) :focus-visible { outline: 2px solid Highlight; }
+  progress.rudonium-progress-track { appearance: auto; }
+}
+
+/* Use the native suggestion list, combobox, active item and keyboard handling. */
+.rudonium-file-prompt {
+  color: var(--rudonium-window-ink);
+  background: var(--rudonium-window-surface);
+  border: 1px solid var(--rudonium-window-border);
+  border-radius: 9px;
+}
+.rudonium-file-prompt .prompt-input-container { border-block-end: 1px solid var(--rudonium-window-border); }
+.rudonium-file-prompt .suggestion-item.is-selected {
+  color: var(--rudonium-window-ink);
+  background: color-mix(in srgb, var(--rudonium-window-accent) 15%, var(--rudonium-window-surface));
+  outline: 1px solid var(--rudonium-window-accent);
+  outline-offset: -1px;
+}
+
+/* Native Obsidian notices live outside the plugin view, in a viewport-sized stack. */
+:where(.rudonium-native-notice, .rudonium-issue-heading, .rudonium-issue-code, .rudonium-skip-menu) {
+  --rudonium-toast-surface: #fff;
+  --rudonium-toast-text: #262338;
+  --rudonium-toast-body: #454157;
+  --rudonium-toast-muted: #645f73;
+  --rudonium-toast-border: #dedbe6;
+  --rudonium-toast-row: #f3eff9;
+  --rudonium-toast-action: #f8f7fb;
+  --rudonium-toast-accent: #573fa4;
+  --rudonium-toast-primary: #5840a6;
+  --rudonium-toast-hover: #ece7f6;
+  --rudonium-toast-warn: #a14d16;
+  --rudonium-toast-warn-bg: #fff0e2;
+  --rudonium-toast-shadow: 0 3px 14px rgb(34 29 54 / 14%), 0 1px 3px rgb(34 29 54 / 7%);
+}
+.theme-dark :where(.rudonium-native-notice, .rudonium-issue-heading, .rudonium-issue-code, .rudonium-skip-menu) {
+  --rudonium-toast-surface: #292832;
+  --rudonium-toast-text: #f2effa;
+  --rudonium-toast-body: #ded9e9;
+  --rudonium-toast-muted: #bfb9cb;
+  --rudonium-toast-border: #514d60;
+  --rudonium-toast-row: #373244;
+  --rudonium-toast-action: #322f3b;
+  --rudonium-toast-accent: #d3baff;
+  --rudonium-toast-primary: #6747a6;
+  --rudonium-toast-hover: #484057;
+  --rudonium-toast-warn: #ffbc87;
+  --rudonium-toast-warn-bg: #4a3529;
+}
+.notice-container:has(.rudonium-native-notice) { max-width: calc(100vw - 20px); }
+.notice-container:has(.rudonium-native-issue) { width: max-content; }
+.notice.rudonium-native-notice {
+  box-sizing: border-box; max-width: min(100%, calc(100vw - 20px)); margin-inline-start: auto;
+  padding: 14px 16px; border: 1px solid var(--rudonium-toast-border); border-radius: 12px;
+  background: var(--rudonium-toast-surface); color: var(--rudonium-toast-text); box-shadow: var(--rudonium-toast-shadow);
+  font-family: var(--font-interface, "Segoe UI", sans-serif); text-align: start; line-height: 1.4; align-items: start;
+}
+/* Let the translated action row set the preferred width. On smaller screens the same row wraps. */
+.notice.rudonium-native-issue {
+  width: max-content;
+  min-width: min(31rem, calc(100vw - 24px));
+  max-width: min(100%, calc(100vw - 24px));
+}
+.rudonium-native-issue .rudonium-issue-notice > :is(.rudonium-issue-description, .rudonium-issue-locations, small) {
+  max-inline-size: 70ch;
+}
+.rudonium-native-issue .rudonium-skip-feedback {
+  padding: .35rem .6rem;
+  color: var(--rudonium-toast-text);
+  background: var(--rudonium-toast-row);
+  border-inline-start: .2rem solid var(--rudonium-toast-primary);
+  border-radius: 4px;
+  max-inline-size: 72ch;
+  overflow-wrap: anywhere;
+}
+.rudonium-native-issue .rudonium-issue-notice > .rudonium-skip-feedback,
+.rudonium-native-issue .rudonium-issue-notice > .rudonium-notice-actions { grid-column: 1 / -1; }
+.notice.rudonium-retained-issue {
+  position: fixed; inset-inline-end: 12px; inset-block-end: 36px;
+  max-height: calc(100dvh - 60px); overflow: auto; margin: 0;
+  z-index: var(--layer-notice, 60); animation: none;
+}
+.rudonium-retained-issue > .rudonium-issue-notice { width: 100%; }
+.notice.rudonium-native-status { width: fit-content; max-width: min(440px, calc(100vw - 24px)); }
+.rudonium-native-notice .rudonium-notice-message { min-width: 0; width: 100%; color: inherit; margin: 0; }
+.rudonium-native-issue .rudonium-issue-notice {
+  display: grid; grid-template-columns: 2rem minmax(0, 1fr);
+  align-items: start; gap: .55rem .65rem; white-space: normal; font-size: 15px;
+}
+.rudonium-native-issue .rudonium-issue-notice > * { grid-column: 2; min-width: 0; margin: 0; }
+.rudonium-native-issue .rudonium-issue-notice > .rudonium-issue-header {
+  grid-column: 1 / -1; display: grid; grid-template-columns: 2rem minmax(0, 1fr); gap: .65rem; align-items: start;
+}
+.rudonium-issue-code {
+  display: inline-flex; gap: .35em; align-items: center;
+  color: var(--rudonium-toast-muted); font: 500 13px/1.35 var(--font-interface, "Segoe UI", sans-serif);
+  border: 0; padding: 0; background: transparent; letter-spacing: normal; white-space: nowrap;
+}
+.rudonium-issue-code .rudonium-issue-number {
+  display: inline-grid; min-width: 1.55em; min-height: 1.55em; padding-inline: .25em;
+  place-items: center; border-radius: 4px; background: var(--rudonium-toast-row);
+  color: var(--rudonium-toast-accent); font: 600 1em/1.35 var(--font-monospace, monospace);
+}
+.rudonium-native-issue .rudonium-issue-heading > strong {
+  color: var(--rudonium-toast-text); font-size: 1.27rem; font-weight: 650; line-height: 1.35;
+}
+.rudonium-issue-heading .rudonium-issue-code { justify-self: end; }
+.rudonium-native-issue .rudonium-status-icon.is-warning {
+  width: 2rem; height: 2rem; border: 0; border-radius: 8px; background: var(--rudonium-toast-warn-bg);
+  color: var(--rudonium-toast-warn); font-size: 1.28rem; font-weight: 600;
+}
+.rudonium-native-issue .rudonium-issue-description { margin-block-start: -.2rem; color: var(--rudonium-toast-body); overflow-wrap: anywhere; }
+.rudonium-native-issue .rudonium-issue-notice > small { color: var(--rudonium-toast-muted); white-space: pre-line; }
+.rudonium-native-issue .rudonium-issue-locations { display: grid; gap: 5px; max-height: min(42vh, 18rem); overflow-y: auto; }
+.rudonium-native-issue .rudonium-issue-location {
+  box-sizing: border-box; display: grid; width: 100%; height: auto; min-height: 34px;
+  grid-template-columns: auto auto minmax(0, 1fr) max-content auto; align-items: center;
+  justify-content: normal; text-align: start; gap: .4rem; margin: 0; padding: 6px 9px;
+  color: var(--rudonium-toast-accent); background: var(--rudonium-toast-row); border: 1px solid transparent;
+  border-radius: 6px; box-shadow: none; font: inherit; font-size: 14px; cursor: pointer;
+}
+.rudonium-native-issue .rudonium-issue-location:hover { background: var(--rudonium-toast-hover); }
+.rudonium-location-icon, .rudonium-location-arrow { display: inline-flex; color: inherit; }
+.rudonium-location-icon svg, .rudonium-location-arrow svg { width: 1em; height: 1em; color: inherit; }
+.rudonium-location-label { color: var(--rudonium-toast-muted); }
+.rudonium-location-path { text-decoration: underline; text-underline-offset: .15em; overflow-wrap: anywhere; font-weight: 600; }
+.rudonium-location-line { white-space: nowrap; }
+.rudonium-native-issue .rudonium-id-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.rudonium-native-issue .rudonium-id-row > span { color: var(--rudonium-toast-muted); font-size: 14px; }
+.rudonium-native-issue .rudonium-id-row code { user-select: all; color: var(--rudonium-toast-text); background: transparent; padding: 0; }
+.rudonium-native-issue .rudonium-id-row button {
+  height: auto; min-height: 28px; color: var(--rudonium-toast-accent); padding: 2px 6px;
+  background: transparent; border: 0; box-shadow: none; text-decoration: underline;
+}
+.rudonium-native-notice .rudonium-notice-actions {
+  display: flex; align-items: start; flex-wrap: wrap; gap: 5px; margin-block-start: .2rem;
+}
+.rudonium-native-notice .rudonium-notice-actions button {
+  min-width: 0; max-width: 100%; margin: 0; height: auto; min-height: 32px; padding: 4px 10px;
+  border: 1px solid var(--rudonium-toast-border); border-radius: 5px;
+  background: var(--rudonium-toast-action); color: var(--rudonium-toast-text); box-shadow: none;
+  font: 500 14px/1.3 var(--font-interface, "Segoe UI", sans-serif); white-space: normal; cursor: pointer;
+}
+.rudonium-native-notice .rudonium-notice-actions button:hover:not(:disabled) { background: var(--rudonium-toast-hover); }
+.rudonium-native-notice .rudonium-notice-actions button.mod-cta {
+  background: var(--rudonium-toast-primary); border-color: var(--rudonium-toast-primary); color: white;
+}
+.rudonium-native-notice .rudonium-notice-actions button.mod-cta:hover { background: color-mix(in srgb, var(--rudonium-toast-primary) 88%, black); }
+.rudonium-native-notice .rudonium-notice-actions button:disabled { opacity: .55; cursor: default; }
+.rudonium-native-issue .rudonium-split-skip { position: relative; display: inline-grid; grid-template-columns: minmax(0,1fr) auto; gap: 0; }
+.rudonium-native-issue .rudonium-split-skip > button:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.rudonium-native-issue .rudonium-split-skip > button:nth-child(2) {
+  border-start-start-radius: 0; border-end-start-radius: 0; border-inline-start: 0; padding: 4px 7px; min-width: 27px;
+}
+.rudonium-native-issue .rudonium-skip-menu {
+  position: absolute; z-index: 1; inset: auto 0 auto auto; top: calc(100% + 4px);
+  box-sizing: border-box; width: min(290px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
+  padding: 4px; margin: 0; overflow: auto; gap: 1px; border: 1px solid var(--rudonium-toast-border);
+  border-radius: 7px; background: var(--rudonium-toast-surface); color: var(--rudonium-toast-text); box-shadow: var(--rudonium-toast-shadow);
+}
+.rudonium-native-issue .rudonium-skip-menu[popover] { position: fixed; inset: var(--rudonium-menu-y, 0) auto auto var(--rudonium-menu-x, 0); }
+.rudonium-native-issue .rudonium-skip-menu[hidden] { display: none; }
+.rudonium-native-issue .rudonium-skip-menu [role="menuitem"] {
+  display: block; width: 100%; text-align: start; height: auto; padding: 7px 10px; white-space: normal;
+  border: 0; border-radius: 4px; background: transparent; font-weight: 400; margin: 0;
+}
+.rudonium-native-issue .rudonium-skip-menu [role="menuitem"]:focus { background: var(--rudonium-toast-row); }
+.rudonium-native-notice button:focus-visible { outline: 2px solid var(--rudonium-toast-accent); outline-offset: 1px; }
+.rudonium-native-status .rudonium-status-row { align-items: start; gap: 9px; font-size: 14px; line-height: 1.45; }
+.rudonium-native-status .rudonium-status-icon { margin-block-start: 1px; }
+.rudonium-native-status .rudonium-status-icon.is-success { color: #167746; }
+.rudonium-native-status .rudonium-status-icon.is-warning { color: var(--rudonium-toast-warn); }
+.rudonium-native-status .rudonium-status-icon.is-error { color: #ad363c; }
+.rudonium-native-status .rudonium-status-icon.is-info { color: #27669a; }
+.theme-dark .rudonium-native-status .rudonium-status-icon.is-success { color: #75d7a1; }
+.theme-dark .rudonium-native-status .rudonium-status-icon.is-error { color: #ff9a9f; }
+.theme-dark .rudonium-native-status .rudonium-status-icon.is-info { color: #93c9f8; }
+.rudonium-native-status .rudonium-notice-actions { margin-block-start: 8px; margin-inline-start: 28px; }
+@media (max-width: 440px) {
+  .notice.rudonium-native-notice { padding: 10px; }
+  .rudonium-native-issue .rudonium-issue-location { grid-template-columns: auto minmax(0,1fr) auto auto; }
+  .rudonium-native-issue .rudonium-location-label { display: none; }
+  .rudonium-native-issue .rudonium-issue-heading > strong { font-size: 18px; }
+}
+@media (forced-colors: active) {
+  .rudonium-native-issue .rudonium-status-icon, .rudonium-issue-code .rudonium-issue-number { border: 1px solid CanvasText; }
+  .rudonium-native-issue .rudonium-issue-location { border-color: ButtonBorder; }
+  .rudonium-native-notice button:focus-visible { outline-color: Highlight; }
+}
+
+/* Two-source repair workspace. Owned by the same live controls in a dialog or docked tab. */
+.rudonium-repair-window,
+.rudonium-repair-chrome,
+.rudonium-repair-workspace {
+  --rudonium-window-pad: 0px;
+}
+.modal.rudonium-managed-window.rudonium-repair-window {
+  padding: 0;
+}
+.modal.rudonium-managed-window.rudonium-repair-window > .modal-header {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.modal.rudonium-managed-window .rudonium-repair-chrome,
+.rudonium-repair-chrome.rudonium-docked-title {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.rudonium-repair-crumb {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  padding: 4px 82px 4px 22px;
+  box-sizing: border-box;
+  color: var(--rudonium-window-muted, var(--text-muted));
+  background: var(--rudonium-window-canvas, var(--background-secondary));
+  border-bottom: 1px solid var(--rudonium-window-border, var(--background-modifier-border));
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.rudonium-repair-crumb strong { color: var(--rudonium-window-ink, var(--text-normal)); font-weight: 600; }
+.rudonium-repair-brand { color: var(--rudonium-window-accent, var(--text-accent)); font-weight: 700; font-size: 16px; }
+.rudonium-repair-title.rudonium-issue-heading {
+  margin: 0;
+  padding: 18px 22px 4px;
+  gap: 6px 16px;
+  align-items: center;
+}
+.rudonium-repair-title > strong {
+  font-size: clamp(20px, 2vw, 27px);
+  line-height: 1.22;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  color: var(--rudonium-window-ink, var(--text-normal));
+}
+.modal.rudonium-managed-window .modal-content.rudonium-repair-workspace,
+.rudonium-repair-workspace.rudonium-docked-content {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+.rudonium-repair-intro { padding: 0 22px 12px; }
+.rudonium-repair-intro > p { margin: 4px 0 6px; line-height: 1.45; color: var(--rudonium-window-muted, var(--text-muted)); }
+.rudonium-repair-intro details { margin: 5px 0; font-size: 13px; color: var(--rudonium-window-muted, var(--text-muted)); }
+.rudonium-repair-intro details p { margin: 4px 0; white-space: pre-line; }
+.rudonium-repair-meta { display: flex; flex-wrap: wrap; gap: 5px 20px; font-size: 13px; }
+.rudonium-repair-meta-item { display: inline-flex; gap: 6px; align-items: center; color: var(--rudonium-window-muted, var(--text-muted)); }
+.rudonium-repair-meta-item strong { color: var(--rudonium-window-ink, var(--text-normal)); font-weight: 600; }
+.rudonium-repair-status:not(:empty) { padding: 8px 22px; background: var(--rudonium-window-canvas, var(--background-secondary)); }
+.rudonium-repair-status[role="alert"] { color: var(--text-error); }
+.rudonium-repair-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-block-end: 1px solid var(--rudonium-window-border, var(--background-modifier-border));
+  background: var(--rudonium-window-canvas, var(--background-secondary));
+}
+.rudonium-repair-lane { --repair-color: #6a4b9e; min-inline-size: 0; padding-block-end: 12px; }
+.rudonium-repair-lane[data-repair-side="anki"] { --repair-color: #26698d; border-inline-start: 1px solid var(--rudonium-window-border, var(--background-modifier-border)); }
+.theme-dark .rudonium-repair-lane { --repair-color: #bda2f2; }
+.theme-dark .rudonium-repair-lane[data-repair-side="anki"] { --repair-color: #87c6ee; }
+.rudonium-repair-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 43px;
+  padding: 5px 16px;
+  box-sizing: border-box;
+  border-block-start: 2px solid var(--repair-color);
+  border-block-end: 1px solid var(--rudonium-window-border, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--repair-color) 9%, var(--rudonium-window-surface, var(--background-primary)));
+  color: var(--repair-color);
+}
+.rudonium-repair-lane-head h3 { margin: 0; font-size: 17px; font-weight: 600; color: inherit; }
+.rudonium-repair-count { margin-inline-start: auto; font-size: 12px; font-weight: 600; }
+.rudonium-repair-glyph { display: inline-flex; flex: 0 0 auto; align-items: center; }
+.rudonium-repair-glyph svg { width: 15px; height: 15px; }
+.rudonium-repair-lane-head svg { width: 18px; height: 18px; }
+.rudonium-repair-lane[data-repair-side="anki"] .rudonium-repair-lane-head .rudonium-repair-glyph {
+  box-sizing: border-box;
+  width: 17px;
+  height: 15px;
+  justify-content: center;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+.rudonium-repair-lane[data-repair-side="anki"] .rudonium-repair-lane-head svg { width: 10px; height: 10px; }
+.rudonium-repair-lane .rudonium-repair-record {
+  display: flow-root;
+  box-sizing: border-box;
+  border: 1px solid var(--rudonium-window-border, var(--background-modifier-border));
+  border-radius: 7px;
+  padding: 12px 14px;
+  margin: 12px 12px 0;
+  background: var(--rudonium-window-surface, var(--background-primary));
+  color: var(--rudonium-window-ink, var(--text-normal));
+}
+.rudonium-repair-record-title { display: flex; align-items: center; gap: 8px; line-height: 1.35; }
+.rudonium-repair-record-title strong { font-size: 15px; font-weight: 600; }
+.rudonium-repair-record-title .rudonium-repair-glyph, .rudonium-repair-empty > .rudonium-repair-glyph { color: var(--repair-color); }
+.rudonium-repair-record-meta { margin-block: 4px 8px; font-size: 12px; line-height: 1.4; color: var(--rudonium-window-muted, var(--text-muted)); }
+.rudonium-repair-id { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums; }
+.rudonium-repair-id mark {
+  color: inherit;
+  background: color-mix(in srgb, #f1aa38 30%, var(--rudonium-window-surface, var(--background-primary)));
+  padding: 0 2px;
+  border-radius: 2px;
+}
+.rudonium-repair-id .clickable-icon { padding: 2px; height: auto; }
+.rudonium-repair-id .clickable-icon svg { width: 14px; height: 14px; }
+.rudonium-repair-id .rudonium-copy-status:empty { display: none; }
+.rudonium-repair-other { margin-top: 8px; color: var(--rudonium-window-muted, var(--text-muted)); font-size: 13px; }
+.rudonium-repair-field { display: block; margin-top: 8px; }
+.rudonium-repair-field > span { display: block; margin-bottom: 4px; color: var(--rudonium-window-muted, var(--text-muted)); font-size: 13px; font-weight: 500; }
+.rudonium-repair-field textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  max-height: 24rem;
+  padding: 5px 9px;
+  resize: vertical;
+  border: 1px solid var(--rudonium-window-border, var(--background-modifier-border));
+  border-radius: 5px;
+  background: var(--rudonium-window-canvas, var(--background-secondary));
+  color: var(--rudonium-window-ink, var(--text-normal));
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+}
+@supports (field-sizing: content) {
+  .rudonium-repair-field textarea { field-sizing: content; }
+}
+.rudonium-repair-lane[data-repair-side="obsidian"] .rudonium-repair-field textarea {
+  font-family: var(--font-monospace, monospace);
+  font-size: 13px;
+}
+.rudonium-repair-field textarea:focus-visible { outline: 2px solid var(--repair-color); outline-offset: 1px; }
+.rudonium-repair-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 14px; margin-top: 8px; }
+.rudonium-repair-tools button.rudonium-repair-link {
+  min-height: 24px;
+  height: auto;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--repair-color);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: start;
+}
+.rudonium-repair-tools button.rudonium-repair-link:hover { text-decoration: underline; }
+.rudonium-repair-tools button.rudonium-repair-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.rudonium-repair-lane .rudonium-repair-record.is-marked-for-removal { border-style: dashed; border-color: var(--text-warning); }
+.rudonium-repair-lane .rudonium-repair-empty { padding-block: 16px; }
+.rudonium-repair-empty > strong { display: block; margin-block-start: 5px; font-size: 15px; }
+.rudonium-repair-empty > p { margin: 6px 0 0; font-size: 14px; line-height: 1.45; color: var(--rudonium-window-muted, var(--text-muted)); }
+.rudonium-repair-window .rudonium-repair-workspace .rudonium-dialog-footer,
+.rudonium-repair-workspace.rudonium-docked-content .rudonium-dialog-footer {
+  margin: 0;
+  border-top: 0;
+  padding: 10px 16px;
+}
+.rudonium-repair-workspace .rudonium-repair-close-hint {
+  order: -1;
+  flex: 1 1 10rem;
+  padding-inline-end: 8px;
+  color: var(--rudonium-window-muted, var(--text-muted));
+  font-size: 12px;
+}
+@container (max-width: 34rem) {
+  .rudonium-repair-lane-head { flex-wrap: wrap; gap: 3px 6px; padding-inline: 8px; }
+  .rudonium-repair-count { width: 100%; }
+  .rudonium-repair-lane .rudonium-repair-record { margin-inline: 5px; padding: 8px; }
+  .rudonium-repair-workspace .rudonium-repair-close-hint { flex-basis: 100%; }
+}
+@media (forced-colors: active) {
+  .rudonium-repair-lane-head { border-color: CanvasText; }
+  .rudonium-repair-field textarea:focus-visible { outline-color: Highlight; }
+  .rudonium-repair-tools button.rudonium-repair-link { color: LinkText; }
+}
+
+/* Quick Start and connection checks share the same in-dialog status panel. */
+.modal.rudonium-quick-start-window { --rudonium-window-width: 38rem; }
+.modal.rudonium-profile-problem { --rudonium-window-width: 34rem; }
+.modal:is(.rudonium-profile-problem, .rudonium-quick-start-window) .rudonium-connection-status {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .65rem;
+  margin: 0;
+  padding: .65rem .8rem;
+  border: 1px solid var(--rudonium-window-border);
+  border-radius: .45rem;
+  background: var(--rudonium-window-canvas);
+  color: var(--rudonium-window-ink);
+  font-size: var(--font-ui-small, .875rem);
+  line-height: 1.5;
+}
+.modal:is(.rudonium-profile-problem, .rudonium-quick-start-window) .rudonium-connection-status.is-connected :is(strong, .rudonium-status-icon) {
+  color: var(--rudonium-window-success);
+}
+.modal:is(.rudonium-profile-problem, .rudonium-quick-start-window) .rudonium-connection-status :is(.rudonium-connection-glyph, .rudonium-status-icon) {
+  align-self: start;
+}
+.modal.rudonium-quick-start-window .rudonium-connection-status p {
+  margin: .25rem 0 0;
+  color: var(--rudonium-window-ink);
+}
+.modal.rudonium-quick-start-window .rudonium-quick-profile {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .2rem .55rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: .45rem 0 .55rem;
+  border-block-end: 1px solid var(--rudonium-window-border);
+}
+.rudonium-quick-profile .rudonium-profile-label {
+  color: var(--rudonium-window-muted);
+  font-size: var(--font-ui-small, .875rem);
+}
+.modal.rudonium-quick-start-window .rudonium-quick-profile select {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  font-size: var(--font-ui-small, .875rem);
+}
+.modal.rudonium-quick-start-window .rudonium-first-connection-form > .setting-item {
+  margin: 0;
+  padding: .8rem 0;
+  align-items: center;
+  background: transparent;
+}
+.modal.rudonium-quick-start-window .rudonium-quick-start-types {
+  margin: 0 0 .55rem;
+  padding: .2rem .85rem .75rem;
+  border: 1px solid var(--rudonium-window-border);
+  border-radius: .45rem;
+}
+.modal.rudonium-quick-start-window .rudonium-quick-start-types legend {
+  margin-inline-start: -.2rem;
+  color: var(--rudonium-window-ink);
+  font-size: var(--font-ui-small, .875rem);
+  font-weight: 600;
+}
+.modal.rudonium-quick-start-window .rudonium-quick-start-links {
+  margin-block: .45rem .1rem;
+  font-size: var(--font-ui-small, .875rem);
+}
+.modal.rudonium-profile-problem .rudonium-anki-profile-names:empty,
+.modal.rudonium-profile-problem .rudonium-wrap-controls:empty { display: none; }
+.modal.rudonium-profile-problem .rudonium-anki-profile-names p { margin: .7rem 0; color: var(--rudonium-window-muted); }
+.modal.rudonium-profile-window .rudonium-anki-profile-profile-list {
+  gap: .5rem;
+  margin: .75rem 0;
+}
+.modal.rudonium-profile-window .rudonium-anki-profile-field {
+  min-inline-size: 0;
+  padding: .55rem .7rem;
+  border: 1px solid var(--rudonium-window-border);
+  border-radius: .4rem;
+  background: var(--rudonium-window-canvas);
+}
+.modal.rudonium-profile-window .rudonium-anki-profile-field dd { margin: .2rem 0 0; overflow-wrap: anywhere; }
+
+/* The logo occupies its own column. A native heading avoids setting-row padding
+   in Obsidian themes that indent the heading differently from paragraphs. */
+.rudonium-settings-pane .rudonium-settings-about {
+  display: grid;
+  grid-template-columns: clamp(2.5rem, 8%, 3.75rem) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(.65rem, 2%, 1.1rem);
+  margin: .8rem 0 0;
+  padding: .85rem 0 .25rem;
+  border-block-start: 1px solid var(--background-modifier-border);
+}
+.rudonium-settings-pane .rudonium-settings-about .rudonium-brand-mark {
+  display: block;
+  float: none;
+  inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 1;
+  margin: .15rem 0 0;
+  background-position: left top;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+.rudonium-settings-pane .rudonium-settings-about .rudonium-about-copy {
+  display: grid;
+  min-inline-size: 0;
+  justify-items: start;
+  gap: .35rem;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.rudonium-settings-pane .rudonium-about-copy > :is(h3, p) {
+  margin: 0;
+  padding: 0;
+  line-height: 1.45;
+}
+.rudonium-settings-pane .rudonium-about-copy > h3 {
+  color: var(--text-normal);
+  font-size: var(--font-ui-medium, 1rem);
+  font-weight: 600;
+}
+@media (forced-colors: active) {
+  .rudonium-settings-pane .rudonium-settings-about .rudonium-brand-mark { forced-color-adjust: none; }
+}
+
+/* The native textarea supplies all visible text. The layer beneath it paints only
+   the background of marked ranges. Keep both line boxes and scrolling gutters equal. */
+.rudonium-repair-field > .rudonium-repair-editbox {
+  position: relative;
+  display: block;
+  isolation: isolate;
+  width: 100%;
+  margin: 0;
+  background: var(--rudonium-window-canvas, var(--background-secondary));
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+}
+.rudonium-repair-editbox > :is(textarea, .rudonium-repair-highlight) {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 5px 9px;
+  font-family: var(--font-interface, "Segoe UI", system-ui, sans-serif);
+  font-size: 14px;
+  font-weight: normal;
+  font-style: normal;
+  line-height: 1.4;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-indent: 0;
+  text-transform: none;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  tab-size: 4;
+  scrollbar-gutter: stable;
+}
+.rudonium-repair-lane[data-repair-side="obsidian"] .rudonium-repair-editbox > :is(textarea, .rudonium-repair-highlight) {
+  font-family: var(--font-monospace, monospace);
+  font-size: 13px;
+}
+.rudonium-repair-field .rudonium-repair-editbox > textarea {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.rudonium-repair-editbox > .rudonium-repair-highlight {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: inherit;
+  color: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+.rudonium-repair-editbox > .rudonium-repair-highlight[hidden] { display: none; }
+.rudonium-repair-highlight::after { content: "\200b"; }
+.rudonium-repair-highlight mark {
+  color: transparent;
+  background: #fae7bc;
+  border: 0;
+  border-radius: 2px;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+}
+.theme-dark .rudonium-repair-highlight mark { background: #665027; }
+@media (forced-colors: active) {
+  .rudonium-repair-editbox > .rudonium-repair-highlight { forced-color-adjust: none; }
+  .rudonium-repair-highlight mark { color: transparent; background: transparent; border-block-end: 2px solid LinkText; }
+  .rudonium-repair-field .rudonium-repair-editbox > textarea { forced-color-adjust: none; color: CanvasText; border-color: ButtonText; }
+  .rudonium-repair-field > .rudonium-repair-editbox { background: Canvas; }
+}
+
+/* A theme may make buttons inline-flex even when the owning dialog hides one. */
+.modal.rudonium-managed-window [hidden]:not([hidden="until-found"]),
+.rudonium-docked-content [hidden]:not([hidden="until-found"]) {
+  display: none !important;
+}
+
+/* Hide the whole Obsidian notice while its issue is open in a child window. */
+.rudonium-native-issue[hidden] { display: none !important; }
+.rudonium-issue-action-context {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: normal;
+}
+
+.rudonium-restore-file-frame {
+  position: relative;
+  min-inline-size: 0;
+  --rudonium-insert-gutter: 14px;
+}
+.rudonium-restore-file-frame > textarea.rudonium-restore-file-text {
+  padding-inline-start: var(--rudonium-insert-gutter);
+  caret-color: transparent;
+  cursor: text;
+}
+.rudonium-restore-caret-clip {
+  position: absolute;
+  inset-inline: 1px 18px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.rudonium-restore-file-caret {
+  position: absolute;
+  inset-inline: 0;
+  box-sizing: border-box;
+  background-color: color-mix(in srgb, var(--interactive-accent) 9%, transparent);
+  border-block-start: 1px solid var(--interactive-accent);
+}
+.rudonium-restore-file-caret::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--rudonium-insert-gutter) - 3px);
+  inset-block: 0 1px;
+  border-inline-start: 2px solid var(--interactive-accent);
+}
+.rudonium-restore-file-caret::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 3px;
+  inset-block-start: 0;
+  border-block: 4px solid transparent;
+  border-inline-start: 6px solid var(--interactive-accent);
+}
+.modal.rudonium-managed-window.rudonium-repair-window > .rudonium-repair-workspace > .rudonium-dialog-footer,
+.rudonium-repair-workspace.rudonium-docked-content > .rudonium-dialog-footer {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 10px clamp(12px, 2vw, 22px);
+  align-items: center;
+  border-block-start: 1px solid var(--rudonium-window-border);
+}
+.rudonium-repair-workspace .rudonium-repair-close-hint {
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+  padding: 4px 12px 4px 9px;
+  border-inline-start: 2px solid var(--rudonium-window-border);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+@media (forced-colors: active) {
+  .rudonium-restore-file-caret, .rudonium-restore-file-caret::before { border-color: Highlight; }
+  .rudonium-restore-file-caret::after { border-inline-start-color: Highlight; }
+}
+
+.rudonium-audit-summary {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--radius-s);
+    background-color: var(--background-secondary);
+}
+.rudonium-audit-meta, .rudonium-audit-count { color: var(--text-muted); font-size: var(--font-ui-small); }
+.rudonium-audit-groups { margin-block: 0.85rem; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); }
+.rudonium-audit-groups > * + * { border-top: 1px solid var(--background-modifier-border); }
+.rudonium-audit-groups > .rudonium-audit-empty, .rudonium-audit-section > summary {
+    padding: 0.33rem 0.7rem;
+    line-height: 1.4;
+}
+.rudonium-audit-groups > .rudonium-audit-empty { padding-inline-start: 1.55rem; }
+.rudonium-audit-empty { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.rudonium-audit-section > summary { cursor: pointer; font-weight: var(--font-medium); }
+.rudonium-audit-count { float: inline-end; margin-inline-start: .5rem; font-variant-numeric: tabular-nums; }
+.rudonium-audit-section > ul { margin-block: 0; padding: 0.2rem 1rem 0.6rem 1.8rem; }
+.rudonium-audit-section > button { margin: 0.25rem 0.7rem; }
+.rudonium-audit-more { margin-block: .75rem; }
+.rudonium-audit-more > summary { font-weight: var(--font-medium); cursor: pointer; }
+
+.rudonium-settings-pane input.rudonium-result-seconds { width: 6em; }
+
+/* Note type rules: controls and matching sample share one viewport. */
+.modal:has(.rudonium-rule-editor):not(.rudonium-modal-expanded) {
+  width: min(60rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+}
+.rudonium-rule-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: start;
+  gap: var(--size-4-5, 20px);
+}
+.rudonium-rule-controls,
+.rudonium-rule-preview { min-inline-size: 0; }
+.rudonium-rule-controls details { margin-block: .4rem; overflow-wrap: anywhere; }
+.rudonium-rule-preview {
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+.rudonium-rule-preview h3 { margin: 0 0 .75rem; }
+.rudonium-rule-preview .setting-item { display: block; padding-block: 0; }
+.rudonium-rule-preview .setting-item-control { margin-block-start: .4rem; }
+.rudonium-rule-preview .rudonium-first-connection-card {
+  background: var(--background-primary);
+  display: flow-root;
+  margin-block-end: 0;
+}
+.rudonium-rule-preview-status { font-size: var(--font-ui-small); color: var(--text-muted); margin: .6rem 0 0; }
+.rudonium-rule-preview-status:empty { display: none; }
+.rudonium-rule-preview textarea { width: 100%; min-height: 4.5rem; resize: vertical; font-family: var(--font-monospace); }
+.rudonium-wizard-expression {
+  display: block;
+  width: 100%;
+  margin-block: .4rem;
+  resize: vertical;
+  font-family: var(--font-monospace);
+  user-select: text;
+}
+.rudonium-rule-preview .rudonium-first-connection-card { min-block-size: 4.5rem; }
+.rudonium-rule-wizard-action { margin-inline-end: auto; }
+
+/* The final sync report shares the issue notices' contrast, typography and button styles. */
+.notice-container:has(.rudonium-native-summary) { width: max-content; }
+.notice.rudonium-native-summary {
+    width: min(27rem, calc(100vw - 24px));
+    max-width: 100%;
+    padding: 0;
+    overflow: hidden;
+}
+.rudonium-native-summary .rudonium-status-row {
+    gap: .75rem;
+    padding: 1rem 1rem .85rem;
+    margin: 0;
+}
+.rudonium-native-summary .rudonium-status-row > div { min-width: 0; }
+.rudonium-sync-summary-title {
+    display: block;
+    margin: 0 0 .35rem;
+    color: var(--rudonium-toast-text);
+    font-size: 1.1em;
+    font-weight: 650;
+}
+.rudonium-native-summary .rudonium-status-text { user-select: text; }
+.rudonium-native-summary .rudonium-notice-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: .4rem;
+    padding: .6rem 1rem;
+    margin: 0;
+    background: var(--rudonium-toast-action);
+    border-top: 1px solid var(--rudonium-toast-border);
+}
+
+.rudonium-wizard-sample .setting-item {
+    display: block;
+}
+.rudonium-wizard-sample .setting-item-control {
+    display: block;
+    margin-top: var(--size-4-2);
+}
+.rudonium-wizard-sample textarea {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    font-family: var(--font-monospace);
+    resize: vertical;
+}
+
+/* Only the rule form scrolls. Its commands remain below the last visible line. */
+.modal.rudonium-managed-window > .rudonium-rule-editor:has(> .rudonium-rule-scroll),
+.rudonium-rule-editor.rudonium-docked-content:has(> .rudonium-rule-scroll) {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.modal.rudonium-managed-window > .rudonium-rule-editor > .rudonium-rule-scroll,
+.rudonium-rule-editor.rudonium-docked-content > .rudonium-rule-scroll {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px var(--rudonium-window-pad, 20px) 12px;
+}
+.modal.rudonium-managed-window > .rudonium-rule-editor > .rudonium-dialog-footer:not([hidden]),
+.rudonium-rule-editor.rudonium-docked-content > .rudonium-dialog-footer:not([hidden]) {
+  position: static;
+  flex: 0 0 auto;
+  margin: 0;
+}
+.rudonium-rule-editor .rudonium-rule-wizard-action { margin-inline: 0 auto; }
+.rudonium-rule-side-label { text-decoration: underline; text-underline-offset: .15em; }
+.rudonium-rule-controls .setting-item:has(:required) .setting-item-name::after {
+  content: " *";
+}
+.rudonium-rule-error { color: var(--text-error); margin-block: .25rem .75rem; }
+.rudonium-rule-error:empty, .rudonium-rule-list-status:empty,
+.rudonium-rule-preview [hidden] { display: none; }
+
+.view-header .rudonium-audit-return {
+  width: auto;
+  gap: var(--size-2-2);
+  white-space: nowrap;
+}
+.rudonium-audit-source-link {
+  text-decoration: underline;
+  text-underline-offset: .12em;
+}
+
+.rudonium-audit-context, .rudonium-audit-headline {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: .35rem .85rem;
+}
+.rudonium-audit-context {
+    margin-block-end: .8rem;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+}
+.rudonium-audit-paused, .rudonium-audit-verdict {
+    display: inline-block;
+    border-radius: var(--radius-s);
+    padding: .12rem .45rem;
+    background: var(--background-modifier-hover);
+    font-size: var(--font-ui-smaller);
+}
+.rudonium-audit-paused { color: var(--text-accent); font-weight: var(--font-semibold); }
+.rudonium-audit-overview { flex: 1; min-inline-size: 0; }
+.rudonium-audit-unverified {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: .15rem .5rem;
+    margin-block-start: .35rem;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+}
+input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
+.rudonium-audit-groups > p { margin: .55rem .8rem; color: var(--text-muted); }
+.rudonium-audit-groups .rudonium-audit-section > ol {
+    margin: 0;
+    padding: .2rem .8rem .35rem 2.45rem;
+    max-block-size: clamp(11rem, 34vh, 23rem);
+    overflow: auto;
+}
+.rudonium-audit-groups .rudonium-audit-section[open] > summary { background: var(--background-secondary); }

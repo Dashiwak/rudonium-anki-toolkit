@@ -13,6 +13,9 @@ import { previewVaultExport } from './fast-scan'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { storageFooter, storageExit, storageStatus } from './storage-dialog'
+import { showStatusNotice } from './status-notice'
+import { confirmDiscardChanges } from './dialog-confirmation'
 import { openObsidianFile } from './obsidian-navigation'
 import { applyZipImport, compareZipImport, inspectZipImportRecovery, prepareZipImport, recoverZipImport } from './zip-import'
 import type { ZipImportArchive, ZipImportPlan, ZipImportProgress, ZipImportRow } from './zip-import'
@@ -141,6 +144,7 @@ function comparisonPane(parent: HTMLElement, title: string, text: string | undef
 class ZipComparisonModal extends Modal {
     private closed = false
     private readonly objectUrls: string[] = []
+    private body!: HTMLElement
     constructor(private readonly plugin: MyPlugin, private readonly archive: ZipImportArchive,
         private readonly row: ZipImportRow) { super(plugin.app) }
 
@@ -150,6 +154,8 @@ class ZipComparisonModal extends Modal {
         this.modalEl.classList.add('rudonium-modal-72rem')
         installModalLayout(this, t)
         this.contentEl.createEl('p', { text: this.row.path }).classList.add('rudonium-wrap-anywhere')
+        this.body = this.contentEl.createDiv()
+        storageExit(storageFooter(this.contentEl), t('Close', 'Закрыть'), () => this.close())
         void this.load()
     }
 
@@ -171,16 +177,16 @@ class ZipComparisonModal extends Modal {
             }
             if (this.closed) return
             if (archived === undefined && this.row.size > comparisonLimit) {
-                this.contentEl.createEl('p', { text: t(
+                this.body.createEl('p', { text: t(
                     'This file is too large for the text viewer. Its complete content is still verified before import.',
                     'Файл слишком большой для просмотра текста. Перед импортом его содержимое проверяется целиком.') })
             }
-            const panes = this.contentEl.createDiv()
+            const panes = this.body.createDiv()
             panes.classList.add('rudonium-zip-import-panes')
             comparisonPane(panes, t('Current Obsidian file', 'Сейчас в Obsidian'), local, archived, t)
             comparisonPane(panes, t('Incoming ZIP file', 'Во входящем ZIP'), archived, local, t)
         } catch (error) {
-            if (!this.closed) this.contentEl.createEl('p', { text: zipDiagnostic(error, t), attr: { role: 'alert' } })
+            if (!this.closed) this.body.createEl('p', { text: zipDiagnostic(error, t), attr: { role: 'alert' } })
         }
     }
 
@@ -191,10 +197,10 @@ class ZipComparisonModal extends Modal {
             ? new Uint8Array(await this.plugin.app.vault.readBinary(file)) : undefined
         const incoming = this.row.size <= 8 * 1024 * 1024 ? await this.archive.read(this.row.archivePath) : undefined
         if (this.closed) return
-        this.contentEl.createEl('p', { text: t(
+        this.body.createEl('p', { text: t(
             'Selecting this file for import replaces its complete contents. Review both versions before selecting it.',
             'Выбор файла для импорта заменяет его содержимое целиком. Сверьте обе версии перед выбором.') })
-        const panes = this.contentEl.createDiv()
+        const panes = this.body.createDiv()
         panes.classList.add('rudonium-zip-import-panes')
         const extension = /\.([^.]+)$/u.exec(this.row.archivePath)?.[1].toLowerCase()
         const rasterTypes: Record<string, string> = { png: 'image/png', apng: 'image/apng', jpg: 'image/jpeg', jpeg: 'image/jpeg',
@@ -232,6 +238,23 @@ class PhonePackageModal extends Modal {
     private busy = false
     private previewRevision = 0
     private savedScope = true
+    private dirty?: () => boolean
+    private confirming = false
+    private cancelPreparation?: () => void
+    private readonly lifetime = new AbortController()
+
+    close(): void {
+        if (this.busy) { this.cancelPreparation?.(); return }
+        if (this.confirming) return
+        if (!this.dirty?.()) { super.close(); return }
+        this.confirming = true
+        void confirmDiscardChanges(this.app, uiFor(this.plugin.settings), this.lifetime.signal).then(discard => {
+            this.confirming = false
+            if (discard && !this.closed) super.close()
+        })
+    }
+
+    dispose(): void { super.close() }
     constructor(private readonly plugin: MyPlugin) { super(plugin.app) }
 
     onOpen(): void {
@@ -279,10 +302,14 @@ class PhonePackageModal extends Modal {
                 update()
             }, error => { if (!this.closed && revision === this.previewRevision) { previewReady = false; preview.setText(zipDiagnostic(error, t)); update() } })
         }
+        let chooseFolders!: HTMLButtonElement
         folders.addToggle(control => {
             savedToggle = control
             control.setValue(this.savedScope).onChange(value => { if (!this.busy) { this.savedScope = value; updatePreview() } })
-        }).addButton(button => button.setButtonText(t('Choose Folders', 'Выбрать папки')).onClick(() => openArchiveFolders(this.plugin, updatePreview)))
+        }).addButton(button => {
+            chooseFolders = button.setButtonText(t('Choose Folders', 'Выбрать папки')).buttonEl
+            button.onClick(() => { if (!this.busy) openArchiveFolders(this.plugin, updatePreview) })
+        })
         folder.oninput = updatePreview
         let changedOnly = this.savedScope && settings.changedOnly
         let changedToggle!: { setDisabled(value: boolean): unknown }
@@ -297,14 +324,20 @@ class PhonePackageModal extends Modal {
             output.value = `${directory}${separator}Rudonium-${new Date().toISOString().replace(/[:.]/gu, '-')}.zip`
         }
         output.classList.add('rudonium-zip-import-output')
-        const actions = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        const cancel = actions.createEl('button', { text: t('Cancel Preparation', 'Отменить подготовку') })
-        cancel.hidden = true
-        cancel.onclick = () => this.controller?.abort()
+        const draft = () => JSON.stringify([this.savedScope, folder.value, changedOnly, output.value])
+        let initial = draft()
+        this.dirty = () => initial !== draft()
+        const actions = storageFooter(this.contentEl)
         const create = actions.createEl('button', { text: t('Save Package', 'Сохранить пакет'), cls: 'mod-cta' })
+        const cancel = storageExit(actions, t('Cancel', 'Отмена'), () => this.close())
+        this.cancelPreparation = () => {
+            cancel.disabled = true
+            this.controller?.abort()
+            status.setText(t('Waiting for preparation to finish…', 'Ожидаем завершения подготовки…'))
+        }
         update = () => {
             create.disabled = this.busy || !cleanPath(output.value) || !previewReady
-            folder.disabled = output.disabled = this.busy
+            chooseFolders.disabled = folder.disabled = output.disabled = this.busy
             savedToggle.setDisabled(this.busy)
             changedToggle.setDisabled(this.busy)
         }
@@ -319,23 +352,32 @@ class PhonePackageModal extends Modal {
             }
             this.busy = true
             this.controller = new AbortController()
-            cancel.hidden = false
+            create.hidden = true
+            cancel.setText(t('Cancel Preparation', 'Отменить подготовку'))
             update()
             try {
                 const result = await preparePhonePackage(this.plugin, {
                     folder: this.savedScope ? '' : folder.value.trim(), output: cleanPath(output.value), useSavedScope: this.savedScope, changedOnly,
-                }, progress => { if (!this.closed) status.setText(progressText(progress, t)) }, this.controller.signal)
+                }, progress => { if (!this.closed && !this.controller?.signal.aborted) status.setText(progressText(progress, t)) }, this.controller.signal)
                 const message = result.unchanged ? t('No files changed since the last successful package. A new ZIP is not needed.',
                     'После последнего успешного пакета файлы не изменились. Новый ZIP не требуется.')
                     : t(`Package saved · ${result.files.toLocaleString()} files\n${result.output}`,
                         `Пакет сохранён · файлов: ${result.files.toLocaleString()}\n${result.output}`)
-                if (this.closed) new Notice(message, 12000)
-                else status.setText(message)
+                initial = draft()
+                if (this.closed) showStatusNotice(message, t, 'success', { duration: 12000 })
+                else storageStatus(status, message, 'success')
             } catch (error) {
-                if (!this.closed) status.setText(zipDiagnostic(error, t))
+                const kind = error instanceof Error && error.name === 'AbortError' ? 'info' : 'error'
+                if (!this.closed) storageStatus(status, zipDiagnostic(error, t), kind)
+                else showStatusNotice(zipDiagnostic(error, t), t, kind)
             } finally {
                 this.busy = false
-                if (!this.closed) { cancel.hidden = true; update() }
+                if (!this.closed) {
+                    create.hidden = false
+                    cancel.disabled = false
+                    cancel.setText(this.dirty?.() ? t('Cancel', 'Отмена') : t('Done', 'Готово'))
+                    update()
+                }
             }
         }
         updatePreview()
@@ -345,6 +387,7 @@ class PhonePackageModal extends Modal {
     onClose(): void {
         this.closed = true
         this.previewRevision++
+        this.lifetime.abort()
         this.controller?.abort()
         if (packages.get(this.plugin) === this) packages.delete(this.plugin)
     }
@@ -368,7 +411,9 @@ class ZipImportModal extends Modal {
     private progress!: HTMLProgressElement
     private table!: HTMLElement
     private actions!: HTMLElement
-    private cancel!: HTMLButtonElement
+    private userSelectionChanged = false
+    private confirming = false
+    private readonly lifetime = new AbortController()
     private load!: HTMLButtonElement
     private compare!: HTMLButtonElement
     private browse!: HTMLButtonElement
@@ -380,6 +425,26 @@ class ZipImportModal extends Modal {
         super(plugin.app)
         this.initialPrefix = openOptions.prefix
     }
+
+    close(): void {
+        if (this.stage === 'applying' || this.confirming) return
+        if (this.stage === 'reading') {
+            this.controller?.abort()
+            this.status.setText(uiFor(this.plugin.settings)('Cancelling the read…', 'Отменяем чтение…'))
+            this.renderActions()
+            return
+        }
+        const edited = this.selectedFile || this.userSelectionChanged ||
+            this.source.value !== (this.openOptions.sourcePath ?? '') || this.target.value !== (this.openOptions.target ?? '')
+        if (!edited) { super.close(); return }
+        this.confirming = true
+        void confirmDiscardChanges(this.app, uiFor(this.plugin.settings), this.lifetime.signal).then(discard => {
+            this.confirming = false
+            if (discard && !this.closed) super.close()
+        })
+    }
+
+    dispose(): void { super.close() }
 
     onOpen(): void {
         const t = uiFor(this.plugin.settings)
@@ -400,7 +465,8 @@ class ZipImportModal extends Modal {
         this.progress.classList.add('rudonium-full-width')
         this.progress.hidden = true
         this.table = this.contentEl.createDiv()
-        this.actions = this.contentEl.createDiv({ cls: 'modal-button-container' })
+        this.actions = storageFooter(this.contentEl)
+        this.renderActions()
         this.actions.classList.add('rudonium-wrap-controls')
         if (this.openOptions.sourcePath) {
             this.source.value = this.openOptions.sourcePath
@@ -423,8 +489,8 @@ class ZipImportModal extends Modal {
         details.createEl('p', { text: t(`Previous versions · ${previous.backupPath}`, `Предыдущие версии · ${previous.backupPath}`) }).classList.add('rudonium-wrap-anywhere')
         const actions = details.createDiv({ cls: 'modal-button-container' })
         actions.classList.add('rudonium-wrap-controls')
-        actions.createEl('button', { text: t('Preview Anki Export', 'Предпросмотр экспорта в Anki') }).onclick = () => { void this.openExport(previous) }
-        actions.createEl('button', { text: t('Save Updated ZIP', 'Сохранить обновлённый ZIP') }).onclick = () => openArchivePackage(this.plugin)
+        actions.createEl('button', { text: t('Preview Anki Export', 'Предпросмотр экспорта в Anki') }).onclick = () => { if (this.stage === 'idle') void this.openExport(previous) }
+        actions.createEl('button', { text: t('Save Updated ZIP', 'Сохранить обновлённый ZIP') }).onclick = () => { if (this.stage === 'idle') openArchivePackage(this.plugin) }
         for (const path of previous.paths.slice(0, pageSize)) {
             const line = details.createEl('p', { text: path })
             line.classList.add('rudonium-wrap-anywhere')
@@ -457,9 +523,6 @@ class ZipImportModal extends Modal {
         this.target = destination.controlEl.createEl('input', { attr: { type: 'text', placeholder: 'Vocabulary', spellcheck: 'false', 'aria-label': t('Destination folder', 'Папка назначения') } })
         this.target.oninput = () => this.invalidateComparison()
         const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        this.cancel = buttons.createEl('button', { text: t('Cancel Reading', 'Отменить чтение') })
-        this.cancel.hidden = true
-        this.cancel.onclick = () => this.controller?.abort()
         this.compare = buttons.createEl('button', { text: t('Compare Files', 'Сравнить файлы') })
         this.compare.disabled = true
         this.compare.onclick = () => { void this.compareFiles() }
@@ -472,7 +535,8 @@ class ZipImportModal extends Modal {
         this.prefix.disabled = this.target.disabled = busy
         this.load.disabled = busy || !(this.selectedFile || cleanPath(this.source.value))
         this.compare.disabled = busy || !this.archive
-        this.cancel.hidden = this.stage !== 'reading'
+        this.renderActions()
+        if (this.table) this.table.inert = busy
         if (this.progress) this.progress.hidden = !busy
     }
 
@@ -480,7 +544,8 @@ class ZipImportModal extends Modal {
         this.plan = undefined
         this.selected.clear()
         if (this.table) this.table.empty()
-        if (this.actions) this.actions.empty()
+        this.userSelectionChanged = false
+        this.renderActions()
     }
 
     private sourceChanged(): void {
@@ -503,9 +568,15 @@ class ZipImportModal extends Modal {
     }
 
     private fail(error: unknown): void {
-        if (this.closed) return
+        if (this.closed) {
+            if (this.stage === 'applying') {
+                const t = uiFor(this.plugin.settings)
+                showStatusNotice(zipDiagnostic(error, t), t, 'error', { duration: 12000 })
+            }
+            return
+        }
         this.status.classList.add('rudonium-text-error')
-        this.status.setText(zipDiagnostic(error, uiFor(this.plugin.settings)))
+        storageStatus(this.status, zipDiagnostic(error, uiFor(this.plugin.settings)), error instanceof Error && error.name === 'AbortError' ? 'info' : 'error')
     }
 
     private async disposeArchive(): Promise<void> {
@@ -525,7 +596,11 @@ class ZipImportModal extends Modal {
             const source = this.selectedFile ?? cleanPath(this.source.value)
             const backup = typeof source === 'string' ? await inspectVaultBackupSource(this.plugin, source) : undefined
             const archive = await prepareZipImport(this.plugin, source, this.report, this.controller.signal)
-            if (this.closed) { await archive.dispose(); return }
+            if (this.closed || this.controller.signal.aborted) {
+                await archive.dispose()
+                if (!this.closed) this.status.setText(uiFor(this.plugin.settings)('Reading cancelled.', 'Чтение отменено.'))
+                return
+            }
             this.archive = archive
             const t = uiFor(this.plugin.settings)
             this.prefix.empty()
@@ -572,6 +647,16 @@ class ZipImportModal extends Modal {
         this.table.createEl('p', { text: t(
             'Only new files are selected initially. Selecting a different file replaces its complete contents with the ZIP version.',
             'Изначально отмечены только новые файлы. Выбор отличающегося файла заменяет его содержимое целиком версией из ZIP.') })
+        const selectionControls = this.table.createDiv()
+        const chooseNew = selectionControls.createEl('button', { text: t('Select New Files', 'Выбрать новые файлы') })
+        chooseNew.onclick = () => {
+            if (this.stage !== 'idle' || !this.plan) return
+            for (const row of this.plan.rows) if (row.status === 'new') this.selected.add(row.path)
+            this.updateSelection()
+            this.renderPlan()
+        }
+        const clear = selectionControls.createEl('button', { text: t('Clear Selection', 'Снять выделение') })
+        clear.onclick = () => { if (this.stage === 'idle') { this.selected.clear(); this.updateSelection(); this.renderPlan() } }
         const filter = this.table.createEl('input', { attr: { type: 'search', placeholder: t('Find a file or reason', 'Найти файл или причину'), 'aria-label': t('Find a file or reason', 'Найти файл или причину') } })
         filter.value = this.query
         filter.classList.add('rudonium-zip-import-filter')
@@ -580,6 +665,10 @@ class ZipImportModal extends Modal {
         filter.oninput = () => { this.query = filter.value; this.page = 0; renderRows() }
         renderRows()
         this.renderActions()
+    }
+
+    private updateSelection(): void {
+        this.userSelectionChanged = Boolean(this.plan?.rows.some(row => this.selected.has(row.path) !== (row.status === 'new')))
     }
 
     private renderRows(container: HTMLElement): void {
@@ -601,7 +690,12 @@ class ZipImportModal extends Modal {
             const select = tr.createEl('td').createEl('input', { attr: { type: 'checkbox', 'aria-label': t(`Import ${row.path}`, `Импортировать ${row.path}`) } })
             select.checked = this.selected.has(row.path)
             select.disabled = !selectable(row) || this.stage === 'applying'
-            select.onchange = () => { if (select.checked) this.selected.add(row.path); else this.selected.delete(row.path); this.renderActions() }
+            select.onchange = () => {
+                if (this.stage !== 'idle') return
+                if (select.checked) this.selected.add(row.path); else this.selected.delete(row.path)
+                this.updateSelection()
+                this.renderActions()
+            }
             tr.createEl('td', { text: row.path }).classList.add('rudonium-wrap-anywhere')
             const state = tr.createEl('td', { text: stateText(row, t) })
             state.createEl('small', { text: `\n${bytes(row.size)}` })
@@ -620,28 +714,34 @@ class ZipImportModal extends Modal {
         }
         if (!rows.length) container.createEl('p', { text: t('No matching files.', 'Подходящих файлов нет.') })
         const paging = container.createDiv({ cls: 'modal-button-container' })
-        const previous = paging.createEl('button', { text: t('Previous', 'Назад') })
+        const previous = paging.createEl('button', { text: t('Previous page', 'Предыдущая страница') })
         previous.disabled = !this.page
         previous.onclick = () => { this.page--; this.renderRows(container) }
         paging.createSpan({ text: `${this.page + 1} / ${Math.max(1, Math.ceil(rows.length / pageSize))} · ${rows.length.toLocaleString()}` })
-        const next = paging.createEl('button', { text: t('Next', 'Далее') })
+        const next = paging.createEl('button', { text: t('Next page', 'Следующая страница') })
         next.disabled = (this.page + 1) * pageSize >= rows.length
         next.onclick = () => { this.page++; this.renderRows(container) }
     }
 
     private renderActions(): void {
-        if (!this.actions || !this.plan) return
+        if (!this.actions) return
         const t = uiFor(this.plugin.settings)
         this.actions.empty()
-        const chooseNew = this.actions.createEl('button', { text: t('Select New Files', 'Выбрать новые файлы') })
-        chooseNew.disabled = this.stage !== 'idle'
-        chooseNew.onclick = () => { for (const row of this.plan!.rows) if (row.status === 'new') this.selected.add(row.path); this.renderPlan() }
-        const clear = this.actions.createEl('button', { text: t('Clear Selection', 'Снять выделение') })
-        clear.disabled = this.stage !== 'idle'
-        clear.onclick = () => { this.selected.clear(); this.renderPlan() }
-        const apply = this.actions.createEl('button', { text: t(`Import Selected (${this.selected.size})`, `Импортировать выбранные (${this.selected.size})`), cls: 'mod-cta' })
-        apply.disabled = this.stage !== 'idle' || !this.selected.size
-        apply.onclick = () => { void this.apply() }
+        if (this.stage === 'applying') {
+            const wait = storageExit(this.actions, t('Finishing the write…', 'Завершается запись…'), () => this.close())
+            wait.disabled = true
+            return
+        }
+        if (this.stage === 'idle' && this.plan) {
+            const apply = this.actions.createEl('button', { text: t(`Import Selected (${this.selected.size})`, `Импортировать выбранные (${this.selected.size})`), cls: 'mod-cta' })
+            apply.disabled = !this.selected.size
+            apply.onclick = () => { void this.apply() }
+        }
+        if (this.stage === 'reading') {
+            const cancel = storageExit(this.actions, t('Cancel Reading', 'Отменить чтение'), () => this.close())
+            cancel.disabled = this.controller?.signal.aborted === true
+        } else storageExit(this.actions, t('Cancel', 'Отмена'), () => this.close())
+
     }
 
     private async apply(): Promise<void> {
@@ -653,8 +753,8 @@ class ZipImportModal extends Modal {
             const result = await applyZipImport(this.plugin, this.plan, new Set(this.selected), this.report)
             lastResults.set(this.plugin, { ...result, folder: this.plan.options.target })
             const t = uiFor(this.plugin.settings)
-            new Notice(t(`Imported ${result.paths.length} files. Previous versions are saved in ${result.backupPath}`,
-                `Импортировано файлов: ${result.paths.length}. Предыдущие версии сохранены в ${result.backupPath}`), 12000)
+            showStatusNotice(t(`Imported ${result.paths.length} files. Previous versions are saved in ${result.backupPath}`,
+                `Импортировано файлов: ${result.paths.length}. Предыдущие версии сохранены в ${result.backupPath}`), t, 'success', { duration: 12000 })
             if (!this.closed) await this.openExport(result)
         } catch (error) { this.fail(error); if (!this.closed) void this.checkRecovery() }
         finally { this.stage = 'idle'; if (this.closed) await this.disposeArchive(); else { this.updateControls(); this.renderActions() } }
@@ -662,10 +762,13 @@ class ZipImportModal extends Modal {
 
     private async openExport(result: ImportResult): Promise<void> {
         if (!result.paths.length) return
-        this.close()
+        super.close()
         const paths = result.markdownPaths.length === result.paths.length ? new Set(result.markdownPaths) : undefined
         try { await previewVaultExport(this.plugin, undefined, paths) }
-        catch (error) { new Notice(uiDiagnostic(error, uiFor(this.plugin.settings)), 12000) }
+        catch (error) {
+            const t = uiFor(this.plugin.settings)
+            showStatusNotice(uiDiagnostic(error, t), t, 'error', { duration: 12000 })
+        }
     }
 
     private async checkRecovery(): Promise<boolean> {
@@ -706,6 +809,7 @@ class ZipImportModal extends Modal {
 
     onClose(): void {
         this.closed = true
+        this.lifetime.abort()
         this.controller?.abort()
         if (current.get(this.plugin) === this) current.delete(this.plugin)
         if (this.stage === 'idle') void this.disposeArchive()
@@ -763,6 +867,7 @@ export function openZipExchange(plugin: MyPlugin): void {
                     this.close()
                     openZipImport(plugin)
                 }))
+            storageExit(storageFooter(this.contentEl), t('Close', 'Закрыть'), () => this.close())
         }
         onClose(): void { if (exchanges.get(plugin) === this) exchanges.delete(plugin) }
     }
@@ -776,7 +881,7 @@ export function registerZipImport(plugin: MyPlugin): void {
     plugin.addCommand({ id: 'phone-zip-exchange', name: t('Archives, Backup and Transfer', 'Архивы, резервные копии и перенос'), callback: () => openZipExchange(plugin) })
     plugin.addCommand({ id: 'import-zip-changes', name: t('Import Changes from ZIP', 'Импортировать изменения из ZIP'), callback: () => openZipImport(plugin) })
     plugin.addCommand({ id: 'prepare-phone-package', name: t('Create Transfer ZIP', 'Создать ZIP для переноса'), callback: () => openArchivePackage(plugin) })
-    plugin.register(() => { exchanges.get(plugin)?.close(); current.get(plugin)?.close(); packages.get(plugin)?.close(); lastResults.delete(plugin) })
+    plugin.register(() => { exchanges.get(plugin)?.close(); current.get(plugin)?.dispose(); packages.get(plugin)?.dispose(); lastResults.delete(plugin) })
 }
 
 export function installZipImportSettings(container: HTMLElement, plugin: MyPlugin): void {

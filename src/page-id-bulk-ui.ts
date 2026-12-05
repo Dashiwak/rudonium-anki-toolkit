@@ -21,6 +21,9 @@ class PageIdBulkModal extends Modal {
     private plan?: PageIdBulkPlan
     private selected = new Set<string>()
     private busy = false
+    private writing = false
+    private completed = false
+    private exit!: HTMLButtonElement
     private closed = false
     private status!: HTMLElement
     private controls!: HTMLElement
@@ -32,6 +35,8 @@ class PageIdBulkModal extends Modal {
         this.target = pageIdLocation(plugin.settings.PAGE_ID_LOCATION)
     }
 
+    get isWriting(): boolean { return this.writing }
+
     onOpen(): void {
         const t = uiFor(this.plugin.settings)
         installModalLayout(this, t)
@@ -42,10 +47,12 @@ class PageIdBulkModal extends Modal {
         this.status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
         this.status.classList.add('rudonium-wrapped-text')
         this.results = this.contentEl.createDiv()
-        const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         this.applyButton = footer.createEl('button', { cls: 'mod-cta' })
         this.applyButton.onclick = () => { void this.apply() }
         this.filters()
+        this.exit = footer.createEl('button', { attr: { type: 'button', 'data-rudonium-close-action': 'true' } })
+        this.exit.onclick = () => this.close()
         this.update()
     }
 
@@ -83,6 +90,7 @@ class PageIdBulkModal extends Modal {
 
     private update(): void {
         const t = uiFor(this.plugin.settings)
+        this.exit.setText(this.writing ? t('Hide', 'Скрыть') : this.completed ? t('Done', 'Готово') : t('Cancel', 'Отмена'))
         for (const control of Array.from(this.controls.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button,select'))) control.disabled = this.busy
         for (const control of Array.from(this.results.querySelectorAll<HTMLInputElement>('input'))) control.disabled = this.busy
         this.applyButton.disabled = this.busy || !this.plan || !this.selected.size
@@ -100,6 +108,7 @@ class PageIdBulkModal extends Modal {
     private async preview(): Promise<void> {
         if (this.busy) return
         const t = uiFor(this.plugin.settings)
+        this.completed = false
         this.busy = true
         this.clearPlan()
         this.status.classList.remove('rudonium-text-error')
@@ -161,11 +170,11 @@ class PageIdBulkModal extends Modal {
             for (const row of rows.slice(page * pageSize, (page + 1) * pageSize)) render(list, row)
             if (pages < 2) return
             const nav = list.createDiv({ cls: 'modal-button-container' })
-            const previous = nav.createEl('button', { text: t('Previous', 'Назад') })
+            const previous = nav.createEl('button', { text: t('Previous Page', 'Предыдущая страница') })
             previous.disabled = page === 0
             previous.onclick = () => { if (!this.busy && page > 0) { page--; draw() } }
             nav.createSpan({ text: `${page + 1}/${pages}` })
-            const next = nav.createEl('button', { text: t('Next', 'Далее') })
+            const next = nav.createEl('button', { text: t('Next Page', 'Следующая страница') })
             next.disabled = page + 1 >= pages
             next.onclick = () => { if (!this.busy && page + 1 < pages) { page++; draw() } }
         }
@@ -176,12 +185,14 @@ class PageIdBulkModal extends Modal {
         const plan = this.plan
         if (this.busy || !plan || !this.selected.size) return
         const t = uiFor(this.plugin.settings)
+        this.writing = true
         this.busy = true
         this.update()
         this.status.classList.remove('rudonium-text-error')
-        this.status.setText(t('Backing up the vault, verifying the ZIP and moving IDs…', 'Создаём копию хранилища, проверяем ZIP и переносим ID…'))
+        this.status.setText(t('Backing up, verifying the ZIP and moving IDs. You can hide this window.', 'Создаём копию, проверяем ZIP и переносим ID. Окно можно скрыть.'))
         try {
             const result = await applyPageIdBulk(this.plugin, plan, new Set(this.selected))
+            this.completed = true
             const message = t(`Pages updated: ${result.changed}.`, `Изменено страниц: ${result.changed}.`) +
                 (result.backupPath ? '\n' + t('Vault backup: ', 'Копия хранилища: ') + result.backupPath : '')
             if (this.closed) new Notice(message, 15000)
@@ -189,17 +200,25 @@ class PageIdBulkModal extends Modal {
         } catch (error) {
             if (!this.closed) this.clearPlan()
             this.failure(error)
-        } finally { this.busy = false; if (!this.closed) this.update() }
+        } finally {
+            this.writing = this.busy = false
+            if (!this.closed) this.update()
+            else if (openDialogs.get(this.plugin) === this) openDialogs.delete(this.plugin)
+        }
     }
 
     onClose(): void {
         this.closed = true
-        if (openDialogs.get(this.plugin) === this) openDialogs.delete(this.plugin)
+        if (!this.writing && openDialogs.get(this.plugin) === this) openDialogs.delete(this.plugin)
     }
 }
 
 export function openPageIdBulk(plugin: MyPlugin): void {
-    if (openDialogs.has(plugin)) return
+    const current = openDialogs.get(plugin)
+    if (current) {
+        if (current.isWriting) new Notice(uiFor(plugin.settings)('Page IDs are being moved. Wait for the result.', 'Перенос ID страниц выполняется. Дождитесь результата.'))
+        return
+    }
     const dialog = new PageIdBulkModal(plugin)
     openDialogs.set(plugin, dialog)
     dialog.open()

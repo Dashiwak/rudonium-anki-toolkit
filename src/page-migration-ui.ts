@@ -20,7 +20,7 @@ import { previewFieldText } from './card-preview-ui'
 const active = new WeakMap<MyPlugin, PageMigrationWizard>()
 const registered = new WeakSet<MyPlugin>()
 const sources: Record<Exclude<MigrationSource, 'obsidian-to-anki' | 'rudonium'>, string> = {
-    'spaced-repetition': 'Spaced Repetition', yanki: 'Yanki', flashcards: 'Flashcards', 'deck-to-anki': 'Deck To Anki',
+    'spaced-repetition': 'Spaced Repetition', obsidanki: 'Obsidanki', yanki: 'Yanki', flashcards: 'Flashcards', 'deck-to-anki': 'Deck To Anki',
     'anki-forge': 'Anki Forge', 'anki-bridge': 'Anki Bridge', 'anki-ast-sync': 'Anki AST Sync', 'anki-exporter': 'Anki Exporter',
 }
 type Filter = 'all' | PageMigrationRow['status']
@@ -74,6 +74,8 @@ class PageMigrationWizard extends Modal {
     private phase?: 'preview' | 'apply'
     private controller?: AbortController
     private status?: HTMLElement
+    private stopButton?: HTMLButtonElement
+    private dismissPicker?: () => void
 
     constructor(private readonly plugin: MyPlugin, preferredModel?: string) {
         super(plugin.app)
@@ -94,8 +96,10 @@ class PageMigrationWizard extends Modal {
     }
 
     close(): void {
+        if (this.dismissPicker) { this.dismissPicker(); return }
         if (this.phase === 'apply' && !this.closed) {
             this.controller?.abort()
+            if (this.stopButton) this.stopButton.disabled = true
             this.status?.setText(this.t('Stopping after the current operation…', 'Остановка после текущей операции…'))
             return
         }
@@ -112,17 +116,26 @@ class PageMigrationWizard extends Modal {
     private render(): void {
         if (this.closed) return
         const body = this.contentEl
+        this.dismissPicker = undefined
+        this.stopButton = undefined
         body.empty()
         this.status = body.createDiv({ attr: { role: 'status', 'aria-live': 'polite' } })
         this.status.setText(this.message)
         if (this.phase) {
-            button(body, this.t('Stop', 'Остановить'), () => {
-                this.controller?.abort()
-                this.status?.setText(this.t('Stopping…', 'Остановка…'))
-            })
+            const actions = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+            const label = this.phase === 'apply' ? this.t('Stop after the current operation', 'Остановить после текущей операции')
+                : this.t('Cancel', 'Отмена')
+            const exit = this.exitButton(actions, label)
+            if (this.phase === 'apply') this.stopButton = exit
         } else if (this.result) this.renderResult(body, this.result)
         else if (this.plan) this.renderReview(body, this.plan)
         else this.renderScope(body)
+    }
+
+    private exitButton(parent: HTMLElement, label: string, primary = false): HTMLButtonElement {
+        const exit = button(parent, label, () => this.close(), primary)
+        exit.setAttribute('data-rudonium-close-action', 'true')
+        return exit
     }
 
     private renderScope(body: HTMLElement): void {
@@ -136,6 +149,8 @@ class PageMigrationWizard extends Modal {
         const hint = body.createEl('small')
         const showSourceHint = () => {
             const hints: Partial<Record<MigrationSource | 'auto', string>> = {
+                obsidanki: t('Select Obsidanki for Basic pages with a deck property. Separate inline Basic cards become blocks. Mixed pages and pending deletions appear for review.',
+                    'Выберите Obsidanki для страниц Basic со свойством deck. Отдельные строки Basic переносятся в блоки. Смешанные страницы и отметки удаления появятся для проверки.'),
                 yanki: t('For unmarked Yanki cards, choose their original folder.',
                     'Для карточек Yanki без меток выберите их исходную папку.'),
                 'anki-exporter': t('Select Anki Exporter explicitly to check Question :: Answer lines without its Anki ID marker.',
@@ -162,6 +177,7 @@ class PageMigrationWizard extends Modal {
         const panel = scope.createDiv()
         panel.hidden = true
         const closePicker = () => {
+            this.dismissPicker = undefined
             panel.empty()
             panel.hidden = true
             browse.setText(selectedLabel())
@@ -171,6 +187,7 @@ class PageMigrationWizard extends Modal {
         }
         let previewButton: HTMLButtonElement | undefined
         const openPicker = (detected?: readonly string[]) => {
+            this.dismissPicker = () => { closePicker(); browse.focus() }
             const select = (path: string) => {
                 if (detected) {
                     this.source = 'yanki'
@@ -198,7 +215,7 @@ class PageMigrationWizard extends Modal {
                     return choose
                 },
             })
-            button(panel, t('Cancel', 'Отмена'), () => { closePicker(); browse.focus() })
+            button(panel, t('Cancel', 'Отмена'), () => this.close())
             tree.focus()
         }
         closePicker()
@@ -226,9 +243,10 @@ class PageMigrationWizard extends Modal {
         model.onchange = () => { this.model = model.value }
         if (!this.models.length) body.createEl('p', { text: t('Refresh the Anki note types in settings.',
             'Обновите типы записей Anki в настройках.') })
-        const actions = body.createDiv({ cls: 'modal-button-container' })
+        const actions = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         previewButton = button(actions, t('Preview files', 'Проверить файлы'), () => void this.preview(), true)
         previewButton.disabled = !this.model
+        this.exitButton(actions, t('Cancel', 'Отмена'))
     }
 
     private start(phase: 'preview' | 'apply', message: string): AbortSignal {
@@ -365,9 +383,9 @@ class PageMigrationWizard extends Modal {
         }
         if (rows.length > pageSize) {
             const pages = group.createDiv()
-            button(pages, t('Previous', 'Назад'), () => { this.page--; this.render() }).disabled = this.page === 0
+            button(pages, t('Previous page', 'Предыдущая страница'), () => { this.page--; this.render() }).disabled = this.page === 0
             pages.createSpan({ text: ' ' + (from + 1) + '–' + Math.min(from + pageSize, rows.length) + ' / ' + rows.length + ' ' })
-            button(pages, t('Next', 'Дальше'), () => { this.page++; this.render() }).disabled = from + pageSize >= rows.length
+            button(pages, t('Next page', 'Следующая страница'), () => { this.page++; this.render() }).disabled = from + pageSize >= rows.length
         }
         const backupLabel = field(body, t('Full vault ZIP · backup folder outside the vault', 'ZIP всего хранилища · папка для копии вне хранилища'))
         const directory = backupLabel.createEl('input', { attr: { type: 'text', spellcheck: 'false' } })
@@ -385,12 +403,14 @@ class PageMigrationWizard extends Modal {
         const ackText = unlinked.createSpan()
         ack.onchange = () => { this.allowUnlinked = ack.checked; update() }
         const count = body.createEl('p', { attr: { 'aria-live': 'polite' } })
-        const actions = body.createDiv({ cls: 'modal-button-container' })
-        button(actions, t('Change selection criteria', 'Изменить условия поиска'), () => {
+        const criteria = body.createDiv()
+        button(criteria, t('Change selection criteria', 'Изменить условия поиска'), () => {
             this.plan = undefined; this.message = ''; this.render()
         })
-        if (this.message) button(actions, t('Refresh preview', 'Обновить предпросмотр'), () => void this.preview())
+        if (this.message) button(criteria, t('Refresh preview', 'Обновить предпросмотр'), () => void this.preview())
+        const actions = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         const commit = button(actions, t('Back up and convert', 'Создать копию и преобразовать'), () => void this.apply(), true)
+        this.exitButton(actions, t('Cancel', 'Отмена'))
         commit.hidden = !hasChanges
         update = () => {
             const n = this.selected.size + this.confirmedLinks.size
@@ -453,7 +473,12 @@ class PageMigrationWizard extends Modal {
             this.result = await applyPageMigration(this.plugin, plan, selected, this.backup.trim() || undefined,
                 signal, this.progress(this.t('Converting files', 'Преобразую файлы')), this.allowUnlinked, links)
             this.message = ''
-        } catch (error) { this.message = errorText(error, this.t) }
+        } catch (error) {
+            if (signal.aborted && error instanceof DOMException && error.name === 'AbortError') {
+                this.result = { converted: [], archive: '', stopped: this.t('Stopped before the backup was created.', 'Перенос остановлен до создания резервной копии.') }
+                this.message = ''
+            } else this.message = errorText(error, this.t)
+        }
         finally { this.phase = undefined; this.render() }
     }
 
@@ -479,11 +504,11 @@ class PageMigrationWizard extends Modal {
             body.createEl('strong', { text: t('Original vault ZIP', 'ZIP исходного хранилища') })
             body.createEl('p', { text: result.archive }).classList.add('rudonium-wrap-anywhere')
         }
-        body.createEl('p', { text: t('Review a converted file and preview your next Anki export.',
+        if (result.converted.length) body.createEl('p', { text: t('Review a converted file and preview your next Anki export.',
             'Откройте преобразованную заметку и проверьте предпросмотр следующего экспорта в Anki.') })
-        const actions = body.createDiv({ cls: 'modal-button-container' })
-        button(actions, t('Check again', 'Проверить снова'), () => { this.result = undefined; this.plan = undefined; void this.preview() })
-        button(actions, t('Done', 'Готово'), () => this.close(), true)
+        button(body, t('Check again', 'Проверить снова'), () => { this.result = undefined; this.plan = undefined; void this.preview() })
+        const actions = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        this.exitButton(actions, t('Done', 'Готово'), true)
     }
 }
 

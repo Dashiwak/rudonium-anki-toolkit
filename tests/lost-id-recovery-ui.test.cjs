@@ -12,6 +12,8 @@ class Element {
     empty() { this.children = []; }
     setAttribute() {}
     focus() {}
+    addClass(name) { this.classList.add(name); }
+    addEventListener() {}
     setText(value) { this.text = value; }
     createEl(tag, opts) { const child = new Element(tag, opts); this.children.push(child); return child; }
     createDiv(opts) { return this.createEl("div", opts); }
@@ -109,7 +111,7 @@ test("the export notice opens only the requested repair after rechecking its pro
     await audit.openAuditForExportIssue(plugin, "Knowledge", target);
     await settle();
     assert.deepEqual(checks, [["Knowledge", "folders-v1", "Original"]]);
-    assert.deepEqual(repairs, [[82, "82"]]);
+    assert.deepEqual(repairs, [[82, "82"]], modal.contentEl.all().map(e => e.text).filter(Boolean).join(" "));
     result = auditSummary(0);
     await audit.openAuditForExportIssue(plugin, "Knowledge", target);
     await settle();
@@ -117,12 +119,12 @@ test("the export notice opens only the requested repair after rechecking its pro
     assert.ok(modal.contentEl.all().some(el => el.text?.includes("Could not confirm missing ID 82 at Dictionary.md")));
 });
 
-test('a completed sync opens a read-only audit in the captured deck and profiles after the scan unlocks', async () => {
+test('a completed sync opens a read-only audit in the default deck and captured profiles after the scan unlocks', async () => {
     const checks = [], notices = [], profileChecks = [];
     let release, modal;
     let active = 'Original', folders = 'Study folders';
     const lock = new Promise(resolve => { release = resolve; });
-    const plugin = { app: {}, settings: { Defaults: { Deck: 'Unrelated default' } } };
+    const plugin = { app: {}, settings: { Defaults: { Deck: 'Study deck' } } };
     class ReviewModal {
         constructor() { this.modalEl = this.contentEl = new Element('div'); this.titleEl = new Element('h2'); }
         open() { modal = this; this.onOpen(); }
@@ -152,7 +154,7 @@ test('a completed sync opens a read-only audit in the captured deck and profiles
     await opening;
     await settle();
     assert.equal(checks.length, 1);
-    assert.equal(checks[0][0], 'Words::En');
+    assert.equal(checks[0][0], 'Study deck');
     assert.deepEqual(checks[0].slice(1), ['Study folders', 'Original']);
     folders = 'Other folders';
     // The audit engine revalidates the pinned context when the report is refreshed.
@@ -169,7 +171,7 @@ test('a completed sync opens a read-only audit in the captured deck and profiles
     assert.equal(notices.pop(), 'Wrong profile');
 });
 
-test('the skip-result deck picker limits known decks and checks the selected deck against the sync profile', async () => {
+test('summary audits with mixed or unknown affected decks open the current default without enumerating Anki decks', async () => {
     let modal, activeFolder = 'Study', remoteLists = 0;
     const checks = [], notices = [];
     class Modal {
@@ -196,34 +198,20 @@ test('the skip-result deck picker limits known decks and checks the selected dec
         await audit.openCompletedSyncAudit(plugin, { profile: 'A', scopeSignature: 'Study', decks });
         await settle();
     };
-    const options = () => modal.contentEl.all().filter(el => el.tag === 'option').map(el => el.text);
-    const select = deck => {
-        const list = modal.contentEl.all().find(el => el.tag === 'select');
-        list.value = deck;
-        list.onchange();
-        modal.contentEl.all().find(el => el.text === 'Check Deck').onclick();
-    };
     await open(['G', 'F', 'G']);
-    assert.deepEqual(options(), ['F', 'G']);
-    assert.equal(remoteLists, 0);
-    assert.ok(modal.contentEl.all().find(el => el.text === 'Check Typed Name').hidden);
-    activeFolder = 'Other';
-    select('G');
-    await settle();
-    assert.equal(checks.length, 0);
-    assert.match(notices[0], /Select the folder profile/);
-    activeFolder = 'Study';
     await open(['F', undefined]);
-    assert.deepEqual(options(), ['F', 'Remote']);
-    assert.equal(remoteLists, 1);
-    select('Remote');
-    await settle();
-    assert.deepEqual(checks, [['Remote', 'Study', 'A']]);
+    await open([]);
+    assert.deepEqual(checks, Array(3).fill(['Default', 'Study', 'A']));
+    assert.equal(remoteLists, 0);
+    activeFolder = 'Other';
+    await open(['F']);
+    assert.equal(checks.length, 3);
+    assert.match(notices[0], /Select the folder profile/);
 });
 
-test("Run Audit from an export notice checks the current configured deck directly, with a deck picker only when needed", async () => {
+test("Run Audit from an export notice checks the current configured deck directly, and leaves deck selection to the explicit picker command", async () => {
     const plugin = { app: {}, settings: { Defaults: { Deck: "Old" } } };
-    const checks = [], pickers = [];
+    const checks = [], pickers = [], notices = [];
     class ReviewModal {
         constructor() { this.modalEl = this.contentEl = new Element("div"); this.titleEl = new Element("h2"); }
         open() { this.onOpen(); }
@@ -233,7 +221,7 @@ test("Run Audit from an export notice checks the current configured deck directl
         constructor(_app, choose, _localDecks, dismiss) { this.choose = choose; this.close = dismiss; }
         open() { pickers.push(this); }
     }
-    const host = { AbortController, ReviewModal, SyncAuditDeckPicker, waitForFastScanIdle: async () => {},
+    const host = { AbortController, ReviewModal, SyncAuditDeckPicker, Notice: class { constructor(text) { notices.push(text); } }, waitForFastScanIdle: async () => {},
         uiFor: () => en => en, installModalLayout() {}, hasAuditAttachmentSources: () => false, auditCardRows: () => [],
         syncScopeSignature: () => "current-folder", syncAuditDeckKey: deck => deck,
         auditPluginSync: async (_plugin, _update, _signal, scope, signature) => {
@@ -254,18 +242,17 @@ test("Run Audit from an export notice checks the current configured deck directl
     plugin.settings.Defaults.Deck = " ";
     await audit.openAuditForExportIssue(plugin, "Only deck in export");
     await settle();
-    assert.equal(checks.at(-1)[0], "Only deck in export");
     await audit.openAuditForExportIssue(plugin);
+    assert.equal(checks.length, 2);
+    assert.equal(pickers.length, 0);
+    assert.equal(notices.length, 2);
+    assert.match(notices[0], /Choose a default deck/);
+    audit.openSyncAuditDeckPicker(plugin);
     assert.equal(pickers.length, 1);
-    assert.equal(checks.length, 3);
-    pickers[0].close();
-    pickers[0].choose("Chosen deck");
-    await settle();
-    assert.equal(checks.at(-1)[0], "Chosen deck");
 });
 
-async function cardStatusView() {
-    const rows = Array.from({ length: 912 }, (_, i) => ({
+async function cardStatusView(total = 912) {
+    const rows = Array.from({ length: total }, (_, i) => ({
         status: "new", caption: "Entry " + i, candidate: { modelName: "Basic", deckName: "Deck", fields: { Front: String(i) } },
     }));
     const result = { differences: [], duplicateIds: [], ankiProfile: { active: "Original" } };
@@ -284,7 +271,7 @@ async function cardStatusView() {
             return child;
         }
     }
-    const api = { ReviewModal: class {}, auditCardRows: () => rows,
+    const api = { ReviewModal: class {}, auditCardRows: () => rows, rememberCheckedDuplicates: cards.rememberCheckedDuplicates,
         filterAuditCards(...args) { scans++; return cards.filterAuditCards(...args); },
         withFastScanReadLock: (_plugin, fn) => fn(),
         checkAuditNewCards: current => new Promise(resolve => {
@@ -326,6 +313,21 @@ test("card status pages reuse the filtered 912-row result while the search and s
     assert.ok(view.find("No cards match the search."));
 });
 
+test("the filter lists only current statuses with counts and falls back to All when its last row changes state", async () => {
+    const view = await cardStatusView(2);
+    const filter = view.byTag("select");
+    const options = () => filter.children.map(option => option.text);
+    assert.deepEqual(options(), ["All statuses", "Not linked · creation not checked · 2"]);
+    filter.value = "new";
+    filter.onchange();
+    const pending = view.find("Check New Cards on This Page").onclick();
+    view.finish();
+    await pending;
+    assert.equal(filter.value, "");
+    assert.deepEqual(options(), ["All statuses", "Ready to create in Anki · 2"]);
+    assert.ok(view.find("Showing 1–2 of 2"));
+});
+
 test("late readiness results update row status without reporting on a different audit page", async () => {
     const view = await cardStatusView();
     const filter = view.byTag("select");
@@ -346,8 +348,8 @@ test("late readiness results update row status without reporting on a different 
 });
 
 test('audit sections use the settings labels for readable differences, format failures and per-note read errors', async () => {
-    const { issueKinds } = require('../src/sync-outcome.ts')
-    const modules = await load(['sync-audit-ui', 'card-export-diagnostics'], {
+    const { issueSettingLabel } = require('../src/sync-outcome.ts')
+    const modules = await load(['sync-audit-ui', 'audit-card-status', 'card-export-diagnostics'], {
         ReviewModal: class {}, syncAuditDeckKey: value => value, isDuplicateFirstFieldErrorMessage: () => false,
     })
     const result = auditSummary(0)
@@ -366,10 +368,49 @@ test('audit sections use the settings labels for readable differences, format fa
     result.ankiErrors = ['notesInfo: invalid card list for note 16', 'getDecks: no response']
     for (const [language, t] of [[0, en => en], [1, (_en, ru) => ru]]) {
         const report = modules['sync-audit-ui'].formatSyncAuditMarkdown(result, false, undefined, t)
-        for (const [kind, count] of [['fieldConflict', 1], ['format', 2], ['ankiRead', 2], ['marker', 1]]) {
-            assert.ok(report.includes('## ' + issueKinds[kind][language] + ' · ' + count), report)
+        for (const [kind, count] of [['format', 2], ['ankiRead', 2], ['marker', 1]]) {
+            assert.ok(report.includes('## ' + issueSettingLabel(kind, t) + ' · ' + count), report)
         }
+        assert.ok(report.includes((language ? 'Разные значения полей' : 'Different field values') + ' · 1'))
+        assert.ok(report.includes(issueSettingLabel('collision', t) + ' · 0'))
         assert.ok(report.includes(language ? 'Проверка данных Anki не завершена · 1' : 'Anki verification incomplete · 1'))
         assert.ok(report.includes('16'))
+    }
+})
+
+test('audit isolates a confirmed two-way collision and groups duplicate first values independently of duplicate IDs', async () => {
+    const { issueSettingLabel } = require('../src/sync-outcome.ts')
+    const modules = await load(['sync-audit-ui', 'audit-card-status'], {
+        ReviewModal: class {}, syncAuditDeckKey: value => value, isDuplicateFirstFieldErrorMessage: () => false,
+        OneWayHistory: { open: async () => ({ get: () => ({ fields: { Front: 'old', Back: 'before' } }) }) },
+        BidirectionalState: { open: async () => ({ get: () => ({ base: { front: 'old', back: 'before', tags: [] },
+            pairReceipt: { model: 'Basic', front: 'old', back: 'before' } }) }) },
+        matchesConfirmedField: (hash, text) => hash === text, oneWayFieldDigest: text => text.normalize('NFC'),
+    })
+    const cards = modules['audit-card-status']
+    for (const mode of [false, true]) {
+        const result = auditSummary(2)
+        result.ankiDeckExists = true
+        result.startedAt = new Date().toISOString()
+        result.differences = [{ id: 11, path: 'One.md', complete: true, decks: [], missingTags: [], extraTags: [], fields: [
+            { name: 'Front', expected: 'left', actual: 'right', kind: 'different' },
+            { name: 'Back', expected: 'before', actual: 'updated', kind: 'different' },
+        ] }]
+        cards.rememberAuditLinkedRows(result, [{ id: 11, path: 'One.md', model: 'Basic', status: 'different' }])
+        await cards.classifyAuditFieldChanges({ settings: { BIDIRECTIONAL_SYNC: mode }, fields_dict: { Basic: ['Front', 'Back'] },
+            app: { vault: { adapter: {} } }, manifest: { dir: 'plugin' } }, result, 'P')
+        assert.deepEqual(Array.from(cards.auditCollisionFields(result, 11) ?? []), mode ? ['Front'] : [])
+        const source = { path: 'Cards.md', count: 2, lines: [3, 10] }
+        result.unlinked = [source]
+        const budget = { count: 0, bytes: 2000 }
+        for (const line of source.lines) cards.addAuditUnlinkedCard(source, line, 'Front', {
+            modelName: 'Basic', deckName: 'Deck', fields: { Front: 'repeat', Back: String(line) } }, budget)
+        const groups = cards.auditFirstFieldDuplicates(result)
+        assert.equal(groups.length, 1)
+        assert.deepEqual([groups[0].line, groups[0].otherSources[0].line], [3, 10])
+        const report = modules['sync-audit-ui'].formatSyncAuditMarkdown(result, false, undefined, en => en)
+        assert.ok(report.includes(issueSettingLabel('duplicateFirstField', en => en) + ' · 1'))
+        assert.ok(report.includes(issueSettingLabel('duplicateId', en => en) + ' · 0'))
+        assert.ok(report.includes(issueSettingLabel('collision', en => en) + (mode ? ' · 1' : ' · 0')))
     }
 })

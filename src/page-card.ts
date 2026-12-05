@@ -10,11 +10,11 @@ export { pageHeading }
 import { isBidirectionalFieldName } from './bidirectional-fields'
 import { readDelimitedRule } from './delimited-rule'
 import { activeCardMarkdown } from './archived-card'
-import { currentCardExpression, isHeadingFormat, cardFormatPresets, hasLinkedAnswerSlot, linkedCardPattern, knowledgeMatchAllowed, knowledgeBulletExpression, pageCardExpression } from './card-format-presets'
+import { currentCardExpression, isHeadingFormat, selectableCardFormats, hasLinkedAnswerSlot, linkedCardPattern, knowledgeMatchAllowed, knowledgeBulletExpression, pageCardExpression } from './card-format-presets'
 import type { PageSharedFields } from './page-named-fields'
 import { readSuspendLine } from './suspend-label'
 import { looksLikeAnkiIdMarker, pageFooterId, pageFooterMarker, parseAnkiIdMarker } from './anki-id-marker'
-import { findPageAnswerBoundary } from './id-marker-literals'
+import { cardSeparatorVisible, findPageAnswerBoundary } from './id-marker-literals'
 export { pageExportFieldNames }
 import { readRecoveryMarker } from './export-recovery'
 import { maskLegacyFieldSections } from './legacy-field-sections'
@@ -322,9 +322,20 @@ export function presetReaders(expressions: Readonly<Record<string, string>>, mod
     const readers: PresetReader[] = []
     for (const [model, expression] of Object.entries(expressions)) {
         if (!expression) continue
-        const preset = cardFormatPresets.find(item => item.expression === currentCardExpression(expression) && !isHeadingFormat(expression))
+        const preset = selectableCardFormats.find(item => item.expression === currentCardExpression(expression) && !isHeadingFormat(expression))
         if (preset) {
-            readers.push({ model, format: preset.id, pattern: new RegExp(linkedCardPattern(preset.expression), 'd'), lines: preset.example.split('\n').length })
+            let layout: PresetReader['layout']
+            if (preset.template) {
+                const count = preset.id === 'knowledge-bullet' ? 5 : preset.template.required
+                const names = models ? models[model]?.slice(0, count) : Array.from({length: count}, (_, i) =>
+                    i === 0 ? 'Front' : i === 1 ? 'Back' : 'Field ' + (i + 1))
+                if (!names || names.length < preset.template.required || new Set(names).size !== names.length ||
+                    names.some((name, i) => !name || /^(?:__proto__|constructor|prototype)$/iu.test(name) ||
+                        i > 1 && (name === 'Front' || name === 'Back'))) continue
+                layout = { names, separators: [...preset.template.separators], multiline: false, answer: 'Back' }
+            }
+            readers.push({ model, format: preset.id, pattern: new RegExp(linkedCardPattern(preset.expression), 'd'),
+                lines: preset.example.split('\n').length, layout })
             continue
         }
         const knowledge = expression === knowledgeBulletExpression
@@ -386,6 +397,7 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
     }
     const rowText = (row: number) => text.slice(starts[row], endOf(row))
     const result: BidirectionalBlock[] = []
+    const visible = cardSeparatorVisible(text)
     for (const { line, id } of markers) {
         const row = line - 1
         if (row <= 0 || row >= starts.length) continue
@@ -420,8 +432,15 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
                 if (match?.index === 0 && match[0].length === body.length) spans = match.indices.slice(1)
             }
             const names = reader.layout?.names ?? ['Front', 'Back']
-            if (!spans || spans.length < names.length || !spans.slice(0, names.length).every((span, index) => span && (span[0] < span[1] || index === 1 && hasLinkedAnswerSlot(reader.format)))) continue
-            const fields = new Map(names.map((name, i) => {
+            if (!spans || spans.length < names.length || !spans.slice(0, names.length).every((span, index) => !span && reader.format === 'knowledge-bullet' && index >= 2 || span && (span[0] < span[1] || index === 1 && hasLinkedAnswerSlot(reader.format)))) continue
+            const separators = reader.format === 'remnote' || reader.format === 'knowledge' ? ['::'] : reader.layout?.separators
+            if (separators && separators.some((token, i) => {
+                if (!spans[i + 1] || !token.trim()) return false
+                const gap = body.slice(spans[i][1], spans[i + 1][0]), offset = gap.indexOf(token.trim())
+                return offset >= 0 && !visible(start + spans[i][1] + offset, token.trim())
+            })) continue
+            const fields = new Map(names.flatMap((name, i) => {
+                if (!spans[i]) return []
                 let [from, to] = spans[i]
                 if (from === to && hasLinkedAnswerSlot(reader.format) && body.startsWith('::', from) &&
                     /[ \t]/u.test(body[from - 1])) {
@@ -429,8 +448,8 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
                     from--
                     to--
                 }
-                return [i === 0 ? 'Front' : i === 1 ? 'Back' : name, { start: start + from, end: start + to,
-                    value: body.slice(from, to).replace(/\r\n/gu, '\n'), spaceWhenFilled: from === to && body[from - 1] === ':' && (reader.format === 'knowledge' || /[ \t]::$/u.test(body.slice(0, from))) }] as const
+                return [[i === 0 ? 'Front' : i === 1 ? 'Back' : name, { start: start + from, end: start + to,
+                    value: body.slice(from, to).replace(/\r\n/gu, '\n'), spaceWhenFilled: from === to && body[from - 1] === ':' && (reader.format === 'knowledge' || /[ \t]::$/u.test(body.slice(0, from))) }] as const]
             }))
             if (found) { found = undefined; break }
             found = { id, model: reader.model, format: reader.format, layout: reader.layout,

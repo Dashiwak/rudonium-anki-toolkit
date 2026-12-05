@@ -62,8 +62,8 @@ export function retainedSourceFields(rawField: (name: string) => string | undefi
     active: SourceSuffixes | undefined, id: number, path: string, vault: string, file: string | undefined,
     context: string | undefined, addFile: boolean, addContext: boolean) {
     if ((!file || addFile) && (!context || addContext)) return
-    const observed: SourceSuffixes = Object.create(null)
-    const targets: SourceSuffixes = Object.create(null)
+    const observed = Object.create(null) as SourceSuffixes
+    const targets = Object.create(null) as SourceSuffixes
     for (const name of new Set([addFile ? undefined : file, addContext ? undefined : context])) {
         if (!name) continue
         const raw = rawField(name)

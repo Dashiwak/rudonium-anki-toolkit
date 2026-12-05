@@ -14,6 +14,7 @@ import type { ExportOperation, ExportUndoPlan } from './export-operation-journal
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { installModalLayout } from './modal-layout'
+import { storageFooter, storageExit, storageStatus } from './storage-dialog'
 import { openObsidianFile } from './obsidian-navigation'
 
 interface JournalActions {
@@ -28,6 +29,24 @@ const pageSize = 40
 class ExportOperationJournalModal extends Modal {
     private closed = false
     private running = false
+    private writing = false
+    private reviewKey?: string
+    private returnScroll = 0
+
+    close(): void {
+        if (this.writing) return
+        if (this.undo) {
+            this.undo = undefined
+            this.render()
+            this.contentEl.scrollTop = this.returnScroll
+            return
+        }
+        super.close()
+    }
+
+    private exit(): void {
+        storageExit(storageFooter(this.contentEl), this.t('Close', 'Закрыть'), () => this.close())
+    }
     private rows: readonly ExportOperation[] = []
     private verified = new Set<string>()
     private filter: ExportOperation['status'] | 'all' = 'unknown'
@@ -115,6 +134,8 @@ class ExportOperationJournalModal extends Modal {
         this.running = true
         this.problem = false
         this.undo = undefined
+        this.returnScroll = this.contentEl.scrollTop
+        this.reviewKey = key
         this.message = this.t('Checking the current Anki values…', 'Проверяем текущие значения в Anki…')
         this.render()
         try {
@@ -131,7 +152,7 @@ class ExportOperationJournalModal extends Modal {
 
     private async submitUndo(plan: ExportUndoPlan): Promise<void> {
         if (this.running || this.undo !== plan) return
-        this.running = true
+        this.writing = this.running = true
         this.problem = false
         this.undo = undefined
         this.message = this.t('Verifying and undoing the selected operation…', 'Перепроверяем и отменяем выбранную операцию…')
@@ -143,7 +164,7 @@ class ExportOperationJournalModal extends Modal {
             this.problem = true
             this.message = this.undoError(error)
         } finally {
-            this.running = false
+            this.writing = this.running = false
             await this.reload()
         }
     }
@@ -163,23 +184,25 @@ class ExportOperationJournalModal extends Modal {
             row.createDiv({ text: t('Restore in Anki', 'Восстановить в Anki') })
             row.createEl('pre', { text: previous || t('(Empty)', '(Пусто)') }).classList.add('rudonium-pre-wrap')
         }
-        const actions = panel.createDiv({ cls: 'modal-button-container' })
-        actions.createEl('button', { text: t('Cancel', 'Отмена') }).onclick = () => {
-            this.undo = undefined
-            this.render()
-        }
-        actions.createEl('button', { text: t('Confirm Undo', 'Подтвердить отмену'), cls: 'mod-cta' }).onclick = () => {
+        const actions = storageFooter(panel)
+        actions.createEl('button', { text: t('Confirm Undo', 'Подтвердить отмену'), cls: 'mod-warning' }).onclick = () => {
             void this.submitUndo(plan)
         }
+        storageExit(actions, t('Cancel', 'Отмена'), () => this.close()).focus()
     }
 
     private render(): void {
         if (this.closed) return
         const { t } = this
         this.contentEl.empty()
-        if (!this.loaded) return
+        if (!this.loaded) { this.exit(); return }
         if (this.actions.deck) this.contentEl.createEl('p', { text: t(`Deck · ${this.actions.deck}`, `Колода · ${this.actions.deck}`) })
-        if (this.message) this.contentEl.createEl('p', { text: this.message, attr: { role: this.problem ? 'alert' : 'status' } })
+        if (this.message) storageStatus(this.contentEl.createEl('p'), this.message, this.problem ? 'error' : this.running ? 'info' : 'success')
+        if (this.writing) {
+            const wait = storageExit(storageFooter(this.contentEl), t('Finishing undo…', 'Завершается откат…'), () => this.close())
+            wait.disabled = true
+            return
+        }
         if (this.undo) {
             this.renderUndo(this.undo)
             return
@@ -188,6 +211,7 @@ class ExportOperationJournalModal extends Modal {
             if (!this.problem) this.contentEl.createEl('p', {
                 text: t('No export operations have been recorded here.', 'Операций экспорта пока нет.'),
             })
+            this.exit()
             return
         }
         const toolbar = this.contentEl.createDiv({ cls: 'modal-button-container' })
@@ -224,6 +248,7 @@ class ExportOperationJournalModal extends Modal {
         const rows = this.rows.filter(row => this.filter === 'all' || row.status === this.filter)
         if (!rows.length) {
             this.contentEl.createEl('p', { text: t('No operations match this filter.', 'Под фильтр не подходит ни одна операция.') })
+            this.exit()
             return
         }
         const labels: Record<ExportOperation['kind'], string> = {
@@ -256,6 +281,10 @@ class ExportOperationJournalModal extends Modal {
                 const undo = item.createEl('button', { text: t('Review Undo', 'Проверить отмену') })
                 undo.disabled = this.running
                 undo.onclick = () => { void this.prepareUndo(row.key) }
+                if (!this.running && this.reviewKey === row.key) {
+                    this.reviewKey = undefined
+                    undo.focus({ preventScroll: true })
+                }
             }
             item.createEl('button', { text: t('Open in Obsidian', 'Открыть в Obsidian') }).onclick = async () => {
                 try {
@@ -275,11 +304,13 @@ class ExportOperationJournalModal extends Modal {
                 this.render()
             }
         }
+        this.exit()
     }
 }
 
 export function showExportOperationJournal(plugin: MyPlugin, actions: JournalActions): void {
-    active.get(plugin)?.close()
+    const existing = active.get(plugin)
+    if (existing) { existing.modalEl.focus(); return }
     const modal = new ExportOperationJournalModal(plugin, actions)
     active.set(plugin, modal)
     modal.open()
