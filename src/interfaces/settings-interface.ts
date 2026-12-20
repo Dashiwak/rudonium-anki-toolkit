@@ -6,6 +6,10 @@ import { FIELDS_DICT } from './field-interface'
 import { AnkiConnectNote } from './note-interface'
 
 export interface PluginSettings {
+    STUDY_BINDINGS?: import('../note-type-rules').RuleSettings['STUDY_BINDINGS']
+    COMMAND_PALETTE_MODE?: "basic" | "all" | "custom"
+    COMMAND_PALETTE_CUSTOM?: string[]
+    MARKDOWN_RULES?: import("../marker-rule-settings").MarkerRule[]
     QUICK_START_STATUS?: "pending" | "complete" | "dismissed"
     NOTE_TYPE_RULE_MODELS?: string[]
     NOTE_TYPE_RULE_NAMES?: Record<string, string>
@@ -14,6 +18,13 @@ export interface PluginSettings {
     PAGE_MODEL?: string
     PAGE_ID_LOCATION?: "heading" | "yaml" | "after-answer"
     AUDIT_READ_ONLY?: boolean
+    RULE_TRANSFER?: import('../note-type-rules').RuleSettings['RULE_TRANSFER']
+    UPSTREAM_REVIEW_PENDING?: boolean
+    SYNC_HISTORY_SHOW_FIRST?: boolean
+    SYNC_HISTORY_SAVE_FIRST?: boolean
+    AUDIO_TO_ANKI?: boolean
+    AUDIO_FROM_ANKI?: boolean
+    AUDIO_IMPORT_FOLDER?: string
     SYNC_CHANGE_HISTORY_LIMIT?: number
     SYNC_RESULT_AUTO_CLOSE?: boolean
     SYNC_RESULT_SECONDS?: number
@@ -76,6 +87,7 @@ export interface PluginSettings {
 }
 
 export interface FileData {
+    markdown_rules?: import("../marker-rule-settings").MarkerRule[]
 	//All the data that a file would need.
 	fields_dict: FIELDS_DICT
 	custom_regexps: Record<string, string>

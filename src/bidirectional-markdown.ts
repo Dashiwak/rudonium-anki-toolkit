@@ -6,8 +6,11 @@
  * Готовит изменения конкретных диапазонов Markdown для полей и тегов. Проверяйте сохранность
  * соседних карточек, пользовательских пробелов и ссылок при замене одного значения.
  */
+import { audioText, writeAudioText } from './audio-field'
 import { markdownHighlightPattern } from './markdown-pipeline'
 import { hasLinkedAnswerSlot } from './card-format-presets'
+import { validStudyCloze } from './study-rules'
+import { normalizeMasks } from './mask-codec'
 import { parseAnkiIdMarker } from './anki-id-marker'
 import type { LinkedBullet } from './linked-bullets'
 import type { BidirectionalBlock } from './bidirectional-blocks'
@@ -135,6 +138,7 @@ function isEditablePlainField(text: string): boolean {
 }
 
 export function isEditableMarkdownField(text: string): boolean {
+    text = audioText(text)
     if (!text.includes('*')) return isEditablePlainField(text)
     const parts = text.split('**')
     if (parts.length < 3 || parts.length % 2 === 0 || !isEditablePlainField(parts.join(''))) return false
@@ -220,13 +224,38 @@ function decodeFieldText(body: string): string | undefined {
 
 export function writeEditableAnkiField(text: string, allowEmpty = false): string {
     if (!(allowEmpty && text === '') && !isEditableMarkdownField(text)) throw new Error('This value requires manual Markdown editing.')
-    const escaped = text.replace(/&/gu, '&amp;').replace(/"/gu, '&quot;').replace(/'/gu, '&#39;').replace(/\u00a0/gu, '&nbsp;')
-    return escaped.replace(/\*\*([^*]+)\*\*/gu, '<strong>$1</strong>')
+    return writeAudioText(text, body => encodePlainText(body).replace(/\*\*([^*]+)\*\*/gu, '<strong>$1</strong>'))
 }
 
-export type EditableBlockFormat = Pick<BidirectionalBlock, 'format' | 'layout' | 'begin' | 'closing' | 'blockSyntax'>
+function encodePlainText(text: string): string {
+    return text.replace(/&/gu, '&amp;').replace(/"/gu, '&quot;').replace(/'/gu, '&#39;').replace(/\u00a0/gu, '&nbsp;')
+}
+
+/** Match one existing local embed against the referenced Anki media file. A mask edit
+ * never turns an incoming URL into a new Markdown embed or writes an image field. */
+export function matchesStudyImage(html: string | undefined, embed: string, alias?: string): boolean {
+    const path = /^!\[\[([^|\[\]<>\r\n]+)\]\]$/u.exec(embed)?.[1]
+    if (!path || !html || /[:\\]/u.test(path)) return false
+    const image = /^<img\s+(?:alt="[^"<>]*"\s+)?src="([^"<>]+)"(?:\s+alt="[^"<>]*")?\s*\/?>$/iu.exec(unwrapEditorContainer(html))
+    if (!image) return false
+    const src = decodeFieldText(image[1])
+    const expected = (alias ?? path.split('/').pop())?.normalize('NFC')
+    if (!src || !expected || /[/\\:\p{Cc}]/u.test(src)) return false
+    if (src.normalize('NFC') === expected) return true
+    try { return decodeURIComponent(src).normalize('NFC') === expected } catch { return false }
+}
+
+export type EditableBlockFormat = Pick<BidirectionalBlock, 'format' | 'layout' | 'begin' | 'closing' | 'blockSyntax' | 'studyPair'>
 
 export function isEditableBlockField(text: string, block: EditableBlockFormat, allowEmpty = false): boolean {
+    if (block.studyPair && text.includes('::')) return false
+    if (block.format === 'study-image') return !!text && normalizeMasks(text) === text
+    if (block.format === 'study-cloze') {
+        if (text.includes('||')) return false
+        // The second field is optional. Only the first field may carry numbered deletions.
+        return allowEmpty ? !text || isEditableMarkdownField(text) :
+            validStudyCloze(text) && isEditablePlainField(audioText(text).replace(/[{}]/gu, 'x'))
+    }
     if (!text) return allowEmpty
     if (block.layout && block.format && block.format !== 'page') {
         const lines = text.split('\n')
@@ -245,6 +274,11 @@ export function readEditableAnkiBlockField(html: string, block: EditableBlockFor
     let body = unwrapEditorContainer(html)
     if (generatedBacklink && body.endsWith(generatedBacklink)) {
         body = unwrapEditorContainer(body.slice(0, -generatedBacklink.length))
+    }
+    if (block.format === 'study-image') return normalizeMasks(body)
+    if (block.format === 'study-cloze' && !allowEmpty) {
+        const plain = decodeFieldText(body)
+        return plain && isEditableBlockField(plain, block) ? plain : undefined
     }
     if (allowEmpty && emptyEditorField.test(body)) return ''
     if (block.layout?.multiline || !block.format || block.format === 'page') {
@@ -265,6 +299,7 @@ export function readEditableAnkiBlockField(html: string, block: EditableBlockFor
 
 export function writeEditableAnkiBlockField(text: string, block: EditableBlockFormat, allowEmpty = false): string {
     if (!isEditableBlockField(text, block, allowEmpty)) throw new Error('This value requires manual Markdown editing.')
+    if (block.format === 'study-image' || block.format === 'study-cloze' && !allowEmpty) return writeAudioText(text, encodePlainText)
     return text.split('\n').map(line => writeEditableAnkiField(line, true)).join('<br>')
 }
 
@@ -286,6 +321,35 @@ export function planExplicitBlockPatches(content: string, block: BidirectionalBl
             throw new MarkdownFieldBoundaryError('A replacement changes the section boundary. / Новое значение меняет границы раздела.')
         }
         const span = block.explicitFields.get(field)
+        if (block.format === 'study-cloze' || block.format === 'study-image') {
+            if (!span || field !== 'Front' && (field !== 'Back' || block.format === 'study-image') ||
+                content.slice(span.start, span.end) !== (span.pageSource ?? span.value) ||
+                !isEditableBlockField(value, block, field === 'Back')) {
+                throw new MarkdownFieldBoundaryError('Check the cloze or image masks. / Проверьте пропуски или маски изображения.')
+            }
+            let start = span.start, replacement = value
+            if (field === 'Back') {
+                const front = block.explicitFields.get('Front')
+                if (!front || front.end > start || (span.value ? !/^[ \t]+\|\|[ \t]+$/u.test(content.slice(front.end, start)) : front.end !== start)) {
+                    throw new MarkdownFieldBoundaryError('The cloze field boundary changed. / Изменилась граница дополнения Cloze.')
+                }
+                if (!span.value && value) replacement = ' || ' + value
+                if (!value) start = front.end
+            }
+            patches.push({ start, end: span.end, text: replacement })
+            continue
+        }
+        if (block.format === 'marker-table' || block.format === 'marker-block') {
+            if (!span || value.includes('\n') || !isEditableBlockField(value, block, field !== 'Front')) {
+                throw new MarkdownFieldBoundaryError('A Markdown field must fit on one row. / Значение поля должно помещаться в одну строку.')
+            }
+            const raw = content.slice(span.start, span.end)
+            const decoded = block.format === 'marker-table' ? raw.replace(/\\([|\\])/gu, '$1') : raw
+            if (decoded !== span.value) throw new Error('The source field changed before the patch.')
+            const next = block.format === 'marker-table' ? value.replace(/[|\\]/gu, hit => '\\' + hit) : value
+            patches.push({ start: span.start, end: span.end, text: (value && span.spaceWhenFilled ? ' ' : '') + next })
+            continue
+        }
         const canInsert = !span && (block.format === 'page' ? block.pageOptionalFieldNames?.includes(field) :
             block.namedFieldInsertAt !== undefined && !block.fieldPair?.includes(field) && isWritableBlockExtraName(field))
         if (canInsert && isEditableBlockField(value, block, true)) {

@@ -50,7 +50,7 @@ async function setup(preview = false, window = {}) {
         }
         hide() { this.hidden = true }
     }
-    const context = vm.createContext({ window, createFragment: () => new Element('fragment') })
+    const context = vm.createContext({ window, AbortController, createFragment: () => new Element('fragment') })
     const api = (exports) => new vm.SyntheticModule(Object.keys(exports), function () {
         for (const [k,v] of Object.entries(exports)) this.setExport(k,v)
     }, { context })
@@ -71,6 +71,8 @@ async function setup(preview = false, window = {}) {
         ['./interface-language', api({ englishUi: en => en, uiDiagnostic: error => error.message })],
         ['./sync-difference-ui', api({ openAuditSource: noop, openAuditAnkiNote: noop, renderFieldComparison: noop })],
         ['./modal-layout', api({ installModalLayout: noop })],
+        ['./audio-ui', api({ audioAction: noop, previewAudio: noop, removedAudio: () => [] })],
+        ['./audio-editor', api({ stopVaultAudio: noop })], ['./dialog-confirmation', api({ confirmDialog: noop })],
     ])
     const module = preview ? fromSource('bidirectional-ui') : status
     await module.link(id => { assert.ok(modules.has(id), id); return modules.get(id) })
@@ -321,6 +323,8 @@ test('structured summaries open that run, link its files, and share the seven re
     const notice = showStatusNotice(changes + '\nПропущено 9 записей из-за ошибок.', russian, 'warning', options)
     const byText = (root, value) => root.find(el => el.text === value)
     const region = (root, cls) => root.find(el => el.classes.has(cls))
+    const groups = root => region(root, 'rudonium-run-records').children
+    const allRecords = root => groups(root).flatMap(group => group.find(el => el.tag === 'ol').children)
     const {fragment} = notice
     assert.ok(byText(fragment, 'Синхронизация завершена с пропусками'))
     assert.ok(byText(fragment, changes))
@@ -348,7 +352,9 @@ test('structured summaries open that run, link its files, and share the seven re
     root.scrollTop = modal.dock.contentEl.scrollTop = 90
     byText(fragment, 'Посмотреть все пропущенные записи').onclick()
     assert.equal(select.value, '')
-    assert.equal(root.find(el => el.tag === 'ol').children.length, 9)
+    assert.deepEqual(groups(root).map(group => region(group, 'rudonium-audit-count').text), ['1 запись', '8 записей'])
+    assert.ok(groups(root).every(group => group.tag === 'details' && group.open))
+    assert.equal(allRecords(root).length, 9)
     assert.equal(root.scrollTop, 0)
     assert.equal(modal.dock.contentEl.scrollTop, 0)
     assert.deepEqual(revealed, [leaf])
@@ -362,7 +368,7 @@ test('structured summaries open that run, link its files, and share the seven re
     assert.ok(marker.focused)
     assert.equal(timers.size, 1)
     byText(fragment, 'Посмотреть все пропущенные записи').onclick()
-    assert.equal(dialogs.at(-1).contentEl.find(el => el.tag === 'ol').children.length, 9)
+    assert.equal(allRecords(dialogs.at(-1).contentEl).length, 9)
     dialogs.at(-1).close()
     region(fragment, 'rudonium-run-configure').onclick()
     assert.equal(timers.size, 0)
@@ -398,8 +404,8 @@ test('structured summaries open that run, link its files, and share the seven re
         ...options, skippedRun:{total:9, records:[{...entries[1], kind:'ankiRead', path:undefined}, ...entries]},
     })
     byText(overlap.fragment, 'Посмотреть все пропущенные записи').onclick()
-    const combined = dialogs.at(-1).contentEl.find(el => el.tag === 'ol')
-    assert.equal(combined.children.length,9)
+    const combined = region(dialogs.at(-1).contentEl, 'rudonium-run-records')
+    assert.equal(allRecords(combined).length,9)
     assert.ok(byText(combined,'Cards/b.md, строка 10'),'prefer the linked source even when an ID-only reason came first')
     const reasons = combined.find(el => el.text?.includes('Код ошибки: 6') && el.text?.includes('Код ошибки: 7'))
     assert.ok(reasons)

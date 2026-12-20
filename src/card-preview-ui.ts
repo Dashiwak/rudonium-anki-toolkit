@@ -11,6 +11,7 @@ import type { App } from 'obsidian'
 import type { CardPreviewResult } from './card-preview'
 import { englishUi } from './interface-language'
 import type { UiText } from './interface-language'
+import { renderVaultAudio, stopVaultAudio } from './audio-editor'
 import { installModalLayout } from './modal-layout'
 
 const openPreviews = new WeakMap<App, CardPreviewModal>()
@@ -108,10 +109,9 @@ class CardPreviewModal extends Modal {
             fields, variants, previewNotice } = this.result
         const location = t(`Line ${line}`, `Строка ${line}`)
         const edits = unsaved ? t(' · Unsaved edits', ' · Несохранённые правки') : ''
-        const path = this.contentEl.createEl('p', { text: `${source} · ${location}${edits}` })
-        path.classList.add('rudonium-wrap-anywhere')
-        this.contentEl.createEl('p', { text: t('Read-only preview', 'Предпросмотр без записи') })
-            .classList.add('rudonium-text-muted')
+        const context = this.contentEl.createDiv({ cls: 'rudonium-audit-context' })
+        context.createSpan({ text: `${source} · ${location}${edits}`, cls: 'rudonium-wrap-anywhere' })
+        context.createSpan({ text: t('Read-only preview', 'Предпросмотр без записи'), cls: 'rudonium-audit-verdict' })
 
         const metadata = this.contentEl.createEl('dl')
         metadata.classList.add('rudonium-card-preview-metadata')
@@ -120,8 +120,9 @@ class CardPreviewModal extends Modal {
             [t('Deck', 'Колода'), deckReason ? `${deck} · ${deckReason}` : deck],
             ['Anki ID', id === undefined ? t('New note', 'Новая запись') : String(id)],
         ]) {
-            metadata.createEl('dt', { text: label }).classList.add('rudonium-semibold')
-            const description = metadata.createEl('dd', { text: value })
+            const pair = metadata.createDiv()
+            pair.createEl('dt', { text: label })
+            const description = pair.createEl('dd', { text: value })
             description.classList.add('rudonium-card-preview-description')
         }
         for (const message of cautions ?? []) {
@@ -133,14 +134,15 @@ class CardPreviewModal extends Modal {
         tabs.classList.add('rudonium-card-preview-tabs')
         const fieldTab = tabs.createEl('button', { text: t('Fields', 'Поля'), attr: { type: 'button' } })
         const cardTab = tabs.createEl('button', { text: t('Card View', 'Вид карточки'), attr: { type: 'button' } })
-        const fieldPanel = this.contentEl.createDiv()
+        const fieldPanel = this.contentEl.createDiv({ cls: 'rudonium-card-fields' })
         const cardPanel = this.contentEl.createDiv()
 
         for (const { name, html } of fields) {
-            const field = fieldPanel.createEl('section')
+            const field = fieldPanel.createEl('section', { cls: 'rudonium-review-field' })
             field.createEl('h3', { text: name })
             const value = field.createEl('pre', { text: fieldText(this.contentEl.ownerDocument, html, t('[Image]', '[Изображение]')) || '—' })
             value.classList.add('rudonium-card-preview-value')
+            this.playback(field, value.textContent ?? '')
             const details = field.createEl('details')
             details.createEl('summary', { text: t('Exported HTML', 'HTML для экспорта') })
             const raw = details.createEl('pre', { text: html })
@@ -149,6 +151,8 @@ class CardPreviewModal extends Modal {
 
         let preparedCardView = false
         const select = (visual: boolean) => {
+            const hidden = visual ? fieldPanel : cardPanel
+            for (const audio of Array.from(hidden.querySelectorAll?.('audio') ?? [])) audio.pause()
             selectButton(fieldTab, !visual)
             selectButton(cardTab, visual)
             fieldPanel.hidden = visual
@@ -161,9 +165,9 @@ class CardPreviewModal extends Modal {
         fieldTab.onclick = () => select(false)
         cardTab.onclick = () => select(true)
         select(false)
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         if (this.sync) {
-            const actions = this.contentEl.createDiv()
-            const sync = actions.createEl('button', { text: t('Sync this card', 'Синхронизировать эту карточку'), cls: 'mod-cta' })
+            const sync = footer.createEl('button', { text: t('Sync this card', 'Синхронизировать эту карточку'), cls: 'mod-cta', attr: { type: 'button' } })
             sync.onclick = async () => {
                 if (this.preparing || this.closed) return
                 this.preparing = sync.disabled = true
@@ -176,7 +180,6 @@ class CardPreviewModal extends Modal {
                 }
             }
         }
-        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         footer.createEl('button', { text: t('Close', 'Закрыть'),
             attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
@@ -186,7 +189,18 @@ class CardPreviewModal extends Modal {
     onClose(): void {
         this.closed = true
         if (!this.preparing && openPreviews.get(this.app) === this) openPreviews.delete(this.app)
+        stopVaultAudio(this.contentEl)
         this.contentEl.empty()
+    }
+
+    /** The sandbox remains inert. Audio is rendered separately, outside all template markup. */
+    private playback(parent:HTMLElement, text:string) {
+        const names = new Set(Array.from(text.matchAll(/\[sound:([^\]\r\n]+)\]/giu), item=>item[1]))
+        const links = this.result.audioLinks ?? []
+        for (const name of names) {
+            const matching=links.filter(link=>link.split('/').pop()===name)
+            if (matching.length===1) renderVaultAudio(parent,this.app,this.result.source,matching[0],this.t)
+        }
     }
 
     private showCardView(parent: HTMLElement, variants: CardPreviewResult['variants'], notice?: string): void {
@@ -205,6 +219,7 @@ class CardPreviewModal extends Modal {
         const flip = controls.createEl('button', { attr: { type: 'button' } })
         const frame = parent.createEl('iframe', { attr: { sandbox: '', referrerpolicy: 'no-referrer' } })
         frame.classList.add('rudonium-card-preview-frame')
+        const sounds = parent.createDiv({cls:'rudonium-audio-list'})
         let selected = 0
         let back = false
         const render = () => {
@@ -214,7 +229,11 @@ class CardPreviewModal extends Modal {
             choices.forEach((choice, index) => selectButton(choice, index === selected))
             flip.setText(back ? t('Show Front', 'Показать лицевую сторону') : t('Show Back', 'Показать оборот'))
             frame.setAttribute('aria-label', `${variant.name} · ${back ? t('Back', 'Оборот') : t('Front', 'Лицевая сторона')}`)
-            frame.srcdoc = frameDocument(this.contentEl.ownerDocument, back ? variant.back : variant.front, variant.css, ordinal)
+            const html=back ? variant.back : variant.front
+            frame.srcdoc = frameDocument(this.contentEl.ownerDocument, html, variant.css, ordinal)
+            stopVaultAudio(sounds)
+            sounds.empty()
+            if (this.result.audioLinks?.length) this.playback(sounds,fieldText(this.contentEl.ownerDocument,html,''))
         }
         choices.forEach((choice, index) => { choice.onclick = () => {
             selected = index

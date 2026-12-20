@@ -1,6 +1,6 @@
 {
   "name": "rudonium-anki-toolkit",
-  "version": "0.17.0",
+  "version": "0.17.6",
   "description": "This is an Anki integration plugin! Designed for efficient bulk exporting.",
   "main": "main.js",
   "scripts": {
@@ -53,7 +53,7 @@
       "sourcemap-codec": "npm:@jridgewell/sourcemap-codec@1.4.15"
     },
     "multimatch@7.0.0": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     }
   }
 }

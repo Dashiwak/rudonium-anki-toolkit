@@ -438,7 +438,8 @@ function checkFastResponses(
                     this.scanErrors.push(path + ": file changed before import");
                     continue;
                 }
-                const inspectMarkers = mayHaveCardMarkers(content, this.diagnosticSyntax);
+                const inspectMarkers = mayHaveCardMarkers(content, this.diagnosticSyntax) ||
+                    Boolean(this.data.markdown_rules?.length && content.includes('@'));
                 const inspectSuspension = mayHaveSuspendMarker(content, this.diagnosticSyntax);
                 const commands = explicitDeletes(content, this.diagnosticSyntax ?? {}, this.data.custom_regexps, this.data.page_model,
                     [this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]);
@@ -502,7 +503,7 @@ function checkFastResponses(
                     const inspection = inspectCardSources({
                         text: parsingText, ranges: scanned.previewCandidates ?? [], syntax: this.diagnosticSyntax,
                         noteTypes, existingIds, duplicateIds: scan.duplicates, deck: scanned.target_deck || undefined,
-                        tableIdWarnings: scanned.tableIdWarnings,
+                        tableIdWarnings: scanned.tableIdWarnings, markerRuleIssues: scanned.markerRuleIssues, markerRuleRanges: scanned.markerRuleRanges,
                         malformedLinks: await inspectLinkedSeparators(parsingText, this.diagnosticSyntax, this.data.custom_regexps, id => ownerNames.get(id) ?? linkedModels.get(id)?.name, {shouldStop: this.stopAfterPacket}),
                         linkedRanges: bullets.map(({ id, start, end }) => ({ identifier: id, start, end })),
                         protectedSpans: code.concat(math), frontmatterEnd: frontmatterBounds(content)?.end,

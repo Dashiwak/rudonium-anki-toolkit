@@ -11,12 +11,15 @@ import { insertPageFooterId, validatePageYamlPlacement, readPageCard, writePageI
 import type { PageCard } from './page-card'
 import { currentCardExpression, isKnowledgeRule, knowledgeMatchAllowed, separatorRepair, cardRegexpWithSuffix, tableCardExpression, remNoteExpression, applyRemNoteMetadata, regexpTemplates, namedCardExpressions, isHeadingFormat } from './card-format-presets'
 import { presetStartGuard, wizardStartGuard, tableIdConflicts } from './card-export-diagnostics'
+import { readStudyRow, studyRule } from './study-rules'
 import { checkedCustomAnkiMatches, copyMatchForRegexNote } from './anki-id-marker'
 import type { AnkiIdDateWarning } from './anki-id-marker'
 import { cardSeparatorVisible, hasCardFieldSeparators } from './id-marker-literals'
 import { customRegexpKey, matchCustomRegexps } from './custom-regexp-worker'
 import type { CustomRegexpOptions, CustomRegexpPattern } from './custom-regexp-worker'
-import { makeSpanLookup, makeSpanOverlap } from './markdown-pipeline'
+import { readMarkerRecords } from './marker-rule-parser'
+import type { MarkerRecord, MarkerRuleIssue } from './marker-rule-parser'
+import { maskMarkdownSpans, makeSpanLookup, makeSpanOverlap } from './markdown-pipeline'
 import { findMarkdownSyntaxSpans, removeUnprotectedMatches, suspiciousMathCardLines } from './markdown-pipeline'
 
 function markdownSyntaxSpans(text: string) {
@@ -300,6 +303,11 @@ export class AllFile extends AbstractFile {
         this.all_notes_to_add = this.notes_to_add.concat(this.inline_notes_to_add, this.regex_notes_to_add);
     }
 
+    markerRuleIssues?: MarkerRuleIssue[]
+    markerRuleRanges?: Array<[number, number]>
+    markerTableIds?: Set<number>
+    private markerInsertions = new WeakMap<AnkiConnectNote, { format: 'table' | 'block'; eol: string }>()
+    private markerOverlap?: (start: number, end: number) => boolean
     private tableNotes?: WeakSet<object>
 
     private tableIdPositions(): Set<number> | undefined {
@@ -435,7 +443,7 @@ export class AllFile extends AbstractFile {
     scanNotes() {
         for (let note_match of this.file.matchAll(this.data.NOTE_REGEXP)) {
             if (this.acceptExplicitType?.(note_match[0], false) === false) continue
-            if (this.markdownProtected(note_match.index ?? 0)) continue
+            if (this.markdownProtected(note_match.index ?? 0) || this.markerOverlap?.(note_match.index, note_match.index + note_match[0].length)) continue
             let [note, position]: [string, number] = [note_match[1], note_match.index + note_match[0].indexOf(note_match[1]) + note_match[1].length]
             // That second thing essentially gets the index of the end of the first capture group.
             let parsed = new Note(
@@ -476,7 +484,7 @@ export class AllFile extends AbstractFile {
     scanInlineNotes() {
         for (let note_match of this.file.matchAll(this.data.INLINE_REGEXP)) {
             if (this.acceptExplicitType?.(note_match[0], true) === false) continue
-            if (this.markdownProtected(note_match.index ?? 0)) continue
+            if (this.markdownProtected(note_match.index ?? 0) || this.markerOverlap?.(note_match.index, note_match.index + note_match[0].length)) continue
             let [note, position]: [string, number] = [note_match[1], note_match.index + note_match[0].indexOf(note_match[1]) + note_match[1].length]
             // That second thing essentially gets the index of the end of the first capture group.
             const inlineNote = new InlineNote(
@@ -512,14 +520,15 @@ export class AllFile extends AbstractFile {
     }
 
     search(note_type: string, regexp_str: string, matchesByPattern: ReadonlyMap<string, readonly RegExpMatchArray[]>) {
+        const study = studyRule(regexp_str)
         const spacingRule = isKnowledgeRule(regexp_str) || currentCardExpression(regexp_str) === remNoteExpression
         const wizard = readDelimitedRule(regexp_str)
         const template = regexpTemplates.find(preset => preset.expression === regexp_str)?.template
-        const customColon = !spacingRule && !wizard && !template && regexp_str.includes('::')
+        const customColon = !study && !spacingRule && !wizard && !template && regexp_str.includes('::')
         const token = template ? template.separators[0] : spacingRule || customColon ? '::' : wizard && !wizard.multiline ? wizard.separator : undefined
         const excluded = (start: number, end: number, match: RegExpMatchArray) => {
             if (token && !hasCardFieldSeparators(match, token, this.visibleSeparator, customColon)) return true
-            return this.tableOwnsRange?.(start, end) || this.multilineOwnsRange?.(start, end, note_type) ||
+            return this.markerOverlap?.(start, end) || this.tableOwnsRange?.(start, end) || this.multilineOwnsRange?.(start, end, note_type) ||
                 this.presetStartBlocked?.(start) || this.linkedBulletOverlap(start, end)
         }
         //Search the file for regex matches
@@ -532,12 +541,25 @@ export class AllFile extends AbstractFile {
                 if (!matches) throw new Error("Missing Custom Regexp worker result.");
                 const candidates = matchesOutsideSpans(matches, this.file, this.ignore_spans)
                 for (const match of checkedCustomAnkiMatches(candidates, this.file, search_id, this.idDateWarnings, excluded)) {
-                    const line = spacingRule ? match[0].split(/[\r\n]/u, 1)[0] : ''
+                    const line = spacingRule || study ? match[0].split(/[\r\n]/u, 1)[0] : ''
                     if (isKnowledgeRule(regexp_str) && !knowledgeMatchAllowed(line, search_id)) continue
+                    const captured = copyMatchForRegexNote(match)
+                    if (study) {
+                        if (!this.visibleSeparator(match.index, line.slice(0, 1))) continue
+                        const pair = readStudyRow(study, line)
+                        if (!pair) {
+                            if (search_id || study.kind === 'image' || line.startsWith('@cloze ') || /[ \t]:::+[ \t]/u.test(line) && /[ \t]::[ \t]/u.test(line)) {
+                                throw new Error('Ambiguous or invalid card data. / Проверьте разделители, пропуски или маски в строке ' +
+                                    (1 + (this.file.slice(0, match.index).match(/\n/gu)?.length ?? 0)))
+                            }
+                            continue
+                        }
+                        ;[captured[1], captured[2]] = pair
+                    }
                     this.ignore_spans.push([match.index, match.index + match[0].length])
                     const parsed: AnkiConnectNoteAndID = new RegexNote(
-                        copyMatchForRegexNote(match), note_type, this.data.fields_dict,
-                        search_tags, search_id, this.data.curly_cloze, this.data.highlights_to_cloze, this.formatter
+                        captured, note_type, this.data.fields_dict,
+                        search_tags, search_id, !study && this.data.curly_cloze, !study && this.data.highlights_to_cloze, this.formatter, !!study
                     ).parse(
                         this.target_deck,
                         this.url,
@@ -545,6 +567,11 @@ export class AllFile extends AbstractFile {
                         this.data,
                         this.data.add_context ? this.getContextAtIndex(match.index) : ""
                     )
+                    if (study?.kind === 'image') {
+                        const [occlusion, image] = this.data.fields_dict[note_type]
+                        if (parsed.note.fields[occlusion] !== captured[1] || !/^<img\s[^>]*\bsrc="[^"]+"[^>]*>$/iu.test(parsed.note.fields[image] ?? ''))
+                            throw new Error('Check the local image and the mask fields. / Проверьте вложение и поля масок изображения.')
+                    }
                     const repair = spacingRule && separatorRepair(line, search_id)
                     if (repair) (this.separatorRepairs ??= new Map()).set(parsed.note, repair)
                     if (search_id) {
@@ -575,6 +602,58 @@ export class AllFile extends AbstractFile {
     }
 
     private async scanBlockFormats(options?: CustomRegexpOptions, pageOnly = false) {
+        if (pageOnly || !this.data.markdown_rules?.length) return this.scanLegacyFormats(options, pageOnly)
+        const source = this.file
+        const marked = readMarkerRecords(source, this.data.markdown_rules, this.data.fields_dict)
+        this.markerRuleIssues = marked.issues
+        this.markerRuleRanges = marked.ranges
+        if (!marked.ranges.length) return this.scanLegacyFormats(options)
+        const previousBullets = this.linkedBullets
+        const overlaps = this.markerOverlap = makeSpanOverlap(marked.ranges)
+        this.linkedBullets = previousBullets?.filter(row => !overlaps(row.start, row.end))
+        this.file = maskMarkdownSpans(source, marked.ranges)
+        try {
+            await this.scanLegacyFormats(options)
+        } finally {
+            this.file = source
+            this.linkedBullets = previousBullets
+            this.markerOverlap = undefined
+        }
+        const existingIds = new Set(this.data.EXISTING_IDS)
+        for (const record of marked.records) this.addMarkerRecord(record, existingIds)
+    }
+
+    private addMarkerRecord(record: MarkerRecord, existingIds: ReadonlySet<number>): void {
+        const { rule, start, end, id } = record
+        // Model order matters to Anki's duplicate check even when the first column was moved.
+        const names = this.data.fields_dict[rule.model].filter(name => Object.hasOwn(record.fields, name))
+        const match: RegExpMatchArray = [this.file.slice(start, end), ...names.map(name => record.fields[name].value)]
+        if (id !== undefined) match.push(String(id))
+        const parsed = new RegexNote(match, rule.model, { [rule.model]: names }, false, id !== undefined,
+            this.data.curly_cloze, this.data.highlights_to_cloze, this.formatter).parse(this.target_deck, '',
+                { [rule.model]: Object.fromEntries(names.map(name => [name, this.frozen_fields_dict[rule.model]?.[name] ?? ''])) },
+                this.data, '')
+        if (parsed.identifier === CLOZE_ERROR) {
+            this.markerRuleIssues.push({ line: record.line, start, end, id,
+                message: 'A cloze record needs a cloze deletion.', russianMessage: 'В записи Cloze отсутствует пропуск.' })
+            return
+        }
+        if (id !== undefined) {
+            if (!existingIds.has(id)) return
+            if (rule.format === 'table') (this.markerTableIds ??= new Set()).add(id)
+            this.notes_to_edit.push(parsed)
+            this.auditNoteRanges?.push([start, end])
+        } else {
+            parsed.note.tags.push(...this.global_tags.split(TAG_SEP))
+            this.regex_notes_to_add.push(parsed.note)
+            this.regex_id_indexes.push(record.insertion)
+            this.all_notes_to_add.push(parsed.note)
+            this.markerInsertions.set(parsed.note, { format: rule.format, eol: record.eol })
+        }
+        this.previewCandidates?.push({ start, end, note: parsed.note, identifier: id, authoredFields: names })
+    }
+
+    private async scanLegacyFormats(options?: CustomRegexpOptions, pageOnly = false) {
         this.visibleSeparator = cardSeparatorVisible(this.file)
         this.setupScan()
         this.scanNotes()
@@ -603,7 +682,7 @@ export class AllFile extends AbstractFile {
             });
         for (let note_type in this.custom_regexps) {
             if (pageOnly || isHeadingFormat(this.custom_regexps[note_type])) continue;
-            this.presetStartBlocked = readDelimitedRule(this.custom_regexps[note_type]) || regexpTemplates.some(preset => preset.expression === this.custom_regexps[note_type])
+            this.presetStartBlocked = studyRule(this.custom_regexps[note_type]) || readDelimitedRule(this.custom_regexps[note_type]) || regexpTemplates.some(preset => preset.expression === this.custom_regexps[note_type])
                 ? (wizardGuard ??= wizardStartGuard(this.file, this.ignore_spans, [this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]))
                 : (isKnowledgeRule(this.custom_regexps[note_type]) || namedCardExpressions.has(currentCardExpression(this.custom_regexps[note_type])))
                 ? (guard ??= presetStartGuard(this.file, this.ignore_spans)) : undefined;
@@ -618,7 +697,7 @@ export class AllFile extends AbstractFile {
 
     private customRegexpPattern(regexp_str: string, search_id: boolean, search_tags: boolean, label?: string): CustomRegexpPattern {
         const id = search_id ? String.raw`(?:\r?\n)?` + ankiIdRegexpSource : "";
-        const tags = search_tags ? TAG_REGEXP_STR : "";
+        const tags = search_tags ? (studyRule(regexp_str) ? String.raw`\r?\n(Tags: [^\r\n]*)` : TAG_REGEXP_STR) : "";
         return { source: cardRegexpWithSuffix(regexp_str, tags, id), flags: "gm", label };
     }
     tableIdWarnings?: Array<{ line: number; id: number }>
@@ -737,7 +816,17 @@ export class AllFile extends AbstractFile {
     }
 
     fix_newline_ids() {
-        this.file = this.file.replace(double_regexp, "$1")
+        if (!this.markerRuleRanges?.length) {
+            this.file = this.file.replace(double_regexp, "$1")
+            return
+        }
+        // Legacy insertion may introduce a second newline. Never fix an unrelated
+        // malformed structured block as a side effect of confirming a different ID.
+        let protectedRange: ((start: number, end: number) => boolean) | undefined
+        this.file = this.file.replace(double_regexp, (whole: string, single: string, offset: number) => {
+            protectedRange ??= makeSpanOverlap(readMarkerRecords(this.file, this.data.markdown_rules, this.data.fields_dict).ranges)
+            return protectedRange(offset, offset + whole.length) ? whole : single
+        })
     }
 
     writeIDs() {
@@ -771,7 +860,22 @@ export class AllFile extends AbstractFile {
             (id_position: number, index: number) => {
                 const identifier: number | null = this.note_ids[index + this.notes_to_add.length + this.inline_notes_to_add.length] // Since regular then inline then regex
                 if (identifier) {
-                    const eol = this.sectionEols.get(this.regex_notes_to_add[index])
+                    const note = this.regex_notes_to_add[index]
+                    const layout = this.markerInsertions.get(note)
+                    if (layout) {
+                        // A literal pipe in an ID date would create an extra table column.
+                        const marker = layout.format === 'table'
+                            ? '<!--ID: ' + identifier + (date ? ' ' + date : '') + '-->'
+                            : layout.eol + id_to_str(identifier, false, this.data.comment, date).trimEnd()
+                        regex_inserts.push([id_position, marker])
+                        return
+                    }
+                    if (note && studyRule(this.custom_regexps[note.modelName])) {
+                        const eol = this.file.startsWith('\r\n', id_position) || (id_position === this.file.length && this.file.includes('\r\n')) ? '\r\n' : '\n'
+                        regex_inserts.push([id_position, eol + id_to_str(identifier, false, this.data.comment, date).trimEnd()])
+                        return
+                    }
+                    const eol = this.sectionEols.get(note)
                     const marker = id_to_str(identifier, false, this.data.comment, date)
                     regex_inserts.push([id_position, eol ? marker.trimEnd() + eol : "\n" + marker])
                 }

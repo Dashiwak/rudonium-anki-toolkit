@@ -25,6 +25,10 @@ export function registerSupportCommand(plugin: MyPlugin): void {
 export function installSettingsHelp(container: HTMLElement, plugin: MyPlugin, pane = container): void {
     const t = uiFor(plugin.settings)
     const header = container.createDiv({ cls: 'rudonium-settings-header' })
+    if (pane !== container) {
+        header.createEl('span', { cls: 'rudonium-brand-mark', attr: { 'aria-hidden': 'true' } })
+        header.createEl('strong', { text: 'Rudonium Anki Toolkit', cls: 'rudonium-pane-name' })
+    }
     const controls = header.createDiv({ cls: 'rudonium-section-controls', attr: {
         role: 'group', 'aria-label': t('Settings sections', 'Разделы настроек') } })
     const addButton = (label: string, icon: string, open: boolean) => {
@@ -35,7 +39,8 @@ export function installSettingsHelp(container: HTMLElement, plugin: MyPlugin, pa
     }
     addButton(t('Expand all sections', 'Развернуть все разделы'), 'chevrons-up-down', true)
     addButton(t('Collapse all sections', 'Свернуть все разделы'), 'chevrons-down-up', false)
-    header.createEl('a', { cls: 'rudonium-settings-help', text: t('Rudonium help on GitFlic', 'Помощь по Rudonium на GitFlic'),
+    header.createEl('a', { cls: 'rudonium-settings-help', text: pane === container
+        ? t('Rudonium help on GitFlic', 'Помощь по Rudonium на GitFlic') : t('Help ↗', 'Помощь ↗'),
         attr: { href: supportUrl } })
     if (pane !== container) installSettingsFilter(header, pane, plugin, t)
 }
@@ -76,7 +81,7 @@ export function installInterfaceLanguage(container: HTMLElement, plugin: MyPlugi
 export function installProjectInfo(container: HTMLElement, plugin: MyPlugin, buildVersion: string): void {
     const t = uiFor(plugin.settings)
     const section = container.createEl('section', { cls: 'rudonium-settings-about' })
-    section.createEl('span', { cls: 'rudonium-brand-mark', attr: { 'aria-hidden': 'true' } })
+    section.createSpan({ cls: 'rudonium-brand-mark', attr: { 'aria-hidden': 'true' } })
     const copy = section.createDiv({ cls: 'rudonium-about-copy' })
     copy.createEl('h3', { text: t('About the plugin', 'О плагине'), cls: 'rudonium-about-heading' })
     copy.createEl('p', { text: `Rudonium Anki Toolkit ${buildVersion}` })

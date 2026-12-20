@@ -2,10 +2,11 @@
  * Точка входа Obsidian. При подключении новой команды проверьте регистрацию в onload, загрузку
  * сохранённых настроек и освобождение обработчиков при выгрузке плагина.
  */
+import { audioResumeDialog } from './src/audio-resume'
 import { renderSkippedResult } from './src/skipped-result-ui'
 import { defaultResultSeconds, type SkippedResultDisplay } from './src/status-notice'
 import { uiFor } from './src/interface-language'
-import { checkAnkiOnlyBeforeSync, openAuditForExportIssue, openCompletedSyncAudit, openPausedSyncAudit, type PausedAuditTarget, type CompletedSyncAuditContext, startSyncAudit, openSyncAuditDeckPicker } from './src/sync-audit-ui'
+import { checkAnkiOnlyBeforeSync, openAuditForExportIssue, openCompletedSyncAudit, openPausedSyncAudit, type PausedAuditTarget, type CompletedSyncAuditContext, startSyncAudit } from './src/sync-audit-ui'
 import { registerPageMigrationCommand } from './src/page-migration-ui'
 import { registerSupportCommand } from './src/interface-settings-ui'
 import { registerFrozenFieldsCommand } from './src/frozen-fields-ui'
@@ -29,11 +30,19 @@ import type { CursorCardTarget } from './src/cursor-card'
 import { registerRuleChangeRecovery } from './src/rule-lifecycle'
 import { openDuplicateIdReview, previewVaultExport, registerFastScan, savePluginDataInOrder, scanVaultFast, withFastScanReadLock } from './src/fast-scan'
 import { registerCardSourceLinks } from './src/card-source-links'
-import { Notice, Plugin, addIcon } from 'obsidian'
+import { installStudyCreator } from './src/study-creator'
+import { registerRudoniumAction, installCommandMenus, refreshCommandPalette } from './src/command-preferences'
+import { Notice, Plugin, addIcon, type Command } from 'obsidian'
 import * as AnkiConnect from './src/anki'
 import { PluginSettings } from './src/interfaces/settings-interface'
 import { SettingsTab } from './src/settings'
 import { ANKI_ICON } from './src/constants'
+
+// Map the 24-unit ribbon artwork to Obsidian's 100-unit custom icon canvas.
+const RIBBON_ICON = `<g transform="scale(4.16666667)">
+    <path d="M3 20.7V3.3h5.65a5.15 5.15 0 0 1 0 10.3H3m5.05 0 5.65 7.1" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="m19.4 7.4 1.36 2.86 3.14.4-2.32 2.18.6 3.12-2.78-1.52-2.78 1.52.6-3.12-2.32-2.18 3.14-.4Z" fill="currentColor" stroke="none"/>
+</g>`
 
 type DataRecord = Record<string, unknown>
 
@@ -68,6 +77,19 @@ function invalidPluginData(settings?: unknown): Error {
 
 export default class RudoniumAnkiPlugin extends Plugin {
 
+    private ruleChangePending?: boolean
+    get pendingRuleChange(): boolean | undefined { return this.ruleChangePending }
+    set pendingRuleChange(value: boolean) {
+        this.ruleChangePending = value
+        refreshCommandPalette(this)
+    }
+
+    addCommand(command: Command): Command {
+        // Migration runs before the normal plugin settings and must always be reachable.
+        if (!this.settings || command.id === 'review-legacy-migration') return super.addCommand(command)
+        return registerRudoniumAction(this, command, enabled => super.addCommand(enabled))
+    }
+
     renderSkippedResult(display: SkippedResultDisplay): () => void {
         return renderSkippedResult(this, display)
     }
@@ -75,6 +97,20 @@ export default class RudoniumAnkiPlugin extends Plugin {
     openCompletedSyncAudit(context: CompletedSyncAuditContext): Promise<void> {
         return openCompletedSyncAudit(this, context)
     }
+
+    get syncStopped(): boolean { return this.rudoniumStopped }
+
+    private audioPrompt?: ReturnType<typeof audioResumeDialog>
+
+    offerAudioResume(files: string[], profile: string, names: string[]): void {
+        if (this.rudoniumStopped || this.audioPrompt || !profile || !files.length || !names.length) return
+        this.audioPrompt = audioResumeDialog(this, files, profile, names,
+            () => { this.audioPrompt = undefined },
+            paths => this.rudoniumStopped ? Promise.resolve() : previewVaultExport(this, undefined, paths))
+        this.audioPrompt.open()
+    }
+
+    openHistoryAudit(): void { startSyncAudit(this) }
 
     openPausedSyncAudit(deck: string | undefined, signal: AbortSignal, target?: PausedAuditTarget) {
         return openPausedSyncAudit(this, deck, signal, target)
@@ -93,6 +129,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
 
 	async getDefaultSettings(): Promise<PluginSettings> {
 		const settings: PluginSettings = {
+			COMMAND_PALETTE_MODE: 'basic',
 			CUSTOM_REGEXPS: {},
 			FILE_LINK_FIELDS: {},
 			CONTEXT_FIELDS: {},
@@ -208,9 +245,17 @@ export default class RudoniumAnkiPlugin extends Plugin {
         this.file_hashes = saved.hashes
         const settings = { ...defaults, ...options, Syntax: { ...defaults.Syntax, ...syntax },
             Defaults: { ...defaults.Defaults, ...values, Tag: tag } }
+        // Existing vaults keep their command IDs and hotkeys. New installs start with five commands.
+        if (typeof options.COMMAND_PALETTE_MODE !== 'string' || !['basic', 'all', 'custom'].includes(options.COMMAND_PALETTE_MODE)) {
+            settings.COMMAND_PALETTE_MODE = importedUpstream ? 'basic' : 'all'
+        }
+        if (!isStringList(settings.COMMAND_PALETTE_CUSTOM)) delete settings.COMMAND_PALETTE_CUSTOM
         if (importedUpstream && !saved.settings.QUICK_START_STATUS && !settings.EXPECTED_ANKI_PROFILE && hasUnownedAnkiSetup({
             settings, file_hashes: saved.hashes, added_media: saved.media,
         })) settings.QUICK_START_STATUS = 'pending'
+        const legacyImport = importedUpstream || (!('BIDIRECTIONAL_SYNC' in saved.settings) &&
+            ('Scan Directory' in preferences || 'IGNORED_FILE_GLOBS' in saved.settings))
+        if (legacyImport && !settings.ACTIVE_SETUP_PROFILE && !saved.settings.QUICK_START_STATUS) settings.UPSTREAM_REVIEW_PENDING = true
         return settings
     }
 
@@ -319,7 +364,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
 
         try {
             this.settings = await this.loadSettings(importedUpstream)
-            if (importedUpstream && this.settings.QUICK_START_STATUS === 'pending') await this.saveAllData()
+            if (importedUpstream && (this.settings.QUICK_START_STATUS === 'pending' || this.settings.UPSTREAM_REVIEW_PENDING)) await this.saveAllData()
         } catch (error) {
             if (this.rudoniumStopped) return
             if (error instanceof Error && error.name === 'InvalidRudoniumPluginData') throw error
@@ -332,6 +377,7 @@ export default class RudoniumAnkiPlugin extends Plugin {
             (scheduled, onSkipped) => checkAnkiOnlyBeforeSync(this, scheduled, onSkipped))
         registerRuleChangeRecovery(this, action => withFastScanReadLock(this, action))
         registerSetupCommand(this, task => withFastScanReadLock(this, task), () => this.rudoniumStopped, migrationClosed)
+        installStudyCreator(this)
         registerCardPreview(this)
         registerSupportCommand(this)
         registerPageMigrationCommand(this)
@@ -346,12 +392,11 @@ export default class RudoniumAnkiPlugin extends Plugin {
         registerPageFieldEditor(this)
         registerOpenCardInAnki(this)
         registerCardSourceLinks(this, () => this.settings.Syntax, id => openDuplicateIdReview(this, id), () => uiFor(this.settings))
-        this.addCommand({ id: 'anki-sync-audit-default-deck', name: uiFor(this.settings)('Check Default Deck with Anki', 'Сверить колоду по умолчанию с Anki'),
+        this.addCommand({ id: 'anki-sync-audit-default-deck', name: uiFor(this.settings)('Run sync audit', 'Провести аудит синхронизации'),
             callback: () => startSyncAudit(this) })
-        this.addCommand({ id: 'anki-sync-audit-choose-deck', name: uiFor(this.settings)('Choose Deck to Check with Anki', 'Выбрать колоду для сверки с Anki'),
-            callback: () => openSyncAuditDeckPicker(this) })
 
-		this.addSettingTab(new SettingsTab(this.app, this));
+        const settingsTab = new SettingsTab(this.app, this)
+        this.addSettingTab(settingsTab)
 
 		this.addCommand({
 			id: 'anki-scan-vault',
@@ -361,13 +406,20 @@ export default class RudoniumAnkiPlugin extends Plugin {
 			 }
 		})
         addIcon('rudonium-anki-sync', ANKI_ICON)
-        this.addRibbonIcon('rudonium-anki-sync', uiFor(this.settings)('Rudonium — Sync vault with Anki', 'Rudonium — Синхронизировать хранилище с Anki'),
-            () => this.scanVault()).classList.add('rudonium-ribbon-action')
+        addIcon('rudonium-ribbon-sync', RIBBON_ICON)
+        const ribbon = this.addRibbonIcon('rudonium-ribbon-sync', uiFor(this.settings)('Rudonium — Sync vault with Anki', 'Rudonium — Синхронизировать хранилище с Anki'),
+            event => {
+                // The ribbon callback can also receive secondary mouse events.
+                if (event.type === 'click' && event.button === 0) void this.scanVault()
+            })
+        ribbon.classList.add('rudonium-ribbon-action')
+        installCommandMenus(this, ribbon, () => settingsTab.openInModal())
         this.rudoniumInitialized = true
     }
 
     onunload(): void {
         this.rudoniumStopped = true
+        this.audioPrompt?.close()
         if (!this.rudoniumInitialized) return
         void this.saveAllData().catch(error => {
             console.error('[Rudonium] Could not save plugin data during unload', error)

@@ -43,7 +43,7 @@ class ReviewModal {
     close() { this.releaseReview(); }
 }
 
-async function setup(realMarkers = false, inspectLinkedSeparators) {
+async function setup(realMarkers = false, inspectLinkedSeparators, suggestSeparatorSpacing) {
     const file = new TFile("a.md");
     const s = { disk: markdown, remote: snap("A"), profile: "One", writes: 0, remoteWrites: 0, views: [],
         missing: false, failNextFile: false, ignoreRemote: false, preflightCount: 0 };
@@ -67,8 +67,8 @@ async function setup(realMarkers = false, inspectLinkedSeparators) {
             if (s.readGate) await s.readGate;
             if (pinned && s.profile !== pinned) throw Error("Profile changed"); return s.profile;
         },
-        inspectLinkedSeparators, scanProfileFreeSettings: x => x, settingToData: async (_app, settings) => ({custom_regexps: settings.CUSTOM_REGEXPS}), editorPreviewMetadata: () => null,
-        parsePortableMarkdown: async () => ({ previewCandidates: s.candidates ?? [
+        inspectLinkedSeparators, suggestSeparatorSpacing, scanProfileFreeSettings: x => x, settingToData: async (_app, settings) => ({custom_regexps: settings.CUSTOM_REGEXPS}), editorPreviewMetadata: () => null,
+        parsePortableMarkdown: async (_app, _data, file, text) => ({ previewCandidates: s.parse?.(text) ?? s.candidates ?? [
             { start: 8, end: 8 + first.length, identifier: id, note: {modelName: "EnDic26", fields: {"-FW":"A"}, deckName: "EnDic26"} },
         ]}),
         escapeRegex: raw => raw,
@@ -226,8 +226,13 @@ test("the real modal saves edited fields and only reports fixed after the lock c
     assert.equal(md.value, "A");
     assert.equal(md.parent.children[0].text, "-FW · Markdown");
     assert.equal(remote.parent.children[0].text, "-FW · HTML");
+    const localBadge = md.parent.children[0].children.find(el => el.text === "Edited");
+    assert.equal(localBadge.hidden, true);
     md.value = "OK"; md.oninput();
+    assert.equal(localBadge.hidden, false);
+    assert.ok(controls.some(el => el.text === "Edited · Obsidian"));
     remote.value = "OK"; remote.oninput();
+    assert.ok(controls.some(el => el.text === "Edited · Obsidian, Anki"));
     assert.equal(modal.guardTabClose, true);
     modal.resumingReview = true;
     modal.onOpen();
@@ -810,4 +815,56 @@ test("an old orphan report cannot remove the dated ID of a linked card with a da
     assert.equal(run.needsReview(target), true);
     assert.equal(s.disk, original);
     assert.equal(s.writes + s.remoteWrites, 0);
+});
+
+test('spacing suggestions follow the exact owner regexp and show the draft before a confirmed write', async () => {
+    const mods = await load(['card-export-diagnostics', 'card-format-presets', 'delimited-rule'], {
+        customRegexpKey: pattern => pattern.source,
+        matchCustomRegexps: async (text, patterns) => new Map(patterns.map(p =>
+            [p.source, [...text.matchAll(new RegExp(p.source, p.flags))]])),
+    });
+    const suggest = mods['card-export-diagnostics'].suggestSeparatorSpacing;
+    const source = '- Каз1:: Сводчатые помещения :: R';
+    const repaired = '- Каз1 :: Сводчатые помещения :: R';
+    const custom = String.raw`^-[ \t]+([^:]+?)[ \t]+::[ \t]+([^:]+?)[ \t]+::[ \t]+(R)$`;
+    assert.equal((await suggest(source, custom)).after, repaired);
+    assert.equal(await suggest(repaired, custom), undefined);
+    assert.equal(await suggest(source, mods['card-format-presets'].remNoteExpression), undefined);
+    assert.equal(await suggest('- Блок с [[ссылкой::внутри]]:: Ответ :: R', custom), undefined);
+    const asymmetric = String.raw`^- (а) +:: *(б)$`;
+    assert.equal((await suggest('- а::б', asymmetric)).after, '- а ::б');
+    assert.equal(await suggest('- а::б', String.raw`^- (а)(?: +:: *| *:: +)(б)$`), undefined);
+
+    const wizardRule = mods['delimited-rule'].delimitedRule(3, '=>', false, {marker:'-', spaced:true});
+    assert.equal((await suggest('- Wort=> дом => A1', wizardRule)).after, '- Wort => дом => A1');
+    assert.equal(await suggest('- Wort => дом => A1', wizardRule), undefined);
+    assert.equal(await suggest('- Wort=> дом => A1 => extra', wizardRule), undefined);
+
+    const {plugin, s, ui} = await setup(true, undefined, suggest);
+    plugin.settings.CUSTOM_REGEXPS = {EnDic26: custom};
+    const marker = '<!--ID: ' + id + ' | 2026-12-03-->';
+    const prefix = 'Заголовок\r\n', tail = '\r\n' + marker + '\r\nСледующий абзац';
+    s.disk = prefix + source + tail;
+    s.parse = text => text.includes(repaired) ? [{start:prefix.length, end: text.indexOf('\r\nСледующий'),
+        identifier:id, note:{modelName:'EnDic26', fields:{'-FW':'Каз1'}}}] : [];
+    const req = {kind:'format', id, profile:'One', primary:true, sources:[{path:'a.md', line:2, endLine:3}]};
+    let done = ui.openSyncIssueRepair(plugin, req);
+    await settle();
+    let preview = actionNamed(modal.contentEl, 'Preview spacing fix');
+    assert.ok(preview);
+    assert.equal(actionNamed(modal.contentEl, 'Save card format').disabled, true);
+    preview.onclick(); await settle();
+    assert.ok(modal.contentEl.all().some(node => node.tag === 'mark' && node.text === '␣'));
+    assert.equal(s.writes + s.remoteWrites, 0);
+    modal.close(); await settle();
+    assert.equal(await done, 'back');
+    assert.equal(s.disk, prefix + source + tail);
+    done = ui.openSyncIssueRepair(plugin, req);
+    await settle();
+    actionNamed(modal.contentEl, 'Preview spacing fix').onclick(); await settle();
+    actionNamed(modal.contentEl, 'Save card format').onclick(); await settle();
+    assert.equal(await done, 'fixed');
+    assert.equal(s.disk, prefix + repaired + tail);
+    assert.equal(s.writes, 1);
+    assert.equal(s.remoteWrites, 0);
 });

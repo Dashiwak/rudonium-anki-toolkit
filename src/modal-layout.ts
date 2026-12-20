@@ -158,6 +158,8 @@ function installWindowCommands(modal: Modal, t: UiText): void {
     const visible = (el: HTMLElement) => !el.closest('[hidden], [aria-hidden="true"]') &&
         el.getClientRects().length > 0
     const show = (enabled: boolean, declared?: HTMLButtonElement) => {
+        contentEl.classList.toggle('rudonium-body-with-footer',
+            !!contentEl.querySelector(':scope > .rudonium-dialog-footer, :scope > .rudonium-legacy-window-commands'))
         if (footer.hidden === enabled) footer.hidden = !enabled
         nameNativeClose(declared ?? (enabled ? exit : undefined))
     }

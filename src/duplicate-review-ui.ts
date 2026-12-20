@@ -128,19 +128,18 @@ class DuplicateReviewModal extends ReviewModal {
     }
 
     private footer(container: HTMLElement, checking: boolean): void {
-        const actions = container.createDiv()
-        actions.classList.add('rudonium-wrap-controls')
-        const recheck = actions.createEl('button', { text: this.t('Recheck', 'Проверить повторно'), cls: 'mod-cta', attr: { type: 'button' } })
+        const footer = container.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const recheck = footer.createEl('button', { text: this.t('Recheck', 'Проверить повторно'), cls: 'rudonium-audit-recheck', attr: { type: 'button' } })
         recheck.disabled = checking
         recheck.onclick = () => { if (!this.opening) void this.recheck() }
-        const footer = container.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         footer.createEl('button', { text: this.t('Close', 'Закрыть'),
             attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
     private renderScope(): void {
         this.contentEl.empty()
-        this.contentEl.createEl('p', { text: this.t(`Scope — ${this.options.scopeLabel}`, `Область проверки — ${this.options.scopeLabel}`) })
+        this.contentEl.createDiv({ cls: ['rudonium-audit-context', 'rudonium-wrap-anywhere'],
+            text: this.t(`Scope — ${this.options.scopeLabel}`, `Область проверки — ${this.options.scopeLabel}`) })
     }
 
     private async recheck(): Promise<void> {
@@ -184,12 +183,14 @@ class DuplicateReviewModal extends ReviewModal {
             for (const error of errors) list.createEl('li', { text: error })
         }
         if (count > 0) {
-            this.contentEl.createEl('p', {
+            const guide = this.contentEl.createEl('details', { cls: 'rudonium-audit-note' })
+            guide.createEl('summary', { text: t('How to resolve duplicate IDs', 'Как устранить повторы ID') })
+            guide.createEl('p', {
                 text: t('Keep the full card block and its ID in one source note. Replace each duplicate block with a link to that note. To keep a distinct card, remove its copied ID so that the next export can assign a new one. Recheck reads saved Markdown only.',
                     'Сохраните полный блок карточки и её ID в одной заметке. Замените копии блока ссылками на эту заметку. Чтобы оставить отдельную карточку, удалите у неё скопированный ID. При следующем экспорте ей будет назначен новый ID. Повторная проверка читает сохранённые файлы Markdown.'),
             })
 
-            const label = this.contentEl.createEl('label', { text: t('Anki note ID', 'ID записи Anki') })
+            const label = this.contentEl.createEl('label', { text: t('Anki note ID', 'ID записи Anki'), cls: 'rudonium-review-selector' })
             const select = label.createEl('select', { cls: 'dropdown' })
             select.classList.add('rudonium-duplicate-review-select')
             for (const conflict of conflicts) {
@@ -228,6 +229,7 @@ class DuplicateReviewModal extends ReviewModal {
         const exactDiffs = new Map(parsed.length === 2 ? fields.filter(({ key }) => differences.has(key)).map(({ key }) =>
             [key, differingText(parsed[0][key] ?? '', parsed[1][key] ?? '')] as const) : [])
         const showOptions = parsed.some(entry => Boolean(entry.options))
+        const ordered = [...fields].sort((a, b) => Number(differences.has(b.key)) - Number(differences.has(a.key)))
         if (parsed.length > 1 && parsed.length === occurrences.length && differences.size === 0) {
             container.createEl('p', { text: t('The displayed fields match.', 'Показанные поля совпадают.') })
         }
@@ -239,15 +241,16 @@ class DuplicateReviewModal extends ReviewModal {
         for (const occurrence of occurrences) {
             const card = grid.createEl('section')
             card.classList.add('rudonium-duplicate-review-card')
-            const heading = card.createEl('h3', { text: occurrence.path })
+            const header = card.createDiv({ cls: ['rudonium-duplicate-source', 'rudonium-audit-line'] })
+            const heading = header.createEl('h3', { text: occurrence.path })
             heading.classList.add('rudonium-duplicate-review-heading')
-            card.createDiv({ text: t(`Line ${occurrence.line}`, `Строка ${occurrence.line}`), cls: 'setting-item-description' })
+            header.createSpan({ text: t(`Line ${occurrence.line}`, `Строка ${occurrence.line}`), cls: 'rudonium-audit-meta' })
 
             if (occurrence.front === undefined || occurrence.back === undefined) {
                 this.renderPreview(card, occurrence.preview)
             } else {
                 const list = card.createEl('dl')
-                for (const { key, label: [en, ru] } of fields) {
+                for (const { key, label: [en, ru] } of ordered) {
                     if (key === 'options' && !showOptions) continue
                     const changed = differences.has(key)
                     const label = t(en, ru)
@@ -276,7 +279,7 @@ class DuplicateReviewModal extends ReviewModal {
                 this.renderPreview(details, occurrence.preview, false)
             }
 
-            const open = card.createEl('button', { text: t('Open at line', 'Перейти к строке'), attr: {
+            const open = header.createEl('button', { text: t('Open at line', 'Перейти к строке'), attr: {
                 type: 'button', 'aria-label': t(`Open ${occurrence.path} at line ${occurrence.line}`,
                     `Открыть ${occurrence.path} на строке ${occurrence.line}`),
             } })

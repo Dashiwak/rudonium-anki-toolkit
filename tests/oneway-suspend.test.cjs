@@ -19,6 +19,7 @@ function noticeFragment() {
             return child
         },
         createDiv(options) { return this.createEl('div', options) },
+        createSpan(options) { return this.createEl('span', options) },
         findClass(name) {
             if (this.classList.contains(name)) return this
             for (const child of this.children) {
@@ -336,12 +337,12 @@ test('a concurrent export error stays visible alongside permitted skips and the 
     assert.deepEqual(Array.from(audits[0].decks), ['Language::English'])
 })
 
-test('ordinary export after updating the parser rechecks files from the 0.16.12 index exactly once', async () => {
+test('ordinary export after updating the parser rechecks files from the 0.17.0 index exactly once', async () => {
     const h = await fixture(), first = h.plugin()
     assert.equal(await h.scan(first), 'completed')
     const indexPath = [...h.journal.keys()].find(path => path.endsWith('fast-scan-index.json'))
     const savedIndex = JSON.parse(h.journal.get(indexPath))
-    savedIndex.version = 14
+    savedIndex.version = 15
     h.journal.set(indexPath, JSON.stringify(savedIndex))
 
     const restarted = h.plugin()
@@ -349,7 +350,7 @@ test('ordinary export after updating the parser rechecks files from the 0.16.12 
     h.reads.length = 0
     assert.equal(await h.scan(restarted), 'completed')
     assert.ok(h.reads.includes(h.plain.path), 'the old parser cached this file as unchanged')
-    assert.ok(JSON.parse(h.journal.get(indexPath)).version > 14)
+    assert.ok(JSON.parse(h.journal.get(indexPath)).version > 15)
 
     h.reads.length = 0
     assert.equal(await h.scan(restarted), 'completed')
@@ -1149,4 +1150,16 @@ test('one-way review and paused or standalone audit classify a damaged strict se
         assert.equal(h.plain.text, content)
         assert.deepEqual(h.written, [[701, 801]])
     }
+})
+
+test('closing the prompt stops before writes and replaces the normal export report with a single acknowledgement', async () => {
+    const h = await fixture(false, ['Front','Back'], false, (_notes, report, file) => {
+        report(file.path, 'notesInfo did not return field Back of note 9')
+    }, true, async (_app, _cards, _t, _audit, _syntax, actions) => {
+        actions.onCancelByClose('Sync cancelled.')
+        return false
+    })
+    assert.equal(await h.scan(h.plugin()), 'stopped')
+    assert.deepEqual(h.written, [])
+    assert.deepEqual(h.notices, ['Sync cancelled.'])
 })

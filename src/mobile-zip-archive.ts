@@ -87,7 +87,7 @@ export function validateMobileZipPath(name: string, directory = false): string {
 
 export function isSupportedMobileZipPath(path: string): boolean {
     return !path.split('/').some(part => part.startsWith('.') || part === '__MACOSX') &&
-        /\.(?:md|jpe?g|png|gif|webp|avif|svg|bmp|ico|tiff?|heic|heif|apng|mp3|wav|ogg|opus|m4a|aac|flac|mp4|webm|mov|pdf)$/iu.test(path)
+        /\.(?:md|jpe?g|png|gif|webp|avif|svg|bmp|ico|tiff?|heic|heif|apng|mp3|wav|ogg|oga|opus|wma|m4a|aac|flac|mp4|webm|mov|pdf)$/iu.test(path)
 }
 export const isSupportedMobilePath = isSupportedMobileZipPath
 

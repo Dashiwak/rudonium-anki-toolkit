@@ -72,23 +72,22 @@ export function openFrozenFields(plugin: MyPlugin): void {
     }(plugin.app)
     installModalLayout(modal, t)
     modal.titleEl.setText(t('Shared fields in this note', 'Общие поля этой заметки'))
-    modal.contentEl.createEl('p', { text: page ? t(
-        'Shared fields on this page are sent from Markdown in both sync modes.',
-        'В обоих режимах значения общих полей этой страницы берутся из Markdown.') : t(
-        'During export these values are appended to the corresponding fields of every note of this type in this file.',
-        'При экспорте общие значения добавляются к соответствующим полям каждой записи этого типа в файле.') })
-    if (!page && plugin.settings.BIDIRECTIONAL_SYNC === true) modal.contentEl.createEl('p', { text: t(
-        'Use regular export for shared text. If Front or Back includes a shared value, two-way sync skips editing the card’s text.',
-        'Общий текст передаётся обычным экспортом. Если он добавлен к Front или Back, двусторонняя синхронизация пропускает изменение текста этой карточки.') })
-    const fileLabel = modal.contentEl.createEl('p', { text: file.path })
-    fileLabel.addClass('setting-item-description')
-    const model = modal.contentEl.createEl('label', { text: t('Note type ', 'Тип записи ') }).createEl('select')
+    modal.contentEl.createEl('p', { text: file.path, cls: 'rudonium-form-context' })
+    const model = modal.contentEl.createEl('label', { cls: 'rudonium-form-label', text: t('Anki note type', 'Тип записи Anki') }).createEl('select')
     for (const name of modelNames) model.createEl('option', { text: name, value: name })
+    if (!page && plugin.settings.BIDIRECTIONAL_SYNC === true) modal.contentEl.createEl('p', { cls: 'rudonium-form-warning', text: t(
+        'Use regular export for shared text. Two-way sync skips text edits when Front or Back contains a shared value.',
+        'Если в Front или Back есть общее значение, двусторонняя синхронизация пропускает правки текста. Используйте обычный экспорт.') })
+    else modal.contentEl.createEl('p', { cls: 'rudonium-form-context', text: page ? t(
+        'Shared fields on this page come from Markdown in both sync modes.',
+        'В обоих режимах общие поля страницы берутся из Markdown.') : t(
+        'Export appends these values to every note of this type in this file.',
+        'При экспорте значения добавятся к полям всех записей этого типа в файле.') })
     const modelHint = modal.contentEl.createEl('small', { text: t('Save or cancel these changes before choosing another note type.',
         'Сохраните или отмените изменения перед выбором другого типа записи.') })
     const list = modal.contentEl.createDiv()
     const add = modal.contentEl.createEl('button', { text: t('+ Add field', '+ Добавить поле') })
-    const preview = modal.contentEl.createEl('pre', { attr: { 'aria-label': t('Markdown preview', 'Предпросмотр Markdown') } })
+    const preview = modal.contentEl.createEl('pre', { cls: 'rudonium-fields-output', attr: { 'aria-label': t('Markdown preview', 'Предпросмотр Markdown') } })
     const status = modal.contentEl.createEl('p', { attr: { role: 'status' } })
     const actions = modal.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
     const apply = actions.createEl('button', { cls: 'mod-cta', text: t('Save in note', 'Сохранить в заметке') })

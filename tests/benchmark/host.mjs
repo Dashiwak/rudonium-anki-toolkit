@@ -95,27 +95,28 @@ export class AllFile {
                 this.auditNoteRanges?.push([start, end])
             }
         }
-        if (host.expressions.Basic) {
+        const modelName = host.regexpModel ?? 'Basic'
+        if (host.expressions[modelName]) {
             // Mirror stock search with/without a Tags row and ID, using the plugin's real isolated worker.
-            // These fixtures contain only Basic, no YAML, no tags and no HTML field formatting.
+            // These fixtures use one regexp model, no YAML, no tags and no HTML field formatting.
             const { ankiIdRegexpSource, matchCustomRegexps, customRegexpKey } = host.runtime
             const patterns = []
             for (const id of [true, false]) for (const tags of [true, false]) {
                 const tagPart = tags ? String.raw`\r?\nTags: ([^\r\n]+)` : ''
                 const idPart = id ? String.raw`\r?\n` + ankiIdRegexpSource : ''
-                patterns.push({ source: host.runtime.cardRegexpWithSuffix(host.expressions.Basic, tagPart, idPart), flags: 'gm', label: 'Basic' })
+                patterns.push({ source: host.runtime.cardRegexpWithSuffix(host.expressions[modelName], tagPart, idPart), flags: 'gm', label: modelName })
             }
             host.metrics.regexpFiles++
             const matches = await matchCustomRegexps(this.original_file, patterns, options)
             const withId = matches.get(customRegexpKey(patterns[1]))
-            assert.equal(withId.length, this.original_file.split('<!--ID:').length - 1)
+            assert.equal(withId.length, host.expectedRegexpCount?.(this.original_file) ?? (this.original_file.split('<!--ID:').length - 1))
             if (host.plain || host.includeUnclaimedRegex) {
                 if (!host.includeUnclaimedRegex) assert.equal(this.linkedBullets.length, 0)
                 for (const match of withId) {
                     if (host.includeUnclaimedRegex && this.linkedBullets.some(card => card.start === match.index)) continue
                     const fields = host.capturedFields ?? ['Front', 'Back']
                     const identifier = Number(match.at(-1))
-                    const note = { modelName: 'Basic', deckName: 'Knowledge', tags: [],
+                    const note = { modelName, deckName: 'Knowledge', tags: [],
                         fields: Object.fromEntries(fields.map((name, i) =>
                             [name, (i < match.length - 2 ? match[i + 1] ?? '' : '').replace(/\r\n|\n/g, '<br>')])) }
                     host.decorateRegexNote?.(note)

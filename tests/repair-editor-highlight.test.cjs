@@ -34,7 +34,20 @@ class DomNode {
             this.children.push(child)
         }
     }
-    insertBefore(child, reference) { this.children.splice(this.children.indexOf(reference), 0, child); child.parent = this }
+    createEl(tag, options = {}) {
+        const node = this.ownerDocument.createElement(tag)
+        node.textContent = options.text
+        for (const [key, value] of Object.entries(options.attr ?? {})) node.setAttribute(key, value)
+        this.append(node)
+        return node
+    }
+    createSpan(options) { return this.createEl('span', options) }
+    empty() { this.children = [] }
+    insertBefore(child, reference) {
+        this.children = this.children.filter(item => item !== child)
+        this.children.splice(this.children.indexOf(reference), 0, child)
+        child.parent = this
+    }
     replaceChildren(fragment) { this.children = []; this.append(fragment) }
     setAttribute(name, value) { this.attributes[name] = value }
     addEventListener(event, listener) { this.events[event] = listener }

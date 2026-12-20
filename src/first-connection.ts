@@ -16,15 +16,19 @@ import { installModalLayout } from './modal-layout'
 import { confirmDialog } from './dialog-confirmation'
 import { addStatusIcon, showStatusNotice } from './status-notice'
 import { rememberGroup, saveSettingsLayout } from './settings-layout'
-import { readNoteTypeSchema, updatedChoices } from './note-type-refresh'
+import { readNoteTypeSchema, transferDraft, transferModelIds, updatedChoices } from './note-type-refresh'
 import { auditRead } from './sync-audit'
 import { uiDiagnostic, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { documentationBaseUrl } from './plugin-identity'
 import { renderQuickStartNoteTypeRules } from './note-type-rule-ui'
-import { applyRuleSettings, configuredModels, needsFormatSetup } from './note-type-rules'
+import { applyRuleSettings, configuredModels, needsFormatSetup, withRule, ruleProblem, readRule, ruleSetProblem } from './note-type-rules'
 import { reviewRuleChanges } from './rule-lifecycle'
-import type { RuleSettings } from './note-type-rules'
+import type { RuleSettings, TransferredRule } from './note-type-rules'
+import { readStudyEvidence, sameStudyModel, studyRenames, rebindStudyRule } from './study-detection'
+import type { StudyEvidence } from './study-detection'
+import { studyExpression, studyRule } from './study-rules'
+import type { StudyKind } from './study-rules'
 
 export interface FirstConnectionSchema {
     names: string[]
@@ -47,6 +51,17 @@ export interface ProfileSetup {
 }
 
 interface SetupDraft {
+    dismissStartup?: boolean
+    matchDialog?: Modal
+    transferIds?: Record<string, number>
+    checkedRules?: RuleSettings
+    offerDefaults?: boolean
+    recommendations?: Map<StudyKind, string[]>
+    study?: {
+        initial: RuleSettings
+        evidence: StudyEvidence
+        options: Map<StudyKind, string[]>
+    }
     // A draft can outlive a profile switch. Its original inputs are checked under
     // the scan lock before we store either the outgoing or the incoming settings.
     originalOwner?: string
@@ -167,9 +182,9 @@ export async function verifyFirstConnection(connection: Connection, deck: string
 
 function ruleSnapshot(settings: RuleSettings): RuleSettings {
     const { CUSTOM_REGEXPS, INACTIVE_CUSTOM_REGEXPS, FILE_LINK_FIELDS, CONTEXT_FIELDS,
-        NOTE_TYPE_RULE_NAMES, NOTE_TYPE_RULE_MODELS, REGEXP_WIZARD_FIELDS } = settings
+        RULE_TRANSFER, NOTE_TYPE_RULE_NAMES, NOTE_TYPE_RULE_MODELS, REGEXP_WIZARD_FIELDS, MARKDOWN_RULES, STUDY_BINDINGS } = settings
     return structuredClone({ CUSTOM_REGEXPS, INACTIVE_CUSTOM_REGEXPS, FILE_LINK_FIELDS, CONTEXT_FIELDS,
-        NOTE_TYPE_RULE_NAMES, NOTE_TYPE_RULE_MODELS, REGEXP_WIZARD_FIELDS })
+        RULE_TRANSFER, NOTE_TYPE_RULE_NAMES, NOTE_TYPE_RULE_MODELS, REGEXP_WIZARD_FIELDS, MARKDOWN_RULES, STUDY_BINDINGS })
 }
 
 /** Live settings are authoritative for their owner, including edits outside Quick Start.
@@ -197,6 +212,289 @@ function choicesFor(settings: MyPlugin['settings'], profile: string): ProfileSet
     return { deck: 'Default', rules: ruleSnapshot({ CUSTOM_REGEXPS: {}, FILE_LINK_FIELDS: {}, CONTEXT_FIELDS: {} }) }
 }
 
+// The common rule list owns all committed formats. These choices exist only in this modal's draft.
+const studyKinds: StudyKind[] = ['basic', 'reverse', 'cloze', 'image']
+
+function canOfferStarters(plugin: MyPlugin, profile: string, rules: RuleSettings): boolean {
+    const settings = plugin.settings
+    // A previous decision to skip or delete all four rules is also a saved configuration.
+    if (settings.UPSTREAM_REVIEW_PENDING || rules.RULE_TRANSFER || Object.hasOwn(settings.ANKI_PROFILE_SETUPS ?? {}, profile) || rules.NOTE_TYPE_RULE_MODELS?.length ||
+        rules.MARKDOWN_RULES?.length || [rules.CUSTOM_REGEXPS, rules.INACTIVE_CUSTOM_REGEXPS, rules.FILE_LINK_FIELDS,
+            rules.CONTEXT_FIELDS, rules.REGEXP_WIZARD_FIELDS, rules.NOTE_TYPE_RULE_NAMES, rules.STUDY_BINDINGS]
+            .some(map => Object.keys(map ?? {}).length)) return false
+    const owner = setupOwner(settings)
+    if (owner && owner !== profile) return true
+    return hasUnownedAnkiSetup(plugin) && needsFormatSetup(settings, plugin.fields_dict) &&
+        !Object.keys(plugin.fields_dict ?? {}).length && !settings.PAGE_MODEL && !settings.BIDIRECTIONAL_FIELDS?.length
+}
+
+function starterRule(before: RuleSettings, evidence: StudyEvidence, model: string, connection: Connection, t: UiText) {
+    // The draft can change while a suggestion is open. Never replace a manually assigned format.
+    if (configuredModels(before, connection.fields).includes(model) ||
+        before.RULE_TRANSFER?.held.some(item => item.model === model) ||
+        Object.hasOwn(before.INACTIVE_CUSTOM_REGEXPS ?? {}, model)) return
+    const rule = { model, expression: studyExpression(evidence[model].kind), file: '', context: '' }
+    if (!ruleProblem(before, connection.fields, rule, t)) return rule
+}
+
+function addStarter(before: RuleSettings, evidence: StudyEvidence, model: string, connection: Connection, t: UiText): RuleSettings {
+    const candidate = evidence[model]
+    const rule = starterRule(before, evidence, model, connection, t)
+    if (!rule) return before
+    const updated = withRule(before, rule, false, candidate.fields.slice(0, 2))
+    if (candidate.id !== undefined) updated.STUDY_BINDINGS = {
+        ...updated.STUDY_BINDINGS, [model]: { id: candidate.id, kind: candidate.kind, fields: candidate.fields.slice() },
+    }
+    return ruleSetProblem(updated, t) ? before : updated
+}
+
+async function prepareStudyDraft(plugin: MyPlugin, connection: Connection, draft: SetupDraft, signal: AbortSignal): Promise<void> {
+    const fresh = canOfferStarters(plugin, connection.profile, draft.rules)
+    const missing = Object.keys(draft.rules.STUDY_BINDINGS ?? {}).some(model => !Object.hasOwn(connection.fields, model))
+    if (!fresh && !missing && !plugin.settings.UPSTREAM_REVIEW_PENDING) return
+    let evidence: StudyEvidence
+    try {
+        evidence = await readStudyEvidence(connection.fields, signal)
+    } catch (error) {
+        // With an older bridge keep manual setup usable. Never fall back to the first model.
+        signal.throwIfAborted()
+        evidence = {}
+    }
+    signal.throwIfAborted()
+    await checkPinnedAnkiProfile(connection.profile, signal)
+    const options = new Map<StudyKind, string[]>()
+    if (fresh) for (const kind of studyKinds) {
+        const models = Object.keys(evidence).filter(name => evidence[name].kind === kind)
+        if (models.length === 1 && evidence[models[0]].id !== undefined) {
+            draft.rules = addStarter(draft.rules, evidence, models[0], connection, uiFor(plugin.settings))
+        } else if (models.length) options.set(kind, models)
+    }
+    if (plugin.settings.UPSTREAM_REVIEW_PENDING) {
+        draft.recommendations = new Map()
+        for (const kind of studyKinds) {
+            const candidates = Object.keys(evidence).filter(name => evidence[name].kind === kind &&
+                starterRule(draft.rules, evidence, name, connection, uiFor(plugin.settings)))
+            if (candidates.length) draft.recommendations.set(kind, candidates)
+        }
+    }
+    draft.study = { initial: draft.rules, evidence, options }
+}
+
+/** Changes are applied only to the per-profile draft. Closing the parent
+ * or leaving an unresolved match never modifies the previous settings. */
+function matchTransferRule(plugin: MyPlugin, item: TransferredRule, draft: SetupDraft, connection: Connection,
+    t: UiText, rerender: () => void): void {
+    const before = draft.rules
+    const used = new Set(configuredModels(before, connection.fields))
+    const available = connection.names.filter(name => !used.has(name) &&
+        !Object.hasOwn(before.STUDY_BINDINGS ?? {}, name) &&
+        !before.RULE_TRANSFER?.held.some(other => other !== item && other.model === name && name !== item.model))
+    class MatchDialog extends Modal {
+        onOpen(): void {
+            this.titleEl.setText(t('Match note type', 'Сопоставить тип записи'))
+            installModalLayout(this, t)
+            const body = this.contentEl
+            body.createEl('p', {text: item.model + ' · ' + connection.profile, cls:'setting-item-description'})
+            const original = body.createEl('details', {cls:'rudonium-transfer-original'})
+            original.createEl('summary', {text:t('Original rule','Исходное правило')})
+            original.createEl('pre', { text: item.expression || [plugin.settings.Syntax?.['Begin Note'] || 'START',
+                plugin.settings.Syntax?.['End Note'] || 'END'].join(' / ') })
+            original.createEl('p', {text:item.fields.join(' · ')})
+            const label = body.createEl('label', {cls:'rudonium-transfer-target', text:t('Anki note type', 'Тип записи в Anki')})
+            const list = label.createEl('select')
+            list.createEl('option', {value:'',text:t('Choose a type…','Выберите тип…')})
+            for (const name of available) list.createEl('option', {value:name, text:name})
+            list.value = available.includes(item.model) ? item.model : ''
+            const fields = body.createDiv({cls:'rudonium-transfer-fields'})
+            const warning = body.createEl('p',{attr:{role:'status'},cls:'rudonium-transfer-message'})
+            const footer = body.createDiv({cls:['modal-button-container','rudonium-dialog-footer']})
+            const apply = footer.createEl('button',{text:t('Match','Сопоставить'),cls:'mod-cta'})
+            footer.createEl('button',{text:t('Keep disabled','Оставить отключённым'),
+                attr:{'data-rudonium-close-action':'true'}}).onclick=()=>this.close()
+            const display = () => {
+                const model = list.value
+                fields.empty()
+                apply.disabled = true
+                warning.setText('')
+                if (!available.includes(model)) {
+                    warning.setText(used.has(item.model) ? t('This type already has a rule. Choose a free type.',
+                        'У этого типа уже есть правило. Выберите свободный тип.') :
+                        t('Select the corresponding Anki type.', 'Укажите подходящий тип Anki.'))
+                    return
+                }
+                const names = connection.fields[model]
+                const line = (role: string, oldName: string) => {
+                    const row = fields.createDiv({cls:'rudonium-transfer-line'})
+                    row.createSpan({text:role})
+                    row.createSpan({text:oldName || '—'})
+                    return row
+                }
+                line(t('Role','Назначение'), t('Previous','Раньше')).createSpan({text:t('In Anki','В Anki')})
+                line(t('Card','Карточка'),item.fields.slice(0,2).join(', ')).createSpan({text:names.slice(0,2).join(', ')})
+                const field = (role: string, oldName: string) => {
+                    const choice = line(role,oldName).createEl('select',{attr:{'aria-label':role}})
+                    choice.createEl('option',{value:'',text:t('Choose field…','Выберите поле…')})
+                    choice.createEl('option',{value:'-1',text:t('No field','Без поля')})
+                    names.forEach((name,index) => choice.createEl('option',{value:String(index),text:name}))
+                    const index = names.indexOf(oldName)
+                    choice.value = oldName && index < 0 ? '' : String(index)
+                    choice.onchange = () => check()
+                    return choice
+                }
+                const file = field(t('File link','Ссылка на файл'),item.file)
+                const context = field(t('Context','Контекст'),item.context)
+                const check = () => {
+                    apply.disabled=true
+                    if (!file.value || !context.value) {
+                        warning.setText(t('Choose a replacement or explicitly select No field.',
+                            'Выберите замену или укажите «Без поля».'))
+                        return
+                    }
+                    const rule = {model, name:item.name, expression:item.expression,
+                        file:names[Number(file.value)] ?? '',context:names[Number(context.value)] ?? ''}
+                    const problem = ruleProblem(before, connection.fields, rule, t)
+                    if (problem) { warning.setText(problem); return }
+                    warning.setText(t('The original rule is retained. Save Quick Start to finish.',
+                        'Исходное правило сохранится. Для завершения сохраните настройки быстрого старта.'))
+                    apply.disabled=false
+                    return rule
+                }
+                apply.onclick = () => {
+                    const rule = check()
+                    if (!rule || before !== draft.rules || draft.matchDialog !== this || !before.RULE_TRANSFER) return
+                    const next = withRule(before,rule)
+                    const state = next.RULE_TRANSFER!
+                    state.held = before.RULE_TRANSFER.held.filter(other => other !== item)
+                    const id = draft.transferIds && Object.hasOwn(draft.transferIds,model) ? draft.transferIds[model] : undefined
+                    state.bound = {...state.bound,[model]:{fields:[...names],id}}
+                    if (next.INACTIVE_CUSTOM_REGEXPS[item.model] === item.expression) delete next.INACTIVE_CUSTOM_REGEXPS[item.model]
+                    const issue = ruleSetProblem(next,t)
+                    if (issue) { warning.setText(issue); return }
+                    draft.rules = next
+                    this.close()
+                    rerender()
+                }
+                check()
+            }
+            list.onchange = display
+            display()
+        }
+        onClose(): void {
+            if (draft.matchDialog === this) draft.matchDialog = undefined
+            this.contentEl.empty()
+        }
+    }
+    draft.matchDialog?.close()
+    draft.matchDialog = new MatchDialog(plugin.app)
+    draft.matchDialog.open()
+}
+
+function renderTransferRows(plugin: MyPlugin, list: HTMLElement, rerender: () => void, draft: SetupDraft, connection: Connection, t: UiText): boolean {
+    const state = draft.rules.RULE_TRANSFER
+    if (!state) return false
+    if (state.held.length) {
+        list.createEl('strong',{text:t('Needs matching','Требуют сопоставления'),cls:'rudonium-transfer-heading'})
+        for (const item of state.held) {
+            const row = list.createDiv({cls:'rudonium-transfer-held'})
+            row.createEl('strong',{text:item.model})
+            const changed = [item.file,item.context].filter(name => name && !connection.fields[item.model]?.includes?.(name))
+            row.createSpan({text:changed.length ? changed.join(', ') : t('Disabled','Отключено'),cls:'setting-item-description'})
+            row.createEl('button',{text:t('Match…','Сопоставить…'),attr:{type:'button'}}).onclick =
+                () => matchTransferRule(plugin,item,draft,connection,t,rerender)
+        }
+    }
+    if (draft.recommendations && draft.study) {
+        const label = list.createEl('label',{cls:'rudonium-transfer-offer'})
+        const box = label.createEl('input',{attr:{type:'checkbox'}})
+        box.checked = !!draft.offerDefaults
+        box.disabled = !draft.recommendations.size
+        label.createSpan({text:t('Add Rudonium default rules','Добавить стандартные правила Rudonium')})
+        box.onchange = () => {
+            if (!draft.study || !draft.recommendations) return
+            draft.offerDefaults = box.checked
+            draft.study.options = box.checked ? new Map(draft.recommendations) : new Map()
+            rerender()
+        }
+        list.createEl('small',{text:t('Only free types and separators are offered.',
+            'Доступны только свободные типы и разделители.'), cls:'setting-item-description'})
+    }
+    return !!state.held.length || !!draft.recommendations
+}
+
+function pendingStudyRows(plugin: MyPlugin, list: HTMLElement, rerender: () => void, draft: SetupDraft, connection: Connection, t: UiText): boolean {
+    const held = renderTransferRows(plugin, list, rerender, draft, connection, t)
+    if (!draft.study) return held
+    const { options, evidence } = draft.study
+    const labels: Record<StudyKind, string> = {
+        basic: t('Question :: Answer', 'Вопрос :: Ответ'), reverse: t('Word ::: Translation', 'Слово ::: Перевод'),
+        cloze: t('Text gaps · Cloze', 'Пропуски в тексте · Cloze'), image: t('Image masks', 'Маски на изображении'),
+    }
+    let shown = held
+    for (const [kind, models] of options) {
+        const inUse = Object.values(draft.rules.CUSTOM_REGEXPS ?? {}).some(expression => studyRule(expression)?.kind === kind)
+        if (inUse) continue
+        const candidates = models.filter(name => starterRule(draft.rules, evidence, name, connection, t))
+        if (!candidates.length) continue
+        shown = true
+        const row = list.createDiv({ cls: 'rudonium-study-suggestion' })
+        const select = row.createEl('select', { attr: { 'aria-label': t('Choose a note type', 'Выбрать тип записи') + ' · ' + labels[kind] } })
+        select.createEl('option', { text: t('Choose type…', 'Выбрать тип…'), value: '' })
+        for (const name of candidates) select.createEl('option', { text: name, value: name })
+        select.value = ''
+        select.onchange = () => {
+            if (!candidates.includes(select.value) || !options.has(kind)) return
+            draft.rules = addStarter(draft.rules, evidence, select.value, connection, t)
+            options.delete(kind)
+            rerender()
+        }
+        row.createSpan({ text: labels[kind], cls: 'rudonium-legacy-format' })
+        const skip = row.createEl('button', { text: t('Skip', 'Пропустить'), attr: { type: 'button' } })
+        skip.onclick = () => { options.delete(kind); rerender() }
+        row.createEl('small', { text: candidates.some(name => evidence[name].id === undefined) ?
+            t('Anki did not return model IDs. Choose a type manually.', 'Anki не передала ID типов. Выберите тип вручную.') :
+            t('Choose a compatible Anki type or skip this rule.', 'Выберите подходящий тип Anki или пропустите правило.') })
+    }
+    for (const [from, to] of studyRenames(draft.rules, connection.fields, evidence)) {
+        const renamed = rebindStudyRule(draft.rules, from, to)
+        if (ruleProblem(renamed, connection.fields, readRule(renamed, to), t) || ruleSetProblem(renamed, t)) continue
+        shown = true
+        const row = list.createDiv({ cls: 'rudonium-study-suggestion is-rename' })
+        row.createSpan({ text: t('Renamed in Anki', 'Переименовано в Anki') })
+        row.createEl('strong', { text: from + ' → ' + to })
+        const accept = row.createEl('button', { text: t('Use new name', 'Привязать'), attr: { type: 'button' } })
+        accept.onclick = () => {
+            draft.rules = renamed
+            rerender()
+        }
+        row.createEl('small', { text: t('The model ID, fields and template match. Check the sync preview after saving.',
+            'ID типа, поля и шаблон совпадают. После сохранения проверьте предпросмотр синхронизации.') })
+    }
+    return shown
+}
+
+async function verifyStudyChoice(draft: SetupDraft, connection: Connection, signal: AbortSignal, t: UiText): Promise<void> {
+    const { rules } = draft
+    // Include inactive rules about to be restored after a model reappears.
+    const options = (name: string) => studyRule(rules.CUSTOM_REGEXPS?.[name] || rules.INACTIVE_CUSTOM_REGEXPS?.[name] || '')
+    const names = connection.names.filter(name =>
+        (Object.hasOwn(rules.STUDY_BINDINGS ?? {}, name) || Object.hasOwn(draft.study?.evidence ?? {}, name)) && !!options(name))
+    if (!names.length) return
+    const current = await checkedAnkiRead(connection.profile, signal, () =>
+        readStudyEvidence(Object.fromEntries(names.map(name => [name, connection.fields[name]])), signal))
+    for (const name of names) {
+        const actual = Object.hasOwn(current, name) ? current[name] : undefined
+        const bound = rules.STUDY_BINDINGS?.[name]
+        if (rules.CUSTOM_REGEXPS?.[name]) {
+            const problem = ruleProblem(rules, connection.fields, readRule(rules, name), t)
+            if (problem) throw new Error(name + ' · ' + problem)
+        }
+        if (!actual || actual.kind !== options(name)?.kind ||
+            bound && !sameStudyModel(bound, actual)) throw new ConnectionChanged(
+            'The note type or template changed. Review the rule for ' + name + '.',
+            'Изменился тип записи или шаблон. Проверьте правило для «' + name + '».')
+    }
+}
+
 type Save = (connection: Connection, draft: SetupDraft, signal: AbortSignal) => Promise<void>
 type Status = 'checking' | 'offline' | 'problem' | 'connected'
 
@@ -215,21 +513,24 @@ class FirstConnectionModal extends Modal {
     private prompting = false
     private writing = false
     private receipt?: string
+    private dismissStartup: boolean
     private receiptWarning = false
     private readonly lifetime = new AbortController()
 
     constructor(private readonly plugin: MyPlugin, private readonly t: UiText, private readonly save: Save) {
         super(plugin.app)
+        this.dismissStartup = plugin.settings.QUICK_START_STATUS === 'dismissed'
     }
 
     private get collectionDraftChanged(): boolean {
         return !!this.draft && (this.draft.deck !== this.initialDeck ||
-            JSON.stringify(this.draft.rules) !== JSON.stringify(this.draft.originalRules))
+            JSON.stringify(this.draft.rules) !== JSON.stringify(this.draft.study?.initial ?? this.draft.checkedRules ?? this.draft.originalRules))
     }
 
     close(): void {
         if (this.writing || this.openingProfile || this.prompting || this.closed) return
-        if (this.receipt !== undefined || !this.collectionDraftChanged) { this.dispose(); return }
+        const preferenceChanged = this.dismissStartup !== (this.plugin.settings.QUICK_START_STATUS === 'dismissed')
+        if (this.receipt !== undefined || (!this.collectionDraftChanged && !preferenceChanged)) { this.dispose(); return }
         void this.confirmLoss(false).then(accepted => { if (accepted) this.dispose() })
     }
 
@@ -245,7 +546,7 @@ class FirstConnectionModal extends Modal {
                     : t('Discard Quick Start changes?', 'Отменить изменения быстрого старта?'),
                 message: switching ? t('Choosing a different collection will discard the deck and rule edits for this profile.',
                     'При выборе другой коллекции несохранённые изменения колоды и правил этого профиля будут потеряны.')
-                    : t('The deck and rules are saved together.', 'Колода и правила сохраняются вместе.'),
+                    : t('The deck, rules and startup preference are saved together.', 'Колода, правила и настройка запуска сохраняются вместе.'),
                 accept: switching ? t('Choose profile', 'Выбрать профиль') : t('Discard changes', 'Не сохранять'),
                 cancel: t('Keep editing', 'Продолжить редактирование'), destructive: true, signal: this.lifetime.signal,
             })
@@ -264,6 +565,7 @@ class FirstConnectionModal extends Modal {
         this.closed = true
         this.lifetime.abort()
         this.controller?.abort()
+        this.draft?.matchDialog?.close()
         this.closeRuleEditor?.()
         saveSettingsLayout(this.contentEl, this.plugin)
         if (running.get(this.plugin) === this) running.delete(this.plugin)
@@ -316,6 +618,8 @@ class FirstConnectionModal extends Modal {
                 finally { this.openingProfile = undefined }
             }
             const firstSetup = !switchTo && !this.connection && this.plugin.settings.QUICK_START_STATUS === 'pending' &&
+                !this.plugin.settings.UPSTREAM_REVIEW_PENDING && !Object.keys(this.plugin.fields_dict ?? {}).length &&
+                !Object.keys(this.plugin.settings.CUSTOM_REGEXPS ?? {}).length &&
                 !this.plugin.settings.EXPECTED_ANKI_PROFILE && hasUnownedAnkiSetup(this.plugin)
             const connection = await inspectFirstConnection(signal, firstSetup
                 ? name => connectAnkiProfileSelection(this.plugin, name, signal, true) : undefined)
@@ -341,8 +645,29 @@ class FirstConnectionModal extends Modal {
             if (!sameCollection || existing.originalDeck !== choice.deck || !connection.decks.includes(this.initialDeck)) {
                 this.initialDeck = deck
             }
-            this.draft = { deck, originalDeck: choice.deck, originalOwner: owner,
+            const next: SetupDraft = { deck, originalDeck: choice.deck, originalOwner: owner,
                 rules: reuseRules ? existing.rules : rules, originalRules: reuseRules ? existing.originalRules : rules }
+            if (reuseRules) {
+                next.study = existing.study
+                next.checkedRules = existing.checkedRules
+                next.transferIds = existing.transferIds
+                next.offerDefaults = existing.offerDefaults
+                next.recommendations = existing.recommendations
+            } else {
+                const previous = owner && owner !== connection.profile ? {} : this.plugin.fields_dict ?? {}
+                const imported = !!settings.UPSTREAM_REVIEW_PENDING
+                if (imported || rules.RULE_TRANSFER || Object.keys(rules.INACTIVE_CUSTOM_REGEXPS ?? {}).length ||
+                    Object.keys(previous).some(k => !Object.hasOwn(connection.fields,k) ||
+                        JSON.stringify(previous[k]) !== JSON.stringify(connection.fields[k]))) {
+                    const ids = await checkedAnkiRead(connection.profile, signal, () => transferModelIds(signal))
+                    next.rules = transferDraft(rules, previous, connection.fields, ids, imported)
+                    if (next.rules.RULE_TRANSFER) next.transferIds = ids
+                    next.checkedRules = next.rules
+                }
+                await prepareStudyDraft(this.plugin, connection, next, signal)
+            }
+            if (signal.aborted) return
+            this.draft = next
             if (existing && ((!reuseRules && existing.rules !== existing.originalRules) ||
                 (existing.deck !== existing.originalDeck && deck !== existing.deck))) {
                 this.message = this.t('The profile or its settings changed. Review the current deck and rules.',
@@ -359,7 +684,7 @@ class FirstConnectionModal extends Modal {
 
     private renderProfileChoice(parent: HTMLElement, connection: Connection): void {
         const { t } = this
-        const row = parent.createEl('label', { cls: 'rudonium-quick-profile' })
+        const row = parent.createDiv({ cls: 'rudonium-quick-profile' })
         row.createSpan({ text: t('Anki profile', 'Профиль Anki'), cls: 'rudonium-profile-label' })
         if (!connection.profiles) {
             row.createEl('strong', { text: connection.profile })
@@ -369,6 +694,7 @@ class FirstConnectionModal extends Modal {
         const list = row.createEl('select', { cls: 'rudonium-profile-select', attr: { 'aria-label': t('Anki profile', 'Профиль Anki') } })
         for (const name of new Set([...connection.profiles, connection.profile])) list.createEl('option', { value: name, text: name })
         list.value = connection.profile
+        list.setAttribute('aria-description', t('Change Anki profile', 'Сменить профиль Anki'))
         list.disabled = this.busy
         list.onchange = async () => {
             const requested = list.value
@@ -381,10 +707,13 @@ class FirstConnectionModal extends Modal {
 
     private render(): void {
         const { t, contentEl, connection, draft, state } = this
+        this.draft?.matchDialog?.close()
         this.closeRuleEditor?.()
         this.closeRuleEditor = undefined
         saveSettingsLayout(contentEl, this.plugin)
         contentEl.empty()
+        this.titleEl.setText(this.plugin.settings.UPSTREAM_REVIEW_PENDING
+            ? t('Import from Obsidian_to_Anki', 'Перенос из Obsidian_to_Anki') : t('Quick Start', 'Быстрый старт'))
         if (this.receipt !== undefined) {
             const status = contentEl.createDiv({ cls: 'rudonium-status-row', attr: { role: 'status' } })
             addStatusIcon(status, this.receiptWarning ? 'warning' : 'success')
@@ -403,9 +732,9 @@ class FirstConnectionModal extends Modal {
                 : t('Checking Anki connection…', 'Проверяем соединение с Anki…'),
             offline: t('No connection to Anki', 'Нет соединения с Anki'),
             problem: t('Could not complete the connection check', 'Не удалось завершить проверку соединения'),
-            connected: t('Connected to Anki', 'Соединение с Anki установлено'),
+            connected: t('Connected to Anki', 'Подключено к Anki'),
         }
-        const status = contentEl.createDiv({ cls: ['rudonium-connection-status', 'is-' + state],
+        const status = (state === 'connected' ? this.titleEl : contentEl).createDiv({ cls: ['rudonium-connection-status', 'is-' + state],
             attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' } })
         if (state === 'checking') setIcon(status.createSpan({ attr: { 'aria-hidden': 'true' } }), 'loader')
         else addStatusIcon(status, state === 'connected' ? 'success' : state === 'problem' ? 'warning' : 'error')
@@ -420,26 +749,38 @@ class FirstConnectionModal extends Modal {
         }
         const available = state === 'connected' ? connection : state === 'problem' ? this.mismatchedConnection : undefined
         if (available) this.renderProfileChoice(contentEl, available)
+        const guideLink = (parent: HTMLElement) => {
+            const links = parent.createDiv({ cls: 'rudonium-quick-start-links' })
+            links.createEl('a', { text: t('Quick Start guide', 'Руководство по быстрому старту'),
+                attr: { href: documentationBaseUrl + t('en', 'ru') + '/quick-start.md' } })
+            return links
+        }
         let apply: (() => void) | undefined
         let label = t('Save Setup', 'Сохранить настройки')
         if (state === 'connected' && connection && draft) {
             const form = contentEl.createEl('fieldset', { cls: 'rudonium-first-connection-form' })
             form.createEl('legend', { text: t('Synchronization settings', 'Настройки синхронизации'), cls: 'rudonium-sr-only' })
             form.disabled = this.busy
-            new Setting(form).setName(t('Deck', 'Колода')).addDropdown(list => {
+            new Setting(form).setName(t('Anki deck', 'Колода Anki')).addDropdown(list => {
                 for (const deck of connection.decks) list.addOption(deck, deck)
                 list.setValue(draft.deck).onChange(deck => { draft.deck = deck })
             })
+            if (this.plugin.settings.UPSTREAM_REVIEW_PENDING) {
+                form.createDiv({cls:'rudonium-transfer-safe', text:t('Confirm the Anki profile. Your original settings will be kept.',
+                    'Подтвердите профиль Anki. Исходные настройки сохранятся.')})
+            }
             this.closeRuleEditor = renderQuickStartNoteTypeRules(form, this.plugin, connection.fields,
-                () => draft.rules, rules => { draft.rules = rules })
+                () => draft.rules, rules => { draft.rules = rules }, () => guideLink(form),
+                (list, rerender) => pendingStudyRows(this.plugin, list, rerender, draft, connection, t), connection.profile)
             if (this.writing || this.message) {
                 form.createEl('p', { text: this.writing && this.busy ? t('Saving settings…', 'Сохраняем настройки…') : this.message,
                     attr: { role: 'status' } })
             }
             apply = () => this.store(() => this.act(async signal => {
-                await this.save(connection, draft, signal)
+                await this.save(connection, { ...draft, dismissStartup: this.dismissStartup }, signal)
                 if (this.closed || signal.aborted) return
-                const models = configuredModels(this.plugin.settings, connection.fields)
+                const models = Array.from(new Set([...configuredModels(this.plugin.settings, connection.fields),
+                    ...(this.plugin.settings.MARKDOWN_RULES ?? []).map(rule => rule.model)]))
                 this.receipt = models.length ? t(models.length === 1 ? 'Anki note type: ' : 'Anki note types: ',
                     models.length === 1 ? 'Тип записи Anki: ' : 'Типы записей Anki: ') + models.join(', ')
                     : t(`Deck: ${draft.deck}. No note-type rules selected.`, `Колода: ${draft.deck}. Правила типов записей не выбраны.`)
@@ -453,9 +794,15 @@ class FirstConnectionModal extends Modal {
             guide.createEl('summary', { text: t('Set up AnkiConnect', 'Как настроить AnkiConnect') })
             addAnkiConnectGuide(guide, t)
         }
-        const links = contentEl.createDiv({ cls: 'rudonium-quick-start-links' })
-        links.createEl('a', { text: t('Quick Start guide', 'Руководство по быстрому старту'),
-            attr: { href: documentationBaseUrl + t('en', 'ru') + '/quick-start.md' } })
+        if (state === 'connected') {
+            const preference = contentEl.createEl('label', { cls: 'rudonium-quick-start-preference' })
+            const check = preference.createEl('input', { attr: { type: 'checkbox' } })
+            check.checked = this.dismissStartup
+            check.disabled = this.busy
+            check.onchange = () => { this.dismissStartup = check.checked }
+            preference.createSpan({ text: t('Do not show Quick Start automatically', 'Не показывать быстрый старт автоматически') })
+        }
+        if (state !== 'connected') guideLink(contentEl)
         const footer = contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         const primary = footer.createEl('button', { text: label, cls: 'mod-cta' })
         primary.disabled = this.busy
@@ -496,7 +843,7 @@ export function registerSetupCommand(plugin: MyPlugin, withLock: SetupLock, stop
         const owner = setupOwner(settings)
         // A vault with export history and no recorded owner needs an explicit choice.
         // Merely opening another Anki collection must never adopt that collection.
-        if ((owner && owner !== active) || (!owner && Object.keys(plugin.file_hashes ?? {}).length > 0)) {
+        if (settings.UPSTREAM_REVIEW_PENDING || (owner && owner !== active) || (!owner && Object.keys(plugin.file_hashes ?? {}).length > 0)) {
             throw new AnkiProfileError('setup', owner, active)
         }
         if (!settings.ACTIVE_SETUP_PROFILE && !needsFormatSetup(settings, plugin.fields_dict)) {
@@ -526,10 +873,9 @@ export function installFirstRunSetting(container: HTMLElement, plugin: MyPlugin,
     // Refresh visible deck and note-type controls after a new profile is saved.
     settingsRefresh.set(plugin, () => { if (container.isConnected) redraw() })
     const t = uiFor(plugin.settings)
-    new Setting(container).setName(t('Quick Start', 'Быстрый старт'))
-        .setDesc(t('Choose a deck and configure note types for this vault.',
-            'Выберите колоду и настройте типы записей для этого хранилища.'))
-        .addButton(button => button.setButtonText(t('Set up sync', 'Настроить синхронизацию')).onClick(() => openSetup(plugin, withLock, redraw)))
+    const status = container.createDiv({ cls: 'rudonium-connection-line setting-item' })
+    status.createSpan({ cls: 'rudonium-connect-state', text: t('Checking Anki…', 'Проверяем подключение…'), attr: { role: 'status' } })
+    status.createEl('button', { type: 'button', text: t('Quick Start', 'Быстрый старт') }).onclick = () => openSetup(plugin, withLock, redraw)
 }
 
 export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => void): void {
@@ -538,6 +884,14 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
     open(plugin, t, (connection, draft, signal) => withLock(async () => {
         if (signal.aborted) return
         await verifyFirstConnection(connection, draft.deck, signal)
+        await verifyStudyChoice(draft, connection, signal, t)
+        if (draft.transferIds) {
+            const actual = await checkedAnkiRead(connection.profile, signal, () => transferModelIds(signal))
+            if (connection.names.some(name => draft.transferIds![name] !== actual[name])) {
+                throw new ConnectionChanged('Model IDs changed. Check the connection again.',
+                    'Изменились ID типов. Проверьте соединение ещё раз.')
+            }
+        }
         if (signal.aborted) return
         const { settings } = plugin
         if (settings.REQUIRE_ANKI_PROFILE && settings.EXPECTED_ANKI_PROFILE && settings.EXPECTED_ANKI_PROFILE !== connection.profile) {
@@ -558,9 +912,12 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
         const previousStatus = settings.QUICK_START_STATUS
         const schemaChanged = !sameSchema({ names: Object.keys(previousFields), fields: previousFields }, connection)
         const updates: RuleSettings = switching || edited ? { ...draft.rules } : {}
-        if (switching || schemaChanged) {
+        if (switching || schemaChanged || draft.transferIds) {
             Object.assign(updates, updatedChoices({ ...settings, ...updates }, connection.names, connection.fields))
         }
+        // Validate the effective profile, including rules restored from the inactive list.
+        const conflict = ruleSetProblem({ ...settings, ...updates }, t)
+        if (conflict) throw new Error(conflict)
         // add_media/file_hashes are shortcuts for the currently active collection.
         // A different profile may have neither the media nor the records found before.
         const profilePatch: Partial<MyPlugin['settings']> = { ACTIVE_SETUP_PROFILE: connection.profile }
@@ -571,19 +928,21 @@ export function openSetup(plugin: MyPlugin, withLock: SetupLock, redraw?: () => 
                 BIDIRECTIONAL_FIELDS: choice.directions, FOLDER_DECKS: choice.folderDecks ?? {},
                 FOLDER_DEFAULT_DECKS: choice.forceFolderDefaults })
         }
-        const applyReviewedRules = edited ? await reviewRuleChanges(plugin, draft.originalRules,
+        // A held rule is a reversible setup decision, never a request to delete cards.
+        const applyReviewedRules = edited ? await reviewRuleChanges(plugin, draft.checkedRules ?? draft.originalRules,
             { ...draft.originalRules, ...updates }, connection.fields, signal, connection.profile, switching) : undefined
         signal.throwIfAborted()
         const previousSettings = { ...settings }
         const previousMedia = plugin.added_media
         const previousHashes = plugin.file_hashes
+        if (settings.UPSTREAM_REVIEW_PENDING) profilePatch.UPSTREAM_REVIEW_PENDING = false
         Object.assign(settings, profilePatch)
         if (switching) { plugin.added_media = []; plugin.file_hashes = {} }
         const restore = applyRuleSettings(settings, updates)
         plugin.fields_dict = connection.fields
         plugin.note_types = connection.names
         settings.Defaults.Deck = draft.deck
-        settings.QUICK_START_STATUS = 'complete'
+        settings.QUICK_START_STATUS = draft.dismissStartup ? 'dismissed' : 'complete'
         try { await plugin.saveAllData() } catch (error) {
             if (previousStatus === undefined) delete settings.QUICK_START_STATUS
             else settings.QUICK_START_STATUS = previousStatus

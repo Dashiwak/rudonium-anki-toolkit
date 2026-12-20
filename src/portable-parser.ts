@@ -335,8 +335,9 @@ function applyProfileExportRules(scanned: AllFile, data: ParsedSettings, content
     if (outcomes.size) rulesByFile.set(scanned, [...outcomes.values()])
 }
 
-function checkIdMarkerSafety(content: string, syntax: DuplicateMarkerSyntax = {}): void {
+function checkIdMarkerSafety(content: string, syntax: DuplicateMarkerSyntax = {}, structuredRanges?: ReadonlyArray<readonly [number, number]>): void {
     if (!content.includes('ID')) return
+    const owned = structuredRanges?.length ? makeSpanLookup(structuredRanges) : undefined
     const bounds = frontmatterBounds(content)
     const { code, math } = findMarkdownSyntaxSpans(content, markdownPatterns.OBS_DISPLAY_CODE_REGEXP,
         markdownPatterns.OBS_CODE_REGEXP, markdownPatterns.OBS_DISPLAY_MATH_REGEXP, markdownPatterns.OBS_INLINE_MATH_REGEXP)
@@ -364,7 +365,7 @@ function checkIdMarkerSafety(content: string, syntax: DuplicateMarkerSyntax = {}
             }
         }
         for (const candidate of candidates) {
-            if (!looksLikeAnkiIdMarker(candidate.raw) || protectedAt(candidate.at)) continue
+            if (owned?.(candidate.at) || !looksLikeAnkiIdMarker(candidate.raw) || protectedAt(candidate.at)) continue
             const ownComment = candidate.raw.trim().startsWith('<!--') && comments.some(([from, to]) =>
                 from === candidate.at && to <= offset + row.length && /^<!--[ \t]*ID[ \t]*:/u.test(content.slice(from, to)))
             if (commentAt(candidate.at) && !ownComment) continue
@@ -445,7 +446,7 @@ export async function parsePortableMarkdown(app: App, data: ParsedSettings, file
         return scanned
     }
     const directive = data.DECK_REGEXP && readDeckDirective(content, data.DECK_REGEXP)
-    checkIdMarkerSafety(content, options.syntax)
+    if (!data.markdown_rules?.length) checkIdMarkerSafety(content, options.syntax)
     const url = data.add_file_link
         ? 'obsidian://open?vault=' + encodeURIComponent(data.vault_name) + '&file=' + encodeURIComponent(file.path)
         : ''
@@ -481,6 +482,15 @@ export async function parsePortableMarkdown(app: App, data: ParsedSettings, file
             candidate.end = view.toRawEnd(candidate.end)
         }
         for (const warning of scanned.tableIdWarnings ?? []) warning.line = view.toRawLine(warning.line)
+        for (const range of scanned.markerRuleRanges ?? []) {
+            range[0] = view.toRaw(range[0])
+            range[1] = view.toRawEnd(range[1])
+        }
+        for (const issue of scanned.markerRuleIssues ?? []) {
+            issue.line = view.toRawLine(issue.line)
+            issue.start = view.toRaw(issue.start)
+            issue.end = view.toRawEnd(issue.end)
+        }
         for (const range of scanned.auditNoteRanges ?? []) {
             range[0] = view.toRaw(range[0])
             range[1] = view.toRawEnd(range[1])
@@ -499,6 +509,7 @@ export async function parsePortableMarkdown(app: App, data: ParsedSettings, file
         scanned.original_file = content
         scanned.file = content
     }
+    if (data.markdown_rules?.length) checkIdMarkerSafety(content, options.syntax, scanned.markerRuleRanges)
     if (content.includes('anki-bidirectional-tags:')) cardExpressions.set(scanned, data.custom_regexps)
     const savedRoute = scanned.pageCard?.linkedRoute
     if (data.DECK_REGEXP || savedRoute) {

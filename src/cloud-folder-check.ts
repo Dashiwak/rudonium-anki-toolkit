@@ -180,6 +180,7 @@ class CloudFolderModal extends Modal {
         this.titleEl.setText(this.t('Check Folder after Cloud Sync', 'Проверка папки после облачной синхронизации'))
         this.modalEl.classList.add('rudonium-modal-48rem')
         installModalLayout(this, this.t)
+        this.contentEl.classList.add('rudonium-maintenance')
         this.showPicker()
     }
 
@@ -193,7 +194,7 @@ class CloudFolderModal extends Modal {
 
     private showPicker(): void {
         this.contentEl.empty()
-        this.contentEl.createEl('p', { text: this.t('Compare saved Markdown in a folder and its subfolders with the last confirmed export. This check reads files and does not write to Anki.', 'Сравните сохранённые заметки этой папки и её подпапок с последним подтверждённым экспортом. Проверка открывает файлы только для чтения.') })
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: this.t('Compare this folder and its subfolders with the last confirmed export. Read only.', 'Сверка папки и подпапок с последним подтверждённым экспортом. Только чтение.') })
         const folders = folderChoices(this.app)
         const names = folders.map(path => {
             const label = path || this.t('Entire vault (/)', 'Всё хранилище (/)')
@@ -251,10 +252,13 @@ class CloudFolderModal extends Modal {
 
     private showResult(result: CloudFolderResult): void {
         this.contentEl.empty()
-        this.contentEl.createEl('p', { text: result.folder || this.t('Entire vault (/)', 'Всё хранилище (/)') })
-        storageStatus(this.contentEl.createEl('p'), checkedCount(result.checked, 'file', this.t) + ' ' + this.t(`Unchanged ${result.unchanged} · Changed ${result.changed.length} · Unindexed ${result.unindexed.length} · Unavailable ${result.unavailable.length}`,
-            `Без правок: ${result.unchanged} · Изменено: ${result.changed.length} · Без экспорта: ${result.unindexed.length} · Недоступно: ${result.unavailable.length}`), result.complete ? 'success' : 'warning')
-        if (!result.complete) this.contentEl.createEl('p', { text: this.t('The check is incomplete. Resolve the unavailable files and run it again.', 'Проверка завершилась частично. Устраните ошибки доступа и повторите её.'), cls: 'mod-warning' })
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: result.folder || this.t('Entire vault (/)', 'Всё хранилище (/)') })
+        const summary = this.contentEl.createDiv({ cls: 'rudonium-maint-summary' })
+        storageStatus(summary, result.complete ? this.t('Check complete', 'Проверка завершена') : this.t('Check incomplete', 'Проверка неполная'),
+            result.complete ? 'success' : 'warning')
+        summary.createSpan({ cls: 'rudonium-maint-info', text: checkedCount(result.checked, 'file', this.t) + ' ' +
+            this.t(`Unchanged · ${result.unchanged}`, `Без изменений · ${result.unchanged}`) })
+        if (!result.complete) this.contentEl.createEl('p', { text: this.t('Resolve the file access errors and run the check again.', 'Устраните ошибки доступа к файлам и повторите проверку.'), cls: 'rudonium-maint-caution' })
         this.showIssues(this.t('Changed since last confirmed export', 'Изменены после последнего экспорта'), result.changed)
         this.showIssues(this.t('Unavailable', 'Недоступны'), result.unavailable)
         this.showIssues(this.t('Without a confirmed export', 'Без подтверждённого экспорта'), result.unindexed)
@@ -266,8 +270,8 @@ class CloudFolderModal extends Modal {
         if (!rows.length) return
         const details = this.contentEl.createEl('details')
         details.open = true
-        details.createEl('summary', { text: `${title} · ${rows.length}` })
-        const list = details.createEl('ul')
+        details.createEl('summary', { text: title }).createSpan({ cls: 'rudonium-maint-badge', text: String(rows.length) })
+        const list = details.createEl('ul', { cls: 'rudonium-maint-data' })
         const more = details.createEl('button')
         let displayed = 0
         const append = () => {
@@ -276,11 +280,11 @@ class CloudFolderModal extends Modal {
                 const { path, reason } = rows[displayed]
                 const entry = list.createEl('li')
                 entry.classList.add('rudonium-wrap-anywhere')
-                entry.createEl('strong', { text: path })
-                entry.createDiv({ text: reason })
                 if (this.app.vault.getAbstractFileByPath(path) instanceof TFile) {
-                    entry.createEl('button', { text: this.t('Open in Obsidian', 'Открыть в Obsidian') }).onclick = () => { void this.openPath(path) }
-                }
+                    entry.createEl('button', { cls: 'rudonium-maint-link', text: path, attr: { type: 'button',
+                        title: this.t('Open in Obsidian', 'Открыть в Obsidian') } }).onclick = () => { void this.openPath(path) }
+                } else entry.createEl('strong', { text: path })
+                entry.createDiv({ cls: 'rudonium-maint-reason', text: reason })
             }
             more.hidden = displayed === rows.length
             const remaining = Math.min(rowsPerPage, rows.length - displayed)

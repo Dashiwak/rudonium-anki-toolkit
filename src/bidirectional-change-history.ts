@@ -29,7 +29,10 @@ export class BidirectionalChanges {
     constructor(private plugin: MyPlugin, private profile: string) {}
 
     add(entry: Entry): void {
-        this.rows.push({ ...entry, mode: 'two-way', profile: this.profile })
+        // The bidirectional planner supplies note captions, while a media title is a filename.
+        const { title, ...values } = entry
+        const label = entry.action === 'media' ? { title } : { firstField: entry.firstField ?? title }
+        this.rows.push({ ...values, ...label, mode: 'two-way', profile: this.profile })
         const limit = historyRetention(this.plugin)
         if (this.rows.length >= 2 * limit) this.rows.splice(0, this.rows.length - limit)
     }
@@ -48,8 +51,11 @@ export class BidirectionalChanges {
                 try { observed = await readBack() } catch { /* The write outcome remains unknown. */ }
             }
             for (const { id, path, title, before, request } of requests) {
-                const common = { path, title, noteId: id, direction: 'to-anki' } as const
                 const after = observed?.get(id)
+                const first = this.plugin.fields_dict?.[before.modelName]?.[0]
+                const source = after?.modelName === before.modelName ? after : before
+                const firstField = (first && fieldValue(source, first)) ?? title
+                const common = { path, firstField, noteId: id, direction: 'to-anki' } as const
                 if (!after || after.modelName !== before.modelName) {
                     this.add({ ...common, action: 'unknown', detail: request.action })
                     continue

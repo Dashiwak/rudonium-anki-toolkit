@@ -137,39 +137,46 @@ class LostIdReview extends ReviewModal {
         const folder = plan.folderLabel || t('Entire vault', 'Всё хранилище')
         const scope = [t(`Folders · ${folder}`, `Папки · ${folder}`), plan.profile && t(`Anki profile · ${plan.profile}`, `Профиль Anki · ${plan.profile}`),
             this.searchScope.deck && t(`Deck · ${this.searchScope.deck}`, `Колода · ${this.searchScope.deck}`)].filter(Boolean)
-        body.createEl('p', { text: scope.join(' · ') })
+        body.createDiv({ text: scope.join(' · '), cls: ['rudonium-audit-context', 'rudonium-wrap-anywhere'] })
         const matches = plan.rows.filter(row => row.status === 'match' && row.id !== undefined)
         const reviews = plan.rows.filter(row => row.status === 'review')
-        const summary = body.createEl('p', { attr: { role: 'status' } })
+        const summary = body.createDiv({ cls: 'rudonium-semibold', attr: { role: 'status' } })
         summary.setText(plan.unlinked === 0 && reviews.length ? t('Some files could not be checked. Review the details below.',
             'Часть файлов не удалось проверить. Подробности указаны ниже.')
             : plan.unlinked === 0 ? t('No cards without an ID in this scope.', 'В этой области нет карточек без ID.')
             : t(`Cards without an ID · ${plan.unlinked}. No exact match · ${plan.unmatched}.`,
                 `Карточек без ID — ${plan.unlinked}. Без точного совпадения — ${plan.unmatched}.`))
-        if (plan.unmatched > 0) body.createEl('p', { text: t('These may be new drafts or cards whose fields, note type or deck have changed. Recovery skips them.',
+        if (plan.unmatched > 0) body.createEl('p', { cls: 'rudonium-audit-note', text: t('These may be new drafts or cards whose fields, note type or deck have changed. Recovery skips them.',
             'Здесь могут быть новые черновики или карточки с изменёнными полями, типом записи или колодой. При восстановлении они будут пропущены.') })
         let updateSelection = () => {}
+        const groups = body.createDiv({ cls: ['rudonium-audit-groups', 'rudonium-lost-groups'] })
+        const group = (title: string, count: number, open: boolean) => {
+            const details = groups.createEl('details', { cls: 'rudonium-audit-section' })
+            details.open = open
+            const heading = details.createEl('summary')
+            heading.createSpan({ text: title })
+            heading.createSpan({ text: String(count), cls: 'rudonium-audit-count' })
+            return details
+        }
         if (matches.length) {
-            body.createEl('h3', { text: t(`Ready to restore · ${matches.length}`, `Можно восстановить — ${matches.length}`) })
-            body.createEl('p', { text: t('Question, answer, note type and deck match a single available Anki note. Select each ID you want to restore.',
+            const ready = group(t('Ready to restore', 'Можно восстановить'), matches.length, true)
+            ready.createEl('p', { cls: 'rudonium-audit-note', text: t('Question, answer, note type and deck match a single available Anki note. Select each ID you want to restore.',
                 'Вопрос, ответ, тип записи и колода совпали с одной свободной записью Anki. Отметьте ID, которые хотите восстановить.') })
-            this.showRows(body, matches, () => updateSelection())
+            this.showRows(ready, matches, () => updateSelection())
         }
         if (reviews.length) {
-            const details = body.createEl('details')
-            details.createEl('summary', { text: t(`Needs manual review · ${reviews.length}`, `Нужна ручная проверка — ${reviews.length}`) })
-            if (!matches.length) details.open = true
+            const details = group(t('Needs manual review', 'Нужна ручная проверка'), reviews.length, !matches.length)
             this.showRows(details, reviews)
         }
         if (matches.length) body.createEl('small', { text: t('Restoring writes IDs to Markdown after backing up the vault to ZIP. Existing Anki notes keep their review history.',
             'Перед записью ID в Markdown плагин сохранит хранилище в ZIP. История повторений в Anki сохранится.') })
         const footer = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         if (matches.length) {
-            const count = footer.createSpan({ attr: { 'aria-live': 'polite' } })
+            const count = footer.createSpan({ cls: 'rudonium-review-count', attr: { 'aria-live': 'polite' } })
             const apply = button(footer, t('Restore selected IDs', 'Восстановить выбранные ID'), () => { void this.apply(plan) })
             apply.classList.add('mod-cta')
             updateSelection = () => {
-                count.setText(t(`Selected · ${this.selected.size}`, `Выбрано — ${this.selected.size}`))
+                count.setText(t(`Selected ${this.selected.size} of ${matches.length}`, `Выбрано ${this.selected.size} из ${matches.length}`))
                 apply.disabled = this.selected.size === 0
             }
             updateSelection()
@@ -182,7 +189,7 @@ class LostIdReview extends ReviewModal {
         const list = parent.createEl('ul')
         let page = 0
         const pages = Math.ceil(rows.length / pageSize)
-        const nav = parent.createDiv({ cls: 'modal-button-container' })
+        const nav = parent.createDiv({ cls: 'rudonium-run-pages' })
         nav.hidden = pages < 2
         const prev = button(nav, t('Previous Page', 'Предыдущая страница'), () => { page--; render() })
         const counter = nav.createSpan({ attr: { 'aria-live': 'polite' } })

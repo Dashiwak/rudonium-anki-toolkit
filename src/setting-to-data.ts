@@ -16,8 +16,14 @@ export async function settingToData(app: App, settings: PluginSettings, fields_d
 
     //Some processing required
     result.vault_name = app.vault.getName()
-    result.fields_dict = fields_dict
+    // Clearing the regexp alone leaves START/END parsing active. A held rule
+    // must not reinterpret a legacy block against a different model schema.
+    const held = settings.RULE_TRANSFER?.held.filter(item => !settings.NOTE_TYPE_RULE_MODELS?.includes(item.model) &&
+        !(Object.hasOwn(settings.CUSTOM_REGEXPS, item.model) && settings.CUSTOM_REGEXPS[item.model])) ?? []
+    const blocked = new Set(held.map(item => item.model))
+    result.fields_dict = blocked.size ? Object.fromEntries(Object.entries(fields_dict).filter(([name]) => !blocked.has(name))) : fields_dict
     result.custom_regexps = settings.CUSTOM_REGEXPS
+    result.markdown_rules = settings.MARKDOWN_RULES ?? []
     result.file_link_fields = settings.FILE_LINK_FIELDS
     result.context_fields = settings.CONTEXT_FIELDS
     result.folder_decks = settings.FOLDER_DECKS

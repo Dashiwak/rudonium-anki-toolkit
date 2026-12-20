@@ -56,6 +56,7 @@ test('one-way result combines eight automatically skipped markers with one manua
             return child
         },
         createDiv(options) { return this.createEl('div', options) },
+        createSpan(options) { return this.createEl('span', options) },
     })
     const { 'fast-scan': { showExportIssues } } = await load(['fast-scan', 'anki', 'scan-state'], {
         uiFor: () => en, auditDeckForFile: f => f.deck, localizeExportError: err => err,

@@ -153,7 +153,8 @@ class ZipComparisonModal extends Modal {
         this.titleEl.setText(t('Compare ZIP File', 'Сравнение файла из ZIP'))
         this.modalEl.classList.add('rudonium-modal-72rem')
         installModalLayout(this, t)
-        this.contentEl.createEl('p', { text: this.row.path }).classList.add('rudonium-wrap-anywhere')
+        this.contentEl.classList.add('rudonium-maintenance')
+        this.contentEl.createEl('p', { text: this.row.path, cls: 'rudonium-maint-context' }).classList.add('rudonium-wrap-anywhere')
         this.body = this.contentEl.createDiv()
         storageExit(storageFooter(this.contentEl), t('Close', 'Закрыть'), () => this.close())
         void this.load()
@@ -214,7 +215,9 @@ class ZipComparisonModal extends Modal {
             pane.createEl('p', { text: size === undefined ? t('No current file', 'Файл отсутствует') : bytes(size) })
             if (data) {
                 const digest = crypto.createHash('sha256').update(data).digest('hex')
-                pane.createEl('p', { text: `SHA-256 · ${digest}` }).classList.add('rudonium-wrap-anywhere')
+                const checksum = pane.createEl('details')
+                checksum.createEl('summary', { text: 'SHA-256' })
+                checksum.createEl('code', { text: digest, cls: 'rudonium-wrap-anywhere' })
                 if (type) {
                     const url = URL.createObjectURL(new Blob([data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer], { type }))
                     this.objectUrls.push(url)
@@ -261,23 +264,23 @@ class PhonePackageModal extends Modal {
         const t = uiFor(this.plugin.settings)
         this.titleEl.setText(t('Create Transfer ZIP', 'Создать ZIP для переноса'))
         installModalLayout(this, t)
-        this.contentEl.createEl('p', { text: t(
-            'Review the chosen files before creating a ZIP. The package preserves vault-relative paths and Anki IDs. The reference snapshot stays on this computer.',
-            'Проверьте состав перед созданием ZIP. Пакет сохраняет пути хранилища и Anki ID. Исходный снимок остаётся на этом компьютере.') })
+        this.contentEl.classList.add('rudonium-maintenance')
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: t(
+            'The ZIP keeps paths and Anki IDs. A reference snapshot stays on this computer for comparisons.',
+            'ZIP сохранит пути и ID Anki. Исходный снимок для сравнения останется на компьютере.') })
         const settings = readArchiveSettings(this.plugin.settings.ARCHIVE_TRANSFER)
         let previewReady = false
         let previewKey = ''
         let update = () => {}
-        const selection = this.contentEl.createEl('p')
-        const preview = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
-        const status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
-        status.classList.add('rudonium-wrapped-text')
         const folders = new Setting(this.contentEl).setName(t('Use saved folder selection', 'Использовать сохранённый выбор папок'))
         let savedToggle!: { setDisabled(value: boolean): unknown }
         const folderLabel = this.contentEl.createEl('label', { text: t('Single vault folder', 'Одна папка в хранилище') })
         const folder = folderLabel.createEl('input', { attr: { type: 'text', placeholder: 'Vocabulary', spellcheck: 'false' } })
         folder.classList.add('rudonium-zip-import-folder')
-        const scopeHelp = this.contentEl.createEl('p')
+        const scopeHelp = this.contentEl.createEl('p', { cls: 'rudonium-maint-context' })
+        const totals = this.contentEl.createDiv({ cls: 'rudonium-maint-summary', attr: { role: 'status', 'aria-live': 'polite' } })
+        const selection = totals.createSpan()
+        const preview = totals.createSpan({ cls: 'rudonium-maint-info' })
         const currentKey = () => JSON.stringify([this.savedScope, this.savedScope ? '' : folder.value.trim(),
             this.savedScope ? archiveScopeSignature(readArchiveSettings(this.plugin.settings.ARCHIVE_TRANSFER)) : ''])
         const updatePreview = () => {
@@ -286,6 +289,8 @@ class PhonePackageModal extends Modal {
             update()
             const current = readArchiveSettings(this.plugin.settings.ARCHIVE_TRANSFER)
             const key = currentKey()
+            preview.setText(t('Counting files…', 'Подсчитываем файлы…'))
+            preview.classList.remove('rudonium-text-error')
             selection.setText(this.savedScope ? describeArchiveScope(current, t)
                 : folder.value.trim() ? t(`Folder · ${folder.value.trim()}`, `Папка · ${folder.value.trim()}`) : t('All vault folders', 'Все папки хранилища'))
             folderLabel.hidden = this.savedScope
@@ -300,7 +305,13 @@ class PhonePackageModal extends Modal {
                     `${result.totalFiles.toLocaleString()} files · Markdown ${result.markdownFiles.toLocaleString()} · attachments ${result.attachments.toLocaleString()} · ${archiveSize(result.totalBytes)}. Excluded ${result.excludedFiles.toLocaleString()} files.`,
                     `Файлов ${result.totalFiles.toLocaleString()} · Markdown ${result.markdownFiles.toLocaleString()} · вложений ${result.attachments.toLocaleString()} · ${archiveSize(result.totalBytes)}. Исключено файлов ${result.excludedFiles.toLocaleString()}.`))
                 update()
-            }, error => { if (!this.closed && revision === this.previewRevision) { previewReady = false; preview.setText(zipDiagnostic(error, t)); update() } })
+            }, error => {
+                if (this.closed || revision !== this.previewRevision) return
+                previewReady = false
+                preview.classList.add('rudonium-text-error')
+                preview.setText(zipDiagnostic(error, t))
+                update()
+            })
         }
         let chooseFolders!: HTMLButtonElement
         folders.addToggle(control => {
@@ -324,6 +335,7 @@ class PhonePackageModal extends Modal {
             output.value = `${directory}${separator}Rudonium-${new Date().toISOString().replace(/[:.]/gu, '-')}.zip`
         }
         output.classList.add('rudonium-zip-import-output')
+        const status = this.contentEl.createEl('p', { cls: 'rudonium-wrapped-text', attr: { role: 'status', 'aria-live': 'polite' } })
         const draft = () => JSON.stringify([this.savedScope, folder.value, changedOnly, output.value])
         let initial = draft()
         this.dirty = () => initial !== draft()
@@ -451,20 +463,21 @@ class ZipImportModal extends Modal {
         this.titleEl.setText(t('Import Changes from ZIP', 'Импорт изменений из ZIP'))
         this.modalEl.classList.add('rudonium-modal-64rem')
         installModalLayout(this, t)
-        this.contentEl.createEl('p', { text: t(
-            'Open an Obsidian backup or transfer ZIP and choose the files to update. Different files require your selection. Settings are not imported. Anki.zip is restored separately in Anki. After import, review the Anki export plan.',
-            'Откройте резервную копию Obsidian или ZIP для переноса и выберите файлы для обновления. Отличающиеся файлы нужно отметить вручную. Настройки не импортируются. Anki.zip восстанавливается отдельно в Anki. После импорта откроется предпросмотр экспорта в Anki.') })
+        this.contentEl.classList.add('rudonium-maintenance')
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: t(
+            'Compare an Obsidian backup or transfer ZIP. Settings are excluded. Restore Anki.zip in Anki.',
+            'Сравните копию Obsidian или архив переноса. Настройки не импортируются. Anki.zip восстанавливайте в Anki.') })
         this.showPreviousResult()
         this.recovery = this.contentEl.createDiv()
         this.buildSourceForm()
         this.sourceInfo = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        this.sourceInfo.classList.add('rudonium-wrap-anywhere')
+        this.sourceInfo.classList.add('rudonium-wrap-anywhere', 'rudonium-maint-context')
         this.status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
-        this.status.classList.add('rudonium-wrapped-text')
+        this.status.classList.add('rudonium-wrapped-text', 'rudonium-maint-summary')
         this.progress = this.contentEl.createEl('progress', { attr: { 'aria-label': t('ZIP import progress', 'Ход импорта ZIP') } })
         this.progress.classList.add('rudonium-full-width')
         this.progress.hidden = true
-        this.table = this.contentEl.createDiv()
+        this.table = this.contentEl.createDiv({ cls: 'rudonium-maint-import' })
         this.actions = storageFooter(this.contentEl)
         this.renderActions()
         this.actions.classList.add('rudonium-wrap-controls')
@@ -499,7 +512,8 @@ class ZipImportModal extends Modal {
 
     private buildSourceForm(): void {
         const t = uiFor(this.plugin.settings)
-        const source = new Setting(this.contentEl).setName(t('Incoming ZIP', 'Входящий ZIP'))
+        const setup = this.contentEl.createDiv({ cls: 'rudonium-maint-file' })
+        const source = new Setting(setup).setName(t('Incoming ZIP', 'Входящий ZIP'))
         this.source = source.controlEl.createEl('input', { attr: { type: 'text', placeholder: t('Choose a ZIP or paste its full path', 'Выберите ZIP или вставьте полный путь'), spellcheck: 'false' } })
         this.source.classList.add('rudonium-zip-import-source')
         this.picker = source.controlEl.createEl('input', { attr: { type: 'file', accept: '.zip,application/zip' } })
@@ -513,16 +527,15 @@ class ZipImportModal extends Modal {
             const file = this.picker.files?.[0]
             if (file) { this.selectedFile = file; this.source.value = file.name; this.sourceChanged() }
         }
-        const mapping = new Setting(this.contentEl).setName(t('Archive folder', 'Папка внутри архива'))
-            .setDesc(t('Its contents will be placed in the destination folder below.', 'Её содержимое попадёт в указанную ниже папку хранилища.'))
+        const mapping = new Setting(setup).setName(t('Archive folder', 'Папка внутри архива'))
         this.prefix = mapping.controlEl.createEl('select', { attr: { 'aria-label': t('Archive folder', 'Папка внутри архива') } })
         this.prefix.createEl('option', { text: t('Whole archive', 'Весь архив'), value: '' })
         this.prefix.onchange = () => this.invalidateComparison()
-        const destination = new Setting(this.contentEl).setName(t('Destination in this vault', 'Папка назначения в хранилище'))
+        const destination = new Setting(setup).setName(t('Destination in this vault', 'Папка назначения в хранилище'))
             .setDesc(t('Use a vault-relative folder. Leave empty for the vault root.', 'Укажите путь внутри хранилища. Пустое поле означает корень.'))
         this.target = destination.controlEl.createEl('input', { attr: { type: 'text', placeholder: 'Vocabulary', spellcheck: 'false', 'aria-label': t('Destination folder', 'Папка назначения') } })
         this.target.oninput = () => this.invalidateComparison()
-        const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' })
+        const buttons = setup.createDiv({ cls: 'rudonium-maint-tools' })
         this.compare = buttons.createEl('button', { text: t('Compare Files', 'Сравнить файлы') })
         this.compare.disabled = true
         this.compare.onclick = () => { void this.compareFiles() }
@@ -642,12 +655,13 @@ class ZipImportModal extends Modal {
         const counts = new Map<string, number>()
         for (const row of this.plan.rows) counts.set(stateText(row, t), (counts.get(stateText(row, t)) ?? 0) + 1)
         this.status.classList.remove('rudonium-text-error')
-        this.status.setText([...counts].map(([name, count]) => `${name} · ${count.toLocaleString()}`).join('    '))
+        this.status.empty()
+        for (const [name, count] of counts) this.status.createSpan({ text: `${name} · ${count.toLocaleString()}` })
         if (this.plan.baselineReason) this.table.createEl('p', { text: this.plan.baselineReason })
-        this.table.createEl('p', { text: t(
-            'Only new files are selected initially. Selecting a different file replaces its complete contents with the ZIP version.',
-            'Изначально отмечены только новые файлы. Выбор отличающегося файла заменяет его содержимое целиком версией из ZIP.') })
-        const selectionControls = this.table.createDiv()
+        this.table.createEl('p', { cls: 'rudonium-maint-caution', text: t(
+            'Only new files are preselected. Selecting an existing file replaces its entire contents. Review the Anki export after import.',
+            'Изначально выбраны новые файлы. Отмеченные существующие файлы заменятся целиком. После импорта проверьте экспорт в Anki.') })
+        const selectionControls = this.table.createDiv({ cls: 'rudonium-maint-tools' })
         const chooseNew = selectionControls.createEl('button', { text: t('Select New Files', 'Выбрать новые файлы') })
         chooseNew.onclick = () => {
             if (this.stage !== 'idle' || !this.plan) return
@@ -700,7 +714,10 @@ class ZipImportModal extends Modal {
             const state = tr.createEl('td', { text: stateText(row, t) })
             state.createEl('small', { text: `\n${bytes(row.size)}` })
             if (row.reason) state.createEl('p', { text: row.reason }).classList.add('rudonium-wrap-anywhere')
-            if (row.status === 'blocked' || row.changeOrigin === 'both') state.classList.add('rudonium-text-error')
+            if (row.status === 'blocked' || row.changeOrigin === 'both') {
+                state.classList.add('rudonium-text-error')
+                tr.classList.add('rudonium-maint-attention')
+            }
             const review = tr.createEl('td')
             review.createEl('button', { text: t('Compare', 'Сравнить') }).onclick = () => {
                 if (this.archive) new ZipComparisonModal(this.plugin, this.archive, row).open()
@@ -841,28 +858,20 @@ export function openZipExchange(plugin: MyPlugin): void {
         onOpen(): void {
             this.titleEl.setText(t('Archives, Backup and Transfer', 'Архивы, резервные копии и перенос'))
             installModalLayout(this, t)
-            this.contentEl.createEl('p', { text: t(
-                'Choose archive folders, create a ZIP, or compare an incoming package. Review the Anki export after importing changes.',
-                'Выберите папки архива, создайте ZIP или сравните входящий пакет. После импорта проверьте предпросмотр экспорта в Anki.') })
+            this.contentEl.classList.add('rudonium-maintenance', 'rudonium-maint-hub')
             new Setting(this.contentEl).setName(t('Archive contents', 'Состав архива'))
                 .addButton(button => button.setButtonText(t('Choose Folders', 'Выбрать папки')).onClick(() => openArchiveFolders(plugin)))
-            new Setting(this.contentEl).setName(t('Create ZIP', 'Создать ZIP'))
-                .setDesc(t('Use the saved selection and keep a reference snapshot for future comparisons.',
-                    'Используйте сохранённый состав и исходный снимок для будущего сравнения.'))
+            new Setting(this.contentEl).setName(t('Transfer package', 'Пакет для переноса'))
                 .addButton(button => button.setButtonText(t('Create ZIP', 'Создать ZIP')).setCta().onClick(() => {
                     this.close()
                     openArchivePackage(plugin)
                 }))
-            new Setting(this.contentEl).setName(t('Saved Backups', 'Резервные копии'))
-                .setDesc(t('Use an existing Obsidian.zip for transfer or restore it to a new folder. No second ZIP is needed.',
-                    'Используйте существующий Obsidian.zip для переноса или восстановления в новую папку. Второй ZIP не нужен.'))
+            new Setting(this.contentEl).setName(t('Restore or transfer a saved copy', 'Восстановление или перенос копии'))
                 .addButton(button => button.setButtonText(t('Saved Backups', 'Резервные копии')).onClick(() => {
                     this.close()
                     openVaultBackups(plugin, { transfer: sourcePath => openZipImport(plugin, { sourcePath, prefix: '', target: '' }) })
                 }))
-            new Setting(this.contentEl).setName(t('Import ZIP', 'Импорт ZIP'))
-                .setDesc(t('Compare returned files, choose replacements, and open the normal Anki export preview.',
-                    'Сравните вернувшиеся файлы, выберите замены и откройте обычный предпросмотр экспорта в Anki.'))
+            new Setting(this.contentEl).setName(t('Compare and import files', 'Сравнение и замена файлов'))
                 .addButton(button => button.setButtonText(t('Import ZIP', 'Импорт ZIP')).onClick(() => {
                     this.close()
                     openZipImport(plugin)
@@ -884,15 +893,15 @@ export function registerZipImport(plugin: MyPlugin): void {
     plugin.register(() => { exchanges.get(plugin)?.close(); current.get(plugin)?.dispose(); packages.get(plugin)?.dispose(); lastResults.delete(plugin) })
 }
 
-export function installZipImportSettings(container: HTMLElement, plugin: MyPlugin): void {
+export function installZipImportSettings(container: HTMLElement, plugin: MyPlugin, backupContainer?: HTMLElement): void {
     const t = uiFor(plugin.settings)
     const section = container.createDiv({ cls: 'rupos-archive-backup-settings' })
-    new Setting(section).setName(t('Archives, Backup and Transfer', 'Архивы, резервные копии и перенос')).setHeading()
+    if (!backupContainer) new Setting(section).setName(t('Archives, Backup and Transfer', 'Архивы, резервные копии и перенос')).setHeading()
     section.createEl('p', { text: t('Choose folders once for transfer and optional selected backups. An existing Obsidian.zip backup can be opened directly for transfer; full recovery remains available in a new folder.',
         'Выберите папки для переноса и, при необходимости, выборочных резервных копий. Готовый Obsidian.zip можно сразу открыть для переноса; полное восстановление доступно в новую папку.') })
     let refreshBackup: (() => void) | undefined
     const refreshArchive = installArchiveSettings(section, plugin, { create: () => openArchivePackage(plugin), import: () => openZipImport(plugin), changed: () => refreshBackup?.() })
-    refreshBackup = installBackupSettings(section, plugin, {
+    refreshBackup = installBackupSettings(backupContainer ?? section, plugin, {
         transfer: sourcePath => openZipImport(plugin, { sourcePath, prefix: '', target: '' }),
         chooseFolders: saved => openArchiveFolders(plugin, () => { saved(); refreshArchive() }),
     }, true)

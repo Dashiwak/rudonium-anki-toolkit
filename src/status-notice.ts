@@ -9,8 +9,32 @@ const glyphs: Record<StatusKind, string> = { success: '✓', warning: '!', error
 
 /** The neighboring message describes the result in words, including in high-contrast mode. */
 export function addStatusIcon(parent: HTMLElement, kind: StatusKind): HTMLElement {
-    return parent.createEl('span', { text: glyphs[kind], cls: ['rudonium-status-icon', 'is-' + kind],
+    return parent.createSpan({ text: glyphs[kind], cls: ['rudonium-status-icon', 'is-' + kind],
         attr: { 'aria-hidden': 'true' } })
+}
+
+const noticeStacks = new WeakMap<HTMLElement, MutationObserver>()
+
+/** Only enlarge Obsidian's shared stack while it contains notices requiring that space. */
+export function updateNoticeStack(notice: HTMLElement | undefined): void {
+    const stack = notice?.parentElement?.closest<HTMLElement>('.notice-container')
+    const host = stack?.ownerDocument.defaultView
+    if (!stack || !host?.MutationObserver) return
+    const refresh = () => {
+        const active = !!stack.querySelector('.rudonium-native-notice')
+        stack.classList.toggle('rudonium-notice-stack', active)
+        stack.classList.toggle('rudonium-wide-notice-stack', !!stack.querySelector('.rudonium-native-issue, .rudonium-native-summary'))
+        if (!active) {
+            noticeStacks.get(stack)?.disconnect()
+            noticeStacks.delete(stack)
+        }
+    }
+    if (!noticeStacks.has(stack)) {
+        const observer = new host.MutationObserver(refresh)
+        observer.observe(stack, { childList: true })
+        noticeStacks.set(stack, observer)
+    }
+    refresh()
 }
 
 interface StatusActions {
@@ -35,7 +59,7 @@ export interface SkippedResultDisplay {
     t: UiText
     content: HTMLElement
     actions: HTMLElement
-    hold(open: boolean): void
+    hold: (open: boolean) => void
 }
 
 export interface SyncResultHost {
@@ -74,10 +98,12 @@ function stateFor(plugin: SyncResultHost): ResultState {
     return state
 }
 
-export function mountSyncResultPreferences(plugin: SyncResultHost, refresh: (saving: boolean) => void): void {
+export function mountSyncResultPreferences(plugin: SyncResultHost, refresh: (saving: boolean) => void): () => void {
     const state = stateFor(plugin)
-    state.panel = () => refresh(state.saving)
-    state.panel()
+    const panel = () => refresh(state.saving)
+    state.panel = panel
+    panel()
+    return () => { if (state.panel === panel) state.panel = undefined }
 }
 
 export async function saveSyncResultPreference<K extends keyof ResultSettings>(
@@ -107,7 +133,7 @@ export function showStatusNotice(message: string, t: UiText, kind: StatusKind, o
         return new Notice(message, plugin.settings.SYNC_RESULT_AUTO_CLOSE !== false ? syncResultSeconds(plugin.settings) * 1000 : 0)
     }
     const run = options.skippedRun?.total ? options.skippedRun : undefined
-    const interactive = run && plugin?.renderSkippedResult
+    const interactive = !!run && typeof plugin?.renderSkippedResult === 'function'
     let reading = false
     let refreshTimer: (() => void) | undefined
     let dispose: (() => void) | undefined
@@ -195,6 +221,7 @@ export function showStatusNotice(message: string, t: UiText, kind: StatusKind, o
         refresh()
     } else notice = new Notice(fragment, duration)
     notice.containerEl?.classList.add('rudonium-native-notice', 'rudonium-native-status')
+    updateNoticeStack(notice.containerEl)
     notice.messageEl?.classList.add('rudonium-notice-message')
     return notice
 }

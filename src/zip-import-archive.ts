@@ -50,7 +50,7 @@ const maxMetadataBytes = 128 * 1024
 export const zipImportLimits = Object.freeze({ archiveBytes: maxArchiveBytes, entryBytes: maxEntryBytes,
     markdownBytes: maxMarkdownBytes, files: maxFiles, metadataBytes: maxMetadataBytes })
 const markdownExtension = /\.md$/iu
-const attachmentExtension = /\.(?:jpe?g|png|gif|webp|avif|svg|bmp|ico|tiff?|heic|heif|apng|mp3|wav|ogg|opus|m4a|aac|flac|mp4|webm|mov|pdf)$/iu
+const attachmentExtension = /\.(?:jpe?g|png|gif|webp|avif|svg|bmp|ico|tiff?|heic|heif|apng|mp3|wav|ogg|oga|opus|wma|m4a|aac|flac|mp4|webm|mov|pdf)$/iu
 
 function abort(signal?: AbortSignal): void {
     if (signal?.aborted) throw new DOMException('Reading cancelled.', 'AbortError')

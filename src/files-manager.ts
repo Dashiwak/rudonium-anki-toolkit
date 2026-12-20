@@ -23,6 +23,7 @@ import { findLinkedBullets, readLinkedBulletModels } from './linked-bullets'
 import type { LinkedBullet, LinkedBulletModel } from './linked-bullets'
 import { cardSourceFieldPatch } from './card-source-link-fields'
 import { applyMedia, hasMediaAlias, mediaNames, mediaNeedsReview, mediaWillWrite, planMedia, plannedMediaAliases, retiredMediaMarker } from './media-sync'
+import { isAudioFile } from './audio-utils'
 import type { MediaIndex, MediaPlan } from './media-sync'
 import type { ImageOptimizationSettings } from './image-optimizer'
 import * as diagnosticPatterns from './constants'
@@ -138,6 +139,7 @@ export class FileManager {
     private existingChanges = new Map<string, AnkiConnect.AnkiConnectRequest[]>()
     private previewDeckMoves = new Map<string, ExportDeckMove[]>()
     private linkedSnapshots = new Map<number, NoteSnapshot>()
+    audioToAnki = true
     mediaIndex: MediaIndex = new Map()
     imageOptimization?: ImageOptimizationSettings
     beforeDeletion?: () => Promise<void>
@@ -160,6 +162,7 @@ export class FileManager {
     recoveryIdMarkers?: (text: string) => readonly { id: number }[]
     onWriteRequest?: (answered: boolean) => void
     onConfirmedNote?: (action: Exclude<ExportConfirmedAction, 'unsuspend' | 'normalize'> | 'resume', id: number) => void
+    onAudioVerified?: (notes: readonly string[], filename: string) => void
     onMediaChanged?: (destination: 'Anki' | 'Obsidian', path: string) => void
     onSyncChange?: (row: Omit<SyncHistoryChange, 'profile' | 'mode'>) => void
     private readonly moveOwners = new WeakMap<AnkiConnect.AnkiConnectRequest, number>()
@@ -179,7 +182,7 @@ export class FileManager {
         fields?: () => NonNullable<SyncHistoryChange['fields']>, undo?: SyncHistoryChange['undo']): void {
         if (action !== 'normalize') this.onConfirmedNote?.(action === 'unsuspend' ? 'resume' : action, id)
         this.onSyncChange?.({ action, direction: action === 'normalize' || action === 'cleanup' ? 'local' :
-            action === 'link' ? 'to-obsidian' : 'to-anki', title: this.changeTitle(id),
+            action === 'link' ? 'to-obsidian' : 'to-anki', firstField: this.changeTitle(id),
             path, noteId: id, fields: fields?.(), undo })
     }
     operationJournal?: ExportOperationJournal
@@ -408,7 +411,8 @@ export class FileManager {
                     this.scanErrors.push(path + ": file changed before import");
                     continue;
                 }
-                const inspectMarkers = mayHaveCardMarkers(content, this.diagnosticSyntax);
+                const inspectMarkers = mayHaveCardMarkers(content, this.diagnosticSyntax) ||
+                    Boolean(this.data.markdown_rules?.length && content.includes('@'));
                 const inspectSuspension = mayHaveSuspendMarker(content, this.diagnosticSyntax);
                 const commands = explicitDeletes(content, this.diagnosticSyntax ?? {}, this.data.custom_regexps, this.data.page_model,
                     [this.data.DECK_REGEXP, this.data.TAG_REGEXP, this.data.FROZEN_REGEXP]);
@@ -472,7 +476,7 @@ export class FileManager {
                     const inspection = inspectCardSources({
                         text: parsingText, ranges: scanned.previewCandidates ?? [], syntax: this.diagnosticSyntax,
                         noteTypes, existingIds, duplicateIds: scan.duplicates, deck: scanned.target_deck || undefined,
-                        tableIdWarnings: scanned.tableIdWarnings,
+                        tableIdWarnings: scanned.tableIdWarnings, markerRuleIssues: scanned.markerRuleIssues, markerRuleRanges: scanned.markerRuleRanges,
                         malformedLinks: await inspectLinkedSeparators(parsingText, this.diagnosticSyntax, this.data.custom_regexps, id => ownerNames.get(id) ?? linkedModels.get(id)?.name, {shouldStop: this.stopAfterPacket}),
                         linkedRanges: bullets.map(({ id, start, end }) => ({ identifier: id, start, end })),
                         protectedSpans: code.concat(math), frontmatterEnd: frontmatterBounds(content)?.end,
@@ -569,7 +573,7 @@ export class FileManager {
                 if (this.reviewOperation(file.path, { kind: "id-date", key: exportOperationKey("id-date", [id, before, after]),
                     id, line, values: [{ name: "Markdown", before, after }] }, describe)) approved.add(id);
                 return false;
-            });
+            }, file.markerTableIds);
         return approved;
     }
 
@@ -686,7 +690,13 @@ export class FileManager {
                 if (!this.reviewOperation(file.path, operation, describe)) continue;
                 kept.push(id);
                 result.set(id, { id, modelName: note.modelName, snapshot });
-                if (this.onSyncChange && !describe) this.deletedFields.set(id, snapshotFields(note));
+                if (this.onSyncChange && !describe) {
+                    const values = snapshotFields(note)
+                    this.deletedFields.set(id, values)
+                    const first = this.data.fields_dict?.[note.modelName]?.[0]
+                    const value = values.find(([name]) => name === first)?.[1]
+                    if (value) { this.changeTitle(id); this.changeTitles?.set(id, value) }
+                }
             }
             if (kept.length && this.afterDeleteMode !== "keep" && this.afterDeleteMode !== "remove") {
                 const plan = explicitDeletes(file.original_file, this.diagnosticSyntax ?? {}, this.data.custom_regexps, this.data.page_model,
@@ -845,6 +855,27 @@ export class FileManager {
             if (previews) this.previewOperations.set(path, previews.filter(op =>
                 op.kind !== "field" || op.id === undefined || !openNotes.has(op.id)));
         }
+    }
+
+    private audioPlan(plans: MediaPlan[], report: (path:string, problem:string)=>void): MediaPlan[] {
+        if (this.audioToAnki !== false) return plans
+        return plans.filter(plan => {
+            if (!plan.upload || !isAudioFile(plan.record.path)) return true
+            // Do not write a dangling [sound:...] reference when transfer is disabled.
+            for (const note of plan.notes) report(note, 'Audio transfer disabled / Передача аудио отключена · ' + plan.record.path)
+            return false
+        })
+    }
+
+    private mediaOwner(plan: MediaPlan, path: string): string | undefined {
+        const file = this.ownFiles.find(item => item.path === path)
+        if (!file) return
+        const names = new Set([plan.sourceFilename, plan.record.filename].map(n => '[sound:' + n + ']'))
+        const owners = [...file.all_notes_to_add, ...file.notes_to_edit.map(row => row.note)].filter(note =>
+            Object.values(note.fields).some(v => [...names].some(s => v.includes(s))))
+        if (owners.length !== 1) return
+        const first = this.data.fields_dict?.[owners[0].modelName]?.[0]
+        if (first) return owners[0].fields[first]
     }
 
     private mediaReferences(files: readonly AllFile[]) {
@@ -1079,10 +1110,10 @@ export class FileManager {
         const blockedCreations = await this.blockedCreationFiles(this.ownFiles);
         const mediaProblems = new Set<string>();
         const mediaSources = this.ownFiles.filter(file => !blockedCreations.has(file.path) || file.notes_to_edit.length);
-        const media = await planMedia(this.app, this.mediaReferences(mediaSources), this.mediaIndex, (path, error) => {
+        const media = this.audioPlan(await planMedia(this.app, this.mediaReferences(mediaSources), this.mediaIndex, (path, error) => {
             mediaProblems.add(path);
             this.retry(path, error);
-        }, this.imageOptimization, true, this.ankiProfile, true);
+        }, this.imageOptimization, true, this.ankiProfile, true), (path, message) => { mediaProblems.add(path); this.retry(path, message) });
         const creations = new Map(this.ownFiles.filter(file => file.all_notes_to_add.length && !mediaProblems.has(file.path) &&
             !blockedCreations.has(file.path)).map(file => [file.path, this.creationOperations(file)] as const));
         this.applyMediaAliases(media, this.ownFiles);
@@ -1323,7 +1354,7 @@ export class FileManager {
                         ? request.params.notes : [this.moveOwners.get(request)];
                 for (const source of journalSources.get(request) ?? []) for (const id of ids) {
                     this.onSyncChange({ path: source.path, noteId: id, direction: 'to-anki', action: unsent ? 'skip' : 'unknown',
-                        title: request.action === 'addNote' ? Object.values(request.params.note.fields)[0] : undefined,
+                        firstField: request.action === 'addNote' ? request.params.note.fields[this.data.fields_dict?.[request.params.note.modelName]?.[0]] : id ? this.changeTitle(id) : undefined,
                         detail: request.action + ': ' + problem });
                 }
             } : undefined,
@@ -1375,8 +1406,8 @@ export class FileManager {
         const mediaProblems = new Set<string>();
         const mediaError = (path: string, error: string) => { mediaProblems.add(path); this.retry(path, error); };
         const mediaSources = allowed.filter(file => !blockedCreations.has(file.path) || file.notes_to_edit.length);
-        const media = await planMedia(this.app, this.mediaReferences(mediaSources), this.mediaIndex, mediaError,
-            this.imageOptimization, false, profile, this.previewSelection?.mediaAliasSources ?? false);
+        const media = this.audioPlan(await planMedia(this.app, this.mediaReferences(mediaSources), this.mediaIndex, mediaError,
+            this.imageOptimization, false, profile, this.previewSelection?.mediaAliasSources ?? false), mediaError);
         const unapprovedMedia = this.reviewMedia(media, false);
         const current = (file: AllFile) => {
             if (this.isStillCurrent?.(file.path) !== false) return true;
@@ -1424,10 +1455,12 @@ export class FileManager {
                     if (plan.retiredImageKey) keys.add(retiredMediaMarker(plan.retiredImageKey));
                     this.mediaByNote.set(path, keys);
                 }
-            }, backedUpProfile ?? profile, verifyProfile, this.onWriteRequest, this.onSyncChange && ((plan, filename) => {
+            }, backedUpProfile ?? profile, verifyProfile, this.onWriteRequest, (plan, filename) => {
+                if (isAudioFile(plan.record.path)) this.onAudioVerified?.(plan.notes, filename)
+                if (!this.onSyncChange) return
                 for (const path of plan.notes) this.onSyncChange?.({ action: 'media', direction: 'to-anki', path,
-                    title: filename, fields: [{ name: 'Checksum', before: plan.remoteBefore ?? undefined, after: plan.record.digest }] });
-            }), this.onMediaChanged);
+                    title: filename, firstField: this.mediaOwner(plan, path), audioPath: isAudioFile(plan.record.path) ? plan.record.path : undefined, fields: [{ name: 'Checksum', before: plan.remoteBefore ?? undefined, after: plan.record.digest }] });
+            }, this.onMediaChanged);
         if (profileProblem()) {
             retryPaths(ready, "export stopped during attachment checks");
             return sentPaths;
@@ -1676,7 +1709,7 @@ export class FileManager {
                     if (!ids.length) continue;
                     if (confirmed) this.confirmedNote(action, change.id, change.path, () => [{ name: 'Card IDs', after: ids.join(', ') }]);
                     else this.onSyncChange?.({ action: 'unknown', direction: 'to-anki', path: change.path, noteId: change.id,
-                        title: this.changeTitle(change.id), detail: action + ' · ' + ids.join(', ') });
+                        firstField: this.changeTitle(change.id), detail: action + ' · ' + ids.join(', ') });
                 }
             };
             await this.applySuspension(new Map(changesToSuspend.map(change => [change.id, change.cards] as const)),
@@ -1878,7 +1911,7 @@ export class FileManager {
                         appliedDates.set(id, { field: { name: 'Anki ID', before, after },
                             undo: { kind: 'markdown', before: markerBefore, after: markerAfter } });
                         return true;
-                    } : undefined);
+                    } : undefined, own.markerTableIds);
             }
             if (wroteNewIds) intents.push({ path: own.path, writtenHash: own.getHash(), sourceHash });
         }
@@ -1947,7 +1980,7 @@ export class FileManager {
                 if (this.onSyncChange) for (const id of datedIds.get(own.path) ?? []) {
                     const dated = appliedDates.get(id);
                     if (dated) this.onSyncChange({ action: 'id-date', direction: 'local', path: own.path,
-                        noteId: id, title: this.changeTitle(id), fields: [dated.field], undo: dated.undo });
+                        noteId: id, firstField: this.changeTitle(id), fields: [dated.field], undo: dated.undo });
                 }
                 for (const id of spacedIds.get(own.path) ?? []) {
                     const repair = spacing.get(own.path)!.get(id)!;

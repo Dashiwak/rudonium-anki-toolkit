@@ -187,7 +187,7 @@ export function renderFieldComparison(container: HTMLElement, expected: string, 
 }
 
 function renderField(container: HTMLElement, field: FieldDifference, t: UiText): void {
-    const section = container.createEl('section')
+    const section = container.createEl('section', { cls: 'rudonium-review-field' })
     section.createEl('h3', { text: field.name })
     const expected = fieldText(field.expected)
     const actual = field.actual === undefined ? undefined : fieldText(field.actual)
@@ -240,32 +240,37 @@ class SyncDifferenceModal extends ReviewModal {
         this.modalEl.classList.add('rudonium-modal-56rem')
         installModalLayout(this, t)
         if (this.differences.length) {
-            const label = this.contentEl.createEl('label', { text: t('Anki note', 'Запись Anki') })
-            const select = label.createEl('select', { cls: 'dropdown' })
-            this.selector = select
-            select.classList.add('rudonium-sync-difference-select')
-            for (const note of this.differences) {
-                select.createEl('option', { text: `${note.id} · ${note.path}`, value: String(note.id) })
-            }
             const selected = this.differences.find(note => note.id === this.initialId) ?? this.differences[0]
-            const comparison = this.contentEl.createDiv()
-            select.value = String(selected.id)
-            select.onchange = () => {
-                const note = this.differences.find(item => String(item.id) === select.value)
-                if (note) this.show(comparison, note)
+            const context = this.contentEl.createDiv({ cls: 'rudonium-audit-context' })
+            const comparison = this.contentEl.createDiv({ cls: 'rudonium-difference-body' })
+            if (this.differences.length === 1) {
+                context.createSpan({ text: location(selected, t), cls: 'rudonium-wrap-anywhere' })
+                context.createSpan({ text: 'ID ' + selected.id, cls: 'rudonium-audit-verdict' })
+            } else {
+                const label = context.createEl('label', { text: t('Anki note', 'Запись Anki'), cls: 'rudonium-review-selector' })
+                const select = label.createEl('select', { cls: 'dropdown' })
+                this.selector = select
+                select.classList.add('rudonium-sync-difference-select')
+                for (const note of this.differences) {
+                    select.createEl('option', { text: `ID ${note.id} · ${location(note, t)}`, value: String(note.id) })
+                }
+                select.value = String(selected.id)
+                select.onchange = () => {
+                    const note = this.differences.find(item => String(item.id) === select.value)
+                    if (note) this.show(comparison, note)
+                }
             }
             this.show(comparison, selected)
         } else {
             this.contentEl.createEl('p', { text: t('No differences appear in these audit results.', 'При проверке не найдено различий.') })
         }
-        const tools = this.contentEl.createDiv({ cls: 'rudonium-wrap-controls' })
-        tools.createEl('button', { text: t('Recheck', 'Проверить повторно'), cls: 'mod-cta' }).onclick = () => {
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        footer.createEl('button', { text: t('Recheck', 'Проверить повторно'), cls: 'rudonium-audit-recheck', attr: { type: 'button' } }).onclick = () => {
             if (this.busy) return
             this.rechecking = true
             this.close()
             this.recheck()
         }
-        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         footer.createEl('button', { text: this.backToReport ? t('Back to Report', 'К отчёту') : t('Close', 'Закрыть'),
             attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
@@ -280,9 +285,9 @@ class SyncDifferenceModal extends ReviewModal {
     private show(container: HTMLElement, note: SyncAuditDifference): void {
         container.empty()
         const t = this.t
-        container.createEl('p', { text: location(note, t) }).classList.add('rudonium-wrap-anywhere')
         const actions = container.createDiv()
         actions.classList.add('rudonium-sync-difference-actions')
+        actions.createEl('strong', { text: t(`Field differences · ${note.fields.length}`, `Различия в полях · ${note.fields.length}`) })
         const openSource = actions.createEl('button', { text: t('Open in Obsidian', 'Открыть в Obsidian') })
         const openAnki = actions.createEl('button', { text: t('Open in Anki', 'Открыть в Anki') })
         const status = container.createEl('p', { attr: { role: 'status' } })
@@ -310,7 +315,6 @@ class SyncDifferenceModal extends ReviewModal {
 
         if (!note.complete) container.createEl('p', { text: t('Some comparison data is unavailable.', 'Часть данных для сравнения недоступна.') })
         if (note.fields.length) for (const field of note.fields) renderField(container, field, t)
-        else container.createEl('p', { text: t('No field differences were found for this note.', 'В полях записи не найдено различий.') })
         if (note.model || note.missingTags.length || note.extraTags.length || note.decks.length) {
             container.createEl('h3', { text: t('Other differences', 'Другие различия') })
             const details = container.createEl('ul')

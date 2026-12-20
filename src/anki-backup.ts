@@ -107,7 +107,8 @@ async function mediaDigest(source: string): Promise<string> {
     const file = await fs.promises.open(source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
     try {
         const hash = hashes.createHash('sha256')
-        for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)
+        const chunks: AsyncIterable<Uint8Array> = file.createReadStream({ autoClose: false })
+        for await (const chunk of chunks) hash.update(chunk)
         return hash.digest('hex')
     } finally { await file.close() }
 }

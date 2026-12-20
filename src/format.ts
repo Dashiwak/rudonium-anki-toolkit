@@ -7,6 +7,7 @@ import type { AnkiConnectNote } from './interfaces/note-interface'
 import { renderAnkiMarkdown } from './anki-markdown-renderer'
 import type { CachedMetadata } from 'obsidian'
 import * as c from './constants'
+import { audioRefs, isAudioFile, audioName, replaceAudioRefs } from './audio-utils'
 
 
 const ANKI_MATH_REGEXP:RegExp = /(\\\[[\s\S]*?\\\])|(\\\([\s\S]*?\\\))/g
@@ -19,7 +20,7 @@ const DISPLAY_CODE_REPLACE:string = "OBSTOANKICODEDISPLAY"
 const CLOZE_REGEXP:RegExp = /(?:(?<!{){(?:c?(\d+)[:|])?(?!{))((?:[^\n][\n]?)+?)(?:(?<!})}(?!}))/g
 
 const IMAGE_EXTS: string[] = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".tiff", ".webp"]
-const AUDIO_EXTS: string[] = [".wav", ".m4a", ".flac", ".mp3", ".wma", ".aac", ".webm"]
+
 
 const PARA_OPEN:string = "<p>"
 const PARA_CLOSE:string = "</p>"
@@ -87,19 +88,21 @@ export class FormatConverter {
 		return text
 	}
 
-	getAndFormatMedias(note_text: string): string {
-		if (!Object.prototype.hasOwnProperty.call(this.file_cache, "embeds")) {
-			return note_text
-		}
-		for (let embed of this.file_cache.embeds) {
+	getAndFormatMedias(note_text: string, includeAudio = true): string {
+		// Metadata describes the whole file and can lag edits. Replace only the
+		// verified occurrences in this field, never an identical literal example.
+		if (includeAudio) note_text = replaceAudioRefs(note_text, audioRefs(note_text), ref => {
+			this.detectedMedia.add(ref.link)
+			return '[sound:' + audioName(ref.link) + ']'
+		})
+		for (const embed of this.file_cache?.embeds ?? []) {
+			if (isAudioFile(embed.link)) continue
 			if (note_text.includes(embed.original)) {
 				this.detectedMedia.add(embed.link)
 				const filename = embed.link.split(/[\\/]/u).pop() ?? ''
 				const suffix = filename.lastIndexOf('.')
 				const extension = suffix > 0 ? filename.slice(suffix).toLowerCase() : ''
-				if (AUDIO_EXTS.includes(extension)) {
-					note_text = note_text.replace(new RegExp(c.escapeRegex(embed.original), "g"), "[sound:" + filename + "]")
-				} else if (IMAGE_EXTS.includes(extension)) {
+				if (IMAGE_EXTS.includes(extension)) {
 					note_text = note_text.replace(
 						new RegExp(c.escapeRegex(embed.original), "g"),
 						'<img src="' + filename + '" alt="' + embed.displayText + '">'
@@ -147,6 +150,15 @@ export class FormatConverter {
 	}
 
 	private formatUncached(note_text: string, cloze: boolean, highlights_to_cloze: boolean): string {
+		// Protect the exact filename from math, cloze, highlight and typographic
+		// substitutions. Emit the final Anki tag only after Markdown is rendered.
+		const sounds = audioRefs(note_text)
+		let audioMask = 'RudoniumAudioEmbed'
+		if (sounds.length) {
+			while (note_text.includes(audioMask)) audioMask += 'X'
+			let index = 0
+			note_text = replaceAudioRefs(note_text, sounds, () => audioMask + index++ + 'X')
+		}
 		//Extract the parts that are anki math
 		let math_matches: string[] = []
 		let inline_code_matches: string[] = []
@@ -168,7 +180,7 @@ export class FormatConverter {
 			}
 			note_text = this.curly_to_cloze(note_text)
 		}
-		note_text = this.getAndFormatMedias(note_text)
+		note_text = this.getAndFormatMedias(note_text, false)
 		note_text = this.formatLinks(note_text)
 		//Special for formatting highlights now, but want to avoid any == in code
 		note_text = note_text.replace(HIGHLIGHT_REGEXP, String.raw`<mark>$1</mark>`)
@@ -176,6 +188,14 @@ export class FormatConverter {
 		note_text = this.decensor(note_text, INLINE_CODE_REPLACE, inline_code_matches, false)
 		note_text = renderAnkiMarkdown(note_text)
 		note_text = this.decensor(note_text, MATH_REPLACE, math_matches, true).trim()
+		if (sounds.length) {
+			note_text = note_text.replace(new RegExp(audioMask + '([0-9]+)X', 'g'), (token, n) => {
+				const ref = sounds[Number(n)]
+				if (!ref) return token
+				this.detectedMedia.add(ref.link)
+				return '[sound:' + audioName(ref.link) + ']'
+			})
+		}
 		// Remove unnecessary paragraph tag
 		if (note_text.startsWith(PARA_OPEN) && note_text.endsWith(PARA_CLOSE)) {
 			note_text = note_text.slice(PARA_OPEN.length, -1 * PARA_CLOSE.length)

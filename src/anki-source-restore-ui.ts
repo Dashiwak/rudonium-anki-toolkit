@@ -118,16 +118,20 @@ class RestoreFileViewer extends Modal {
     onOpen(): void {
         const { t } = this
         installModalLayout(this, t)
-        this.titleEl.setText(this.plan.path!)
+        const path = this.plan.path!
+        const split = path.lastIndexOf('/')
+        this.titleEl.setText(path.slice(split + 1))
         this.contentEl.classList.add('rudonium-restore-file-viewer')
-        const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
+        if (split >= 0) this.contentEl.createDiv({ text: path.slice(0, split + 1), cls: ['rudonium-audit-context', 'rudonium-wrap-anywhere'] })
+        const documentView = this.contentEl.createDiv()
+        const actions = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const status = actions.createSpan({ cls: 'rudonium-review-count', attr: { role: 'status' } })
         const track = (line: number) => {
             this.line = line
             status.setText(t(`Cursor · line ${line}`, `Строка курсора · ${line}`))
         }
         track(this.line)
-        fileViewer(this.contentEl, this.plan, this.line, t, track)
-        const actions = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        fileViewer(documentView, this.plan, this.line, t, track)
         actions.createEl('button', { text: t('Use This Line', 'Выбрать эту строку'), cls: 'mod-cta' }).onclick = () => {
             this.select(this.line)
             this.close()
@@ -321,7 +325,8 @@ class AnkiSourceRestoreModal extends ReviewModal {
         }
         if (error) this.contentEl.createEl('p', { text: error, attr: { role: 'alert' } }).classList.add('rudonium-text-error')
         const path = plan?.path ?? failedPath
-        const destination = this.contentEl.createDiv({ cls: 'rudonium-restore-destination' })
+        const target = this.contentEl.createDiv({ cls: 'rudonium-restore-target' })
+        const destination = target.createDiv({ cls: 'rudonium-restore-destination' })
         destination.createSpan({ text: path ? t(`Destination · ${path}`, `Файл назначения · ${path}`)
             : t('Select a destination file', 'Выберите файл назначения') })
         const choose = destination.createEl('button', { text: path ? t('Choose Another File', 'Выбрать другой файл') : t('Choose File', 'Выбрать файл') })
@@ -342,12 +347,12 @@ class AnkiSourceRestoreModal extends ReviewModal {
                 this.child.open()
             }
         }
+        const position = plan?.maxLine !== undefined ? target.createDiv({ cls: 'rudonium-restore-position' }) : undefined
         if (plan?.targetDeck && syncAuditDeckKey(plan.targetDeck) !== syncAuditDeckKey(this.auditDeck)) {
             this.contentEl.createEl('p', { text: t(`File export deck · ${plan.targetDeck}. Audited deck · ${this.auditDeck}.`,
                 `Колода для экспорта этого файла · ${plan.targetDeck}. Проверяемая колода · ${this.auditDeck}.`) })
         }
         for (const warning of plan?.warnings ?? []) this.contentEl.createEl('p', { text: warning })
-        const position = plan?.maxLine !== undefined ? this.contentEl.createDiv({ cls: 'rudonium-restore-position' }) : undefined
         const draft = this.editedDraft ?? plan?.block ?? this.lastBlock
         const editor = draft !== undefined ? this.editor(draft) : undefined
         const baseText = this.lastBlock?.replace(/\r\n?/gu, '\n')
@@ -475,9 +480,11 @@ class AnkiSourceRestoreModal extends ReviewModal {
             this.header()
             const receipt = this.contentEl.createDiv({ cls: 'rudonium-status-row', attr: { role: 'status' } })
             addStatusIcon(receipt, 'success')
-            receipt.createEl('p', { text: t(`Added to ${source.path}, line ${source.line}.`,
-                `Запись добавлена в файл ${source.path}, строка ${source.line}.`) }).classList.add('rudonium-wrap-anywhere')
-            const open = this.contentEl.createEl('button', { text: t('Open in Obsidian', 'Открыть в Obsidian') })
+            const link = receipt.createDiv({ cls: 'rudonium-audit-line' })
+            link.createEl('p', { text: t(`Added to ${source.path}, line ${source.line}.`,
+                `Запись добавлена в файл ${source.path}, строка ${source.line}.`), cls: 'rudonium-wrap-anywhere' })
+            const open = link.createEl('button', { text: t('Open in Obsidian', 'Открыть в Obsidian'),
+                cls: 'rudonium-restore-link', attr: { type: 'button' } })
             open.onclick = async () => {
                 open.disabled = true
                 try {
@@ -488,11 +495,12 @@ class AnkiSourceRestoreModal extends ReviewModal {
                     open.disabled = false
                 }
             }
-            if (this.recheck) this.contentEl.createEl('button', { text: t('Recheck Deck', 'Перепроверить колоду') }).onclick = () => {
+            const footer = this.footer()
+            if (this.recheck) footer.createEl('button', { text: t('Recheck Deck', 'Перепроверить колоду'), cls: 'rudonium-audit-recheck' }).onclick = () => {
                 this.close()
                 this.recheck?.()
             }
-            const done = this.footer().createEl('button', { text: t('Done', 'Готово'), cls: 'mod-cta', attr: { 'data-rudonium-close-action': 'true' } })
+            const done = footer.createEl('button', { text: t('Done', 'Готово'), cls: 'mod-cta', attr: { 'data-rudonium-close-action': 'true' } })
             done.onclick = () => this.close()
             done.focus()
         } catch (error) {

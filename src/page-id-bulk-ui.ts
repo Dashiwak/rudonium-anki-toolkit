@@ -41,12 +41,13 @@ class PageIdBulkModal extends Modal {
         const t = uiFor(this.plugin.settings)
         installModalLayout(this, t)
         this.titleEl.setText(t('Move page IDs across the vault', 'Перенести ID страниц во всём хранилище'))
-        this.contentEl.createEl('p', { text: t('A verified ZIP of the entire vault is saved before the first edit. The move keeps each Anki ID and edits only the selected Markdown pages.',
-            'Перед первой правкой будет сохранён и проверен ZIP всего хранилища. Перенос сохраняет каждый ID Anki и меняет только выбранные Markdown-страницы.') })
-        this.controls = this.contentEl.createDiv()
-        this.status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
+        this.contentEl.classList.add('rudonium-maintenance')
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: t('Only the selected Markdown pages will change. All Anki IDs stay the same.',
+            'Изменятся только выбранные страницы Markdown. Все ID Anki сохранятся.') })
+        this.controls = this.contentEl.createDiv({ cls: 'rudonium-maint-direction' })
+        this.status = this.contentEl.createEl('p', { cls: 'rudonium-maint-summary', attr: { role: 'status', 'aria-live': 'polite' } })
         this.status.classList.add('rudonium-wrapped-text')
-        this.results = this.contentEl.createDiv()
+        this.results = this.contentEl.createDiv({ cls: 'rudonium-maint-results' })
         const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         this.applyButton = footer.createEl('button', { cls: 'mod-cta' })
         this.applyButton.onclick = () => { void this.apply() }
@@ -140,10 +141,12 @@ class PageIdBulkModal extends Modal {
                 if (!this.busy) { this.selected.clear(); this.renderPlan(plan); this.update() }
             }
             this.showPage(this.results, plan.files, (list, row) => {
-                const label = list.createDiv().createEl('label')
+                const label = list.createDiv().createEl('label', { cls: 'rudonium-maint-select' })
                 const box = label.createEl('input', { attr: { type: 'checkbox' } })
                 box.checked = this.selected.has(row.path)
-                label.createSpan({ text: ' ' + row.path + ' · ID ' + row.id + ' · ' + pageIdLocationLabel(row.from, t) + ' → ' + pageIdLocationLabel(plan.target, t) })
+                const description = label.createSpan()
+                description.createSpan({ text: row.path })
+                description.createSpan({ cls: 'rudonium-maint-info', text: 'ID ' + row.id + ' · ' + pageIdLocationLabel(row.from, t) + ' → ' + pageIdLocationLabel(plan.target, t) })
                 box.onchange = () => {
                     if (this.busy) return
                     if (box.checked) this.selected.add(row.path)
@@ -157,11 +160,14 @@ class PageIdBulkModal extends Modal {
             review.createEl('summary', { text: t(`Files requiring review (${plan.skipped.length})`, `Файлы для проверки (${plan.skipped.length})`) })
             this.showPage(review, plan.skipped, (list, row) => list.createEl('p', { text: row.path + ' — ' + row.reason }))
         }
+        if (plan.files.length) this.results.createEl('p', { cls: 'rudonium-maint-context', text: t(
+            'Before editing, Rudonium saves and verifies a ZIP of the entire vault.',
+            'Перед первой правкой Rudonium создаст и проверит ZIP всего хранилища.') })
     }
 
     private showPage<T>(container: HTMLElement, rows: readonly T[], render: (list: HTMLElement, item: T) => void): void {
         const t = uiFor(this.plugin.settings)
-        const list = container.createDiv()
+        const list = container.createDiv({ cls: 'rudonium-maint-list' })
         list.classList.add('rudonium-wrap-anywhere')
         let page = 0
         const pages = Math.ceil(rows.length / pageSize)

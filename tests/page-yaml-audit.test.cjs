@@ -85,3 +85,54 @@ test('audit distinguishes the ID inside an unrecognised card model from an isola
     { file, path: file.path, content, bullets: [] }, markers, new Map(), false, { bytes: 0, count: 0 }, {})
     assert.deepEqual(Array.from(result.unparsedIds, row => [row.id, row.formatIssue?.code]), [[45, 'unknown-note-type'], [46, undefined]])
 })
+
+test('audit identifies malformed marked and unlinked explicit cards while excluding fenced samples', async () => {
+    const content = ['@словарь', 'Word: Haus', 'Changed: дом', '', 'START', 'UnknownModel', 'Front: new', 'END', '',
+        '```md', 'START', 'UnknownModel', 'END', '```'].join('\n')
+    const file = {path: 'Deutsch.md'}
+    const mods = await load(['vault-sync-audit', 'card-export-diagnostics', 'marker-rule-parser', 'anki-id-marker', 'markdown-pipeline', 'duplicate-markers'], {
+        authoredCardTagOverrides: () => undefined, readRecoveryMarker: () => undefined, syncAuditDeckKey: s => s,
+    }, {'vault-sync-audit': fs.readFileSync(overlay.file('vault-sync-audit.ts'), 'utf8') + '\nexport {collectFileAudit}'})
+    const fields = {Deutsch: ['Word', 'Translation']}
+    const rules = [{model:'Deutsch', marker:'@словарь', format:'block', useAnkiNames:true,
+        fields: fields.Deutsch.map(anki => ({anki, markdown:anki}))}]
+    const marked = mods['marker-rule-parser'].readMarkerRecords(content, rules, fields)
+    const result = await mods['vault-sync-audit'].collectFileAudit({
+        deckRouteFor: () => undefined,
+        parseMarkdown: () => ({ global_tags: '', target_deck:'D', notes_to_edit: [], all_notes_to_add: [], auditNoteRanges: [],
+            markerRuleIssues: marked.issues, markerRuleRanges: marked.ranges }),
+    }, { fields_dict: fields, markdown_rules:rules, NOTE_REGEXP:/START/u, INLINE_REGEXP:/STARTI/u, EMPTY_REGEXP:/(?!)/gu },
+    {file, path:file.path, content, bullets:[]}, [], new Map(), false, {bytes:0, count:0}, {})
+    assert.deepEqual(Array.from(result.formatProblems, finding => [finding.path, finding.line, finding.issue.code]),
+        [['Deutsch.md',3,'unrecognized-block'], ['Deutsch.md',5,'unknown-note-type']])
+    assert.equal(result.errors.length, 0)
+})
+
+test('linked Markdown diagnostics point to the invalid field or header and retain marker coordinates', async () => {
+    const file = {path:'Deutsch.md'}
+    const mods = await load(['vault-sync-audit', 'card-export-diagnostics', 'marker-rule-parser', 'marker-rule-issues',
+        'anki-id-marker', 'markdown-pipeline', 'duplicate-markers'], {
+        authoredCardTagOverrides: () => undefined, readRecoveryMarker: () => undefined, syncAuditDeckKey: s => s,
+    }, {'vault-sync-audit': fs.readFileSync(overlay.file('vault-sync-audit.ts'), 'utf8') + '\nexport {collectFileAudit}'})
+    const fields = {Deutsch: ['Word', 'Translation', 'Level', 'Example']}
+    const rules = ['block', 'table'].map(format => ({model:'Deutsch', marker:'@'+format, format, useAnkiNames:true,
+        fields: fields.Deutsch.map(anki => ({anki, markdown:anki}))}))
+    for (const [lines, expected] of [
+        [['@block','Word: Haus','Changed: дом','Level: A1','Example: Das ist ein Haus.','<!--ID: 45 | 2026-12-03-->'], [[45,3,6]]],
+        [['@table','','| Word | Changed | Level | Example | ID Anki |', '| --- | --- | --- | --- | --- |',
+          '| Haus | дом | A1 | Das ist ein Haus. | <!--ID: 45--> |','| Hut | шляпа | A1 | Ein Hut. | <!--ID: 46--> |'], [[45,3,5],[46,3,6]]],
+    ]) {
+        const content = lines.join('\r\n')
+        const marked = mods['marker-rule-parser'].readMarkerRecords(content, rules, fields)
+        const markers = mods['duplicate-markers'].findIdMarkers(content)
+        const result = await mods['vault-sync-audit'].collectFileAudit({
+            deckRouteFor: () => undefined,
+            parseMarkdown: () => ({ global_tags: '', target_deck:'D', notes_to_edit: [], all_notes_to_add: [], auditNoteRanges: [],
+                markerRuleIssues: marked.issues, markerRuleRanges: marked.ranges }),
+        }, { fields_dict: fields, markdown_rules:rules, NOTE_REGEXP:/START/u, INLINE_REGEXP:/STARTI/u, EMPTY_REGEXP:/(?!)/gu },
+        {file, path:file.path, content, bullets:[]}, markers, new Map(), false, {bytes:0, count:0}, {})
+        assert.deepEqual(Array.from(result.unparsedIds, row => [row.id, row.line, row.markerLine]), expected)
+        assert.ok(result.unparsedIds.every(row => row.formatIssue?.code === 'unrecognized-block' && row.endLine >= row.markerLine))
+        assert.equal(result.errors.length, 0)
+    }
+})

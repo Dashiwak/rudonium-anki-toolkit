@@ -79,20 +79,29 @@ class ArchiveFoldersModal extends Modal {
         this.titleEl.setText(t('Archive Folder Selection', 'Папки для архивирования'))
         this.modalEl.classList.add('rudonium-modal-56rem')
         installModalLayout(this, t)
-        contentEl.createEl('p', { text: t(
-            'Include several folders and exclude subfolders such as Photos. An included folder includes its descendants. Exclusions always take precedence. With no included folders, all vault folders are considered.',
-            'Включите несколько папок и исключите подпапки, например фотографии. Выбранная папка включает вложенные папки. Исключение имеет приоритет. Если включённых папок нет, рассматривается всё хранилище.') })
-        const summary = contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
-        const preview = contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
-        const feedback = contentEl.createEl('p', { attr: { role: 'alert' } })
+        contentEl.classList.add('rudonium-maintenance')
+        contentEl.createEl('p', { cls: 'rudonium-maint-context', text: t(
+            'Selection includes subfolders. With no folders selected, the scope is the whole vault. Exclusions take priority.',
+            'Выбор включает подпапки. Если папки не выбраны, учитываются все папки хранилища. Исключения имеют приоритет.') })
+        const totals = contentEl.createDiv({ cls: 'rudonium-maint-summary', attr: { role: 'status', 'aria-live': 'polite' } })
+        const summary = totals.createSpan()
+        const preview = totals.createSpan({ cls: 'rudonium-maint-info' })
+        const feedback = contentEl.createEl('p', { cls: 'rudonium-maint-caution', attr: { role: 'alert' } })
         feedback.classList.add('rudonium-wrap-anywhere')
         const found = vaultFolderEntries(plugin.app.vault)
         const known = new Set(found.map(entry => entry.path))
+        const missing = new Set<string>()
         const entries = [...found]
         for (const path of [...draft.includeFolders, ...draft.excludeFolders]) {
-            if (!known.has(path)) { entries.push({ path, keywords: t('Missing folder', 'Отсутствующая папка') }); known.add(path) }
+            if (!known.has(path) && !missing.has(path)) {
+                entries.push({ path, keywords: t('Missing folder', 'Отсутствующая папка') })
+                missing.add(path)
+            }
         }
-        const controls = contentEl.createDiv({ cls: 'modal-button-container' })
+        const indicatorText = (path: string) => missing.has(path) ? t('Missing folder', 'Папка не найдена')
+            : archivePathIncluded(`${path}/archive-example.md`, draft)
+                ? t('Included', 'Входит в архив') : t('Excluded', 'Пропускается')
+        const controls = contentEl.createDiv({ cls: 'rudonium-maint-tools' })
         const all = controls.createEl('button', { text: t('Include All Folders', 'Включить все папки') })
         const clearExclusions = controls.createEl('button', { text: t('Clear Exclusions', 'Снять исключения') })
         const treeContainer = contentEl.createDiv()
@@ -101,12 +110,12 @@ class ArchiveFoldersModal extends Modal {
         const refreshIndicators = () => {
             for (const [path, item] of indicators) {
                 item.select.value = draft.excludeFolders.includes(path) ? 'exclude' : draft.includeFolders.includes(path) ? 'include' : 'inherit'
-                item.label.setText(archivePathIncluded(`${path}/archive-example.md`, draft)
-                    ? t('Included', 'Входит в архив') : t('Excluded', 'Пропускается'))
+                item.label.setText(indicatorText(path))
             }
         }
         const updateSummary = () => {
             summary.setText(describeArchiveScope(draft, t))
+            preview.setText(t('Counting files…', 'Подсчитываем файлы…'))
             const revision = ++this.previewRevision
             if (this.timer !== undefined) this.timerWindow?.clearTimeout(this.timer)
             this.timerWindow = this.contentEl.ownerDocument.defaultView ?? window
@@ -118,7 +127,11 @@ class ArchiveFoldersModal extends Modal {
                         `Файлов ${result.totalFiles.toLocaleString()} · Markdown ${result.markdownFiles.toLocaleString()} · вложений ${result.attachments.toLocaleString()} · ${archiveSize(result.totalBytes)}. Исключено файлов ${result.excludedFiles.toLocaleString()} (${archiveSize(result.excludedBytes)}).`))
                     feedback.setText(result.missingFolders.length ? t(`Missing folders · ${result.missingFolders.join(', ')}`,
                         `Отсутствующие папки · ${result.missingFolders.join(', ')}`) : '')
-                }, error => { if (!this.closed && revision === this.previewRevision) feedback.setText(uiDiagnostic(error, t)) })
+                }, error => {
+                    if (this.closed || revision !== this.previewRevision) return
+                    preview.setText('')
+                    feedback.setText(uiDiagnostic(error, t))
+                })
             }, 100)
         }
         const renderTree = () => {
@@ -134,8 +147,8 @@ class ArchiveFoldersModal extends Modal {
                     control.value = draft.excludeFolders.includes(entry.path) ? 'exclude' : draft.includeFolders.includes(entry.path) ? 'include' : 'inherit'
                     const indicator = label.createEl('small')
                     indicator.classList.add('rudonium-block')
-                    indicator.setText(archivePathIncluded(`${entry.path}/archive-example.md`, draft)
-                        ? t('Included', 'Входит в архив') : t('Excluded', 'Пропускается'))
+                    indicator.setText(indicatorText(entry.path))
+                    if (missing.has(entry.path)) indicator.classList.add('rudonium-text-warning')
                     indicators.set(entry.path, { select: control, label: indicator })
                     control.onchange = () => {
                         if (this.busy) return

@@ -79,22 +79,29 @@ test("startup displays a migration error once and supports migration-free initia
     assert.deepEqual(ready.errors, []);
 });
 
-test("a settings read failure and concurrent migration retries register the sync ribbon once", async () => {
-    const hooks = ["registerFastScan", "registerRuleChangeRecovery", "registerSetupCommand", "registerCardPreview", "registerSupportCommand",
+async function ribbonFixture() {
+    const hooks = ["installStudyCreator", "installCommandMenus", "registerFastScan", "registerRuleChangeRecovery", "registerSetupCommand", "registerCardPreview", "registerSupportCommand",
         "registerPageMigrationCommand", "registerLostIdRecoveryCommand", "registerFrozenFieldsCommand", "registerZipImport",
         "registerEditorCardWarnings", "registerEditorIdFolding", "registerArchivedCardDisplay", "registerIdMarkerConversion",
         "registerPageIdBulk", "registerPageFieldEditor", "registerOpenCardInAnki", "registerCardSourceLinks"];
     const icons = [], ribbons = [];
     const {plugin} = await loadPlugin({
         ...Object.fromEntries(hooks.map(name => [name, () => {}])),
-        SettingsTab: class {}, addIcon: name => icons.push(name), ANKI_ICON: "<svg></svg>",
+        SettingsTab: class {}, addIcon: (name, svg) => icons.push([name, svg]), ANKI_ICON: "<svg></svg>",
     });
-    plugin.addRibbonIcon = (name, label) => {
+    let activate;
+    plugin.addRibbonIcon = (name, label, callback) => {
+        activate = callback;
         ribbons.push([name, label]);
         return { classList: { add(css) { assert.equal(css, 'rudonium-ribbon-action'); } } };
     };
     plugin.addCommand = () => {};
     plugin.addSettingTab = () => {};
+    return {plugin, icons, ribbons, activate: event => activate(event)};
+}
+
+test("a settings read failure and concurrent migration retries register the sync ribbon once", async () => {
+    const {plugin, icons, ribbons} = await ribbonFixture();
     plugin.loadSettings = async () => { throw Error("temporary read failure"); };
     await assert.rejects(plugin.startRudonium(), {name: "RudoniumSettingsReadError"});
     assert.deepEqual(ribbons, []);
@@ -103,8 +110,42 @@ test("a settings read failure and concurrent migration retries register the sync
     await Promise.all([plugin.startRudonium(), plugin.startRudonium()]);
     await plugin.startRudonium();
     assert.equal(reads, 1);
-    assert.deepEqual(icons, ["rudonium-anki-sync"]);
-    assert.deepEqual(ribbons, [["rudonium-anki-sync", "Rudonium — Синхронизировать хранилище с Anki"]]);
+    assert.deepEqual(icons.map(([name]) => name), ["rudonium-anki-sync", "rudonium-ribbon-sync"]);
+    assert.deepEqual(ribbons, [["rudonium-ribbon-sync", "Rudonium — Синхронизировать хранилище с Anki"]]);
+});
+
+test("the ribbon R and star share the theme color, independently of the editor and full logo", async () => {
+    const {plugin, icons, ribbons} = await ribbonFixture();
+    plugin.loadSettings = () => plugin.getDefaultSettings();
+    await plugin.startRudonium();
+    const registered = new Map(icons);
+    assert.equal(registered.get("rudonium-anki-sync"), "<svg></svg>");
+    const glyph = registered.get(ribbons[0][0]);
+    const paths = glyph.match(/<path\b[^>]*>/g);
+    assert.equal(paths.length, 2);
+    assert.match(paths[0], /stroke="currentColor"/);
+    assert.match(paths[1], /fill="currentColor"/);
+    assert.doesNotMatch(glyph, /#[0-9a-f]{3}|var\(|<image/i);
+    const css = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
+    assert.doesNotMatch(css, /\.rudonium-ribbon-action\s*(?:>\s*svg|::before)/);
+    assert.match(css, /\.rudonium-brand-mark\b[^{]*\{\s*--rudonium-logo:/);
+});
+
+test("the sync ribbon only runs for a primary click, including keyboard activation", async () => {
+    const {plugin, activate} = await ribbonFixture();
+    plugin.loadSettings = () => plugin.getDefaultSettings();
+    let scans = 0;
+    plugin.scanVault = async () => { scans++; };
+    await plugin.startRudonium();
+    for (const [type, button] of [["contextmenu", 2], ["auxclick", 2], ["click", 2],
+        ["contextmenu", 0], ["auxclick", 1], ["click", 1]]) {
+        await activate({type, button});
+        assert.equal(scans, 0, type + " button " + button);
+    }
+    await activate({type:"click", button:0, detail:1});
+    assert.equal(scans, 1);
+    await activate({type:"click", button:0, detail:0});
+    assert.equal(scans, 2);
 });
 
 test("default settings wait for storage, and shutdown reports a failed queued write", async () => {
@@ -145,14 +186,17 @@ test("first startup saves the default preferences and reopening preserves explic
     plugin.saveData = async data => { saved = data; };
     const fresh = await plugin.loadSettings();
     assert.equal(fresh.QUICK_START_STATUS, "pending");
+    assert.equal(fresh.COMMAND_PALETTE_MODE, "basic");
     assert.equal(fresh.BIDIRECTIONAL_SYNC, false);
     assert.equal(fresh.BIDIRECTIONAL_CONFLICT_POLICY, "latest");
     assert.equal(fresh.SKIP_SYNC_ERRORS, false);
     assert.equal(saved.settings.SKIP_SYNC_ERRORS, false);
     assert.equal(fresh.SYNC_RESULT_SECONDS, 5);
-    saved.settings = {...saved.settings, SKIP_SYNC_ERRORS: true, BIDIRECTIONAL_CONFLICT_POLICY: "skip",
+    saved.settings = {...saved.settings, COMMAND_PALETTE_MODE: "custom", COMMAND_PALETTE_CUSTOM: ["anki-scan-vault"], SKIP_SYNC_ERRORS: true, BIDIRECTIONAL_CONFLICT_POLICY: "skip",
         SYNC_RESULT_AUTO_CLOSE: false, SYNC_RESULT_SECONDS: 10};
     const reopened = await plugin.loadSettings();
+    assert.equal(reopened.COMMAND_PALETTE_MODE, "custom");
+    assert.deepEqual([...reopened.COMMAND_PALETTE_CUSTOM], ["anki-scan-vault"]);
     assert.equal(reopened.SYNC_RESULT_SECONDS, 10);
     assert.equal(reopened.SYNC_RESULT_AUTO_CLOSE, false);
     assert.equal(reopened.SKIP_SYNC_ERRORS, true);
@@ -173,6 +217,7 @@ test("startup reads one consistent legacy snapshot and preserves newer settings 
     plugin.saveData = async () => { throw new Error("unexpected write"); };
     const settings = await plugin.loadSettings();
     assert.equal(reads, 1);
+    assert.equal(settings.COMMAND_PALETTE_MODE, "all");
     assert.equal(settings.Defaults.Deck, "A::B");
     assert.equal(settings.Defaults.Tag, "");
     assert.equal(settings.Defaults["Scan Directory"], undefined);

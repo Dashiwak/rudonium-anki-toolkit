@@ -9,10 +9,11 @@
 import { findLinkedBullets } from './linked-bullets'
 import { customRegexpKey, matchCustomRegexps } from './custom-regexp-worker'
 import type { CustomRegexpOptions } from './custom-regexp-worker'
-import { currentCardExpression, isKnowledgeRule, remNoteExpression, standardKnowledgeExpression, explicitNoteEndLine, explicitNoteStartLine } from './card-format-presets'
+import { separatorRepair, type SeparatorRepair, currentCardExpression, isKnowledgeRule, remNoteExpression, standardKnowledgeExpression, explicitNoteEndLine, explicitNoteStartLine } from './card-format-presets'
 import { hasPageYamlIdText } from './page-frontmatter'
 import { activeCardMarkdown } from './archived-card'
-import { maskIdMarkerHtmlLiterals } from './id-marker-literals'
+import { maskIdMarkerHtmlLiterals, cardSeparatorVisible } from './id-marker-literals'
+import { readDelimitedRule } from './delimited-rule'
 import { markedPageAnswerBoundary, parseAnkiIdMarker } from './anki-id-marker'
 import { Md5 } from 'ts-md5'
 import { isDuplicateFirstFieldErrorMessage } from './anki-transport'
@@ -34,7 +35,10 @@ export type ExportCardIssueCode =
 export interface ExportCardIssue {
     code: ExportCardIssueCode
     line: number
+    /** The line to show can be the question, while the Anki ID is below it. */
+    markerLine?: number
     message: string
+    russianMessage?: string
     id?: number
     deck?: string
     source?: ExportCardLocation
@@ -73,6 +77,8 @@ interface InspectSource<T extends CardRange> {
     noteTypes: ReadonlySet<string>
     existingIds: ReadonlySet<number>
     duplicateIds: ReadonlyMap<number, string>
+    markerRuleIssues?: readonly import('./marker-rule-parser').MarkerRuleIssue[]
+    markerRuleRanges?: ReadonlyArray<readonly [number, number]>
     tableIdWarnings?: ReadonlyArray<{ id: number; line: number }>
     linkedRanges?: readonly CardRange[]
     malformedLinks?: readonly MalformedLink[]
@@ -89,13 +95,15 @@ interface CardInspection<T extends CardRange> {
 
 export function isExportCardIssue(value: unknown): value is ExportCardIssue {
     if (!value || typeof value !== 'object') return false
-    const { code, line, message, id, deck, source, duplicateOrigin, otherSource, ankiCandidates, fields } = value as Partial<ExportCardIssue>
+    const { code, line, markerLine, message, russianMessage, id, deck, source, duplicateOrigin, otherSource, ankiCandidates, fields } = value as Partial<ExportCardIssue>
     return (code === 'anki-only' || code === 'bidi-collision' || code === 'field-conflict' || code === 'anki-note-read' || code === 'mismatched-note-type' || code === 'missing-note-type' || code === 'unknown-note-type' || code === 'unrecognized-block' ||
         code === 'missing-id' || code === 'unmatched-id' || code === 'duplicate-id' ||
         code === 'duplicate-first-field' || code === 'unconfirmed-response' || code === 'protected-block' ||
         code === 'conflicting-deck-directive') &&
         typeof line === 'number' && Number.isSafeInteger(line) && line > 0 && typeof message === 'string' &&
+        (russianMessage === undefined || typeof russianMessage === 'string') &&
         (id === undefined || Number.isSafeInteger(id) && id > 0) &&
+        (markerLine === undefined || id !== undefined && Number.isSafeInteger(markerLine) && markerLine > 0) &&
         (deck === undefined || typeof deck === 'string') &&
         (fields === undefined || Array.isArray(fields) && fields.every(field => typeof field === 'string')) &&
         (duplicateOrigin === undefined || duplicateOrigin === 'anki' || duplicateOrigin === 'batch') &&
@@ -119,8 +127,23 @@ function isDuplicateCandidate(value: DuplicateAnkiCandidate): boolean {
             (field.anki === undefined || typeof field.anki === 'string'))
 }
 
+const separatorAdviceRu = 'Строка карточки больше не соответствует правилу. Восстановите пробелы вокруг разделителя полей ::. Маркер ID и его дату можно оставить.'
+const unrecognizedBlockRu = 'Формат карточки не распознан. Проверьте её поля и закрывающий маркер.'
+const unrecognizedBlockSuffix = 'card could not be parsed. Check its fields and closing marker.'
+
+// Two-way review may already have translated the diagnostic before the prompt opens.
+export function formatPromptHint(issue: ExportCardIssue, t: UiText): string {
+    if (issue.russianMessage) return t(issue.message, issue.russianMessage)
+    const message = issue.message
+    if (!message || message === unrecognizedBlockRu || message.endsWith(unrecognizedBlockSuffix)) return ''
+    if (message === separatorAdvice || message === separatorAdviceRu)
+        return t('Restore the spaces around the :: separator.', 'Восстановите пробелы вокруг разделителя ::.')
+    return message
+}
+
 export function exportCardIssueText(issue: ExportCardIssue, t: UiText): string {
     const id = issue.id
+    if (issue.russianMessage) return t(issue.message, issue.russianMessage)
     switch (issue.code) {
         case 'anki-only': return t(`The Anki note ${id ?? ''} has no Markdown source in this vault.`,
             `У записи Anki ${id ?? ''} нет источника в этом хранилище.`)
@@ -138,7 +161,7 @@ export function exportCardIssueText(issue: ExportCardIssue, t: UiText): string {
                 'Тип записи отсутствует в Anki. Проверьте настройки типов записей.')
         }
         case 'unrecognized-block': return issue.message === separatorAdvice ? t(separatorAdvice,
-            'Строка карточки больше не соответствует правилу. Восстановите пробелы вокруг разделителя полей ::. Маркер ID и его дату можно оставить.') : t(issue.message, 'Формат карточки не распознан. Проверьте её поля и закрывающий маркер.')
+            separatorAdviceRu) : t(issue.message, unrecognizedBlockRu)
         case 'unmatched-id': return issue.message === tableIdAdvice ? t(tableIdAdvice, 'ID находится в ячейке. Перенесите строку ID под таблицу.') : /^Damaged Anki ID marker/.test(issue.message)
             ? t(issue.message, `Повреждён маркер ID. Проверьте исходную карточку в Anki и исправьте маркер на ID: ${id ?? '…'}.`)
             : t(issue.message, `Карточка около ID ${id ?? '…'} не распознана. Проверьте разметку или регулярное выражение.`)
@@ -463,6 +486,53 @@ export interface MalformedLink {
     issue: ExportCardIssue & { id: number; source: ExportCardLocation }
 }
 
+// A wizard-generated row has a known literal separator, an exact field count and no
+// delimiter inside a field. In other expressions, narrow the suggestion to the known bullet syntax.
+function candidateSpaceOffsets(line: string, expression: string): number[] | undefined {
+    if (!line || line.length > 16384) return
+    const layout = readDelimitedRule(expression)
+    if (!layout?.line?.spaced || layout.multiline) return expression.includes('::') ? separatorRepair(line, true)?.offsets : undefined
+    const token = layout.separator
+    const visible = cardSeparatorVisible(line)
+    const offsets: number[] = []
+    let joins = 0
+    for (let at = line.indexOf(token); at >= 0; at = line.indexOf(token, at + token.length)) {
+        const end = at + token.length
+        if (!at || end >= line.length || !visible(at, token) || ++joins >= layout.count) return
+        if (!/[ \t]/u.test(line[at - 1])) offsets.push(at)
+        if (!/[ \t]/u.test(line[end])) offsets.push(end)
+    }
+    return joins === layout.count - 1 && offsets.length && offsets.length <= 8 ? offsets : undefined
+}
+
+/** Only propose insertions which the owner's actual expression requires. Never execute user regexps on the UI thread. */
+export async function suggestSeparatorSpacing(line: string, expression: string,
+    options?: CustomRegexpOptions): Promise<SeparatorRepair | undefined> {
+    if (currentCardExpression(expression) === remNoteExpression) return
+    if (isKnowledgeRule(expression)) return separatorRepair(line, true)
+    const possible = candidateSpaceOffsets(line, expression)
+    if (!possible) return
+    const alternatives: { at: number; line: string; offsets: number[] }[] = []
+    const count = 2 ** possible.length
+    if (count * (line.length + possible.length + 1) > 512_000) return
+    let at = 0
+    for (let mask = 0; mask < count; mask++) {
+        const offsets = possible.filter((_offset, i) => (mask & 2 ** i) !== 0)
+        let sample = line
+        for (const offset of [...offsets].reverse()) sample = sample.slice(0, offset) + ' ' + sample.slice(offset)
+        alternatives.push({ at, line: sample, offsets })
+        at += sample.length + 1
+    }
+    const pattern = { source: expression, flags: 'gm' }
+    const result = await matchCustomRegexps(alternatives.map(sample => sample.line).join('\n'), [pattern], options)
+    const matches = new Map((result.get(customRegexpKey(pattern)) ?? []).map(match => [match.index, match[0]]))
+    const accepted = alternatives.filter(sample => matches.get(sample.at) === sample.line)
+        .sort((a, b) => a.offsets.length - b.offsets.length)
+    const best = accepted[0]
+    if (!best?.offsets.length || accepted[1]?.offsets.length === best.offsets.length) return
+    return { before: line, after: best.line, offsets: best.offsets }
+}
+
 /** A date is metadata of the ID line. Diagnose the card above it using the rule for its owner. */
 export async function inspectLinkedSeparators(text: string, syntax: DuplicateMarkerSyntax | undefined,
     expressions: Readonly<Record<string, string>>, ownerName?: (id: number) => string | undefined,
@@ -517,7 +587,7 @@ export async function inspectLinkedSeparators(text: string, syntax: DuplicateMar
         const source = {line, endLine: markerLine, startColumn: 0, endColumn: body.length - body.lastIndexOf('\n') - 1,
             digest: exportCardSourceDigest(body)}
         problems.push({id: bullet.id, start: bullet.start, end: bullet.end,
-            issue: {code: 'unrecognized-block', id: bullet.id, line, source, message: separatorAdvice}})
+            issue: {code: 'unrecognized-block', id: bullet.id, line, markerLine, source, message: separatorAdvice}})
     }
     return problems
 }
@@ -533,7 +603,7 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
     const inlineStart = input.syntax?.['Begin Inline Note'] ?? 'STARTI'
     const inlineEnd = input.syntax?.['End Inline Note'] ?? 'ENDI'
     const deleteMarker = input.syntax?.['Delete Note Line'] ?? 'DELETE'
-    if (!mayHaveCardMarkers(text, input.syntax)) {
+    if (!input.markerRuleIssues?.length && !mayHaveCardMarkers(text, input.syntax)) {
         return { issues, skippedNew, skippedIds }
     }
 
@@ -581,12 +651,30 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
         }
         return Math.max(1, low)
     }
+    const markerProblems = new Map<number, ExportCardIssue>()
+    const owned = input.markerRuleRanges ?? []
+    const blockedRanges: Array<readonly [number, number]> = []
+    const structured = input.markerRuleIssues ?? []
+    let owner = 0
+    const invalidOwners = new Set<number>()
+    for (const problem of structured) {
+        const first = rows[lineAt(problem.start) - 1], last = rows[lineAt(Math.max(problem.start, problem.end - 1)) - 1]
+        const issue: ExportCardIssue = { code: 'unrecognized-block', message: problem.message, russianMessage: problem.russianMessage,
+            line: problem.line, id: problem.id, source: { line: first.line, endLine: last.line, startColumn: problem.start - first.offset,
+                endColumn: Math.min(last.end, problem.end) - last.offset } }
+        issues.push(issue)
+        while (owner < owned.length && owned[owner][1] <= problem.start) owner++
+        if (owner < owned.length && owned[owner][0] <= problem.start) invalidOwners.add(owner)
+        if (problem.id !== undefined) { skippedIds.add(problem.id); markerProblems.set(problem.id, issue) }
+    }
+    for (const index of invalidOwners) blockedRanges.push(owned[index])
+    const withinProblem = makeSpanLookup(blockedRanges)
     const malformedCards: ExportCardIssue[] = []
     const flagBlock = (row: SourceLine, offset: number, finish: number, type: string | undefined, form: string) => {
         const code: ExportCardIssueCode = !type ? 'missing-note-type' : !noteTypes.has(type) ? 'unknown-note-type' : 'unrecognized-block'
         const message = !type ? `${form} card needs a note type.` :
             !noteTypes.has(type) ? `Unknown Anki note type “${type}”. Check Note Type Settings.` :
-                `${form} card could not be parsed. Check its fields and closing marker.`
+                `${form} ${unrecognizedBlockSuffix}`
         const endRow = rows[lineAt(Math.max(offset, finish - 1)) - 1]
         const source = { line: row.line, startColumn: offset - row.offset, endLine: endRow.line,
             endColumn: Math.min(finish, endRow.end) - endRow.offset }
@@ -723,6 +811,10 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
         const row = rows[marker.line - 1]
         if (!row) continue
         const offset = row.offset + marker.column
+        if (!duplicateIds.has(marker.id) && (markerProblems.has(marker.id) || withinProblem(offset) && !edits.has(marker.id))) {
+            skippedIds.add(marker.id)
+            continue
+        }
         if (marker.location !== 'yaml' && (!isSourceRegion(offset) || isComment(offset) && !damagedMarkers.get(marker) ||
             startsToken(row.text.trimStart(), deleteMarker) ||
             (deleteMarker && rows[marker.line - 2]?.text.trim() === deleteMarker))) continue
@@ -770,7 +862,10 @@ export function inspectCardSources<T extends CardRange>(input: InspectSource<T>)
             skippedIds.add(marker.id)
         } else continue
         const malformed = malformedCardAt(offset, row)
-        if (malformed) malformed.id ??= marker.id
+        if (malformed && malformed.id === undefined) {
+            malformed.id = marker.id
+            malformed.markerLine = marker.line
+        }
         if (accepted) {
             reportedLinkedIds.add(`${marker.id}:${marker.line}`)
             continue

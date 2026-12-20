@@ -7,9 +7,10 @@
  * сторон до подтверждения результата, прежде чем менять продвижение сохранённой точки
  * синхронизации.
  */
-import { inspectLinkedSeparators, exportCardIssueText } from './card-export-diagnostics'
+import { inspectLinkedSeparators, exportCardIssueText, formatPromptHint } from './card-export-diagnostics'
+import type { ExportCardLocation } from './card-export-diagnostics'
 import { currentCardExpression, hasLinkedAnswerSlot, isKnowledgeBullet, isRemNoteBullet, isKnowledgeRule, separatorRepair, type SeparatorRepair, knowledgeBulletExpression, remNoteExpression } from './card-format-presets'
-import { sameEditorText, makeSpanOverlap } from './markdown-pipeline'
+import { sameEditorText, makeSpanOverlap, maskMarkdownSpans } from './markdown-pipeline'
 import { MarkdownView, Notice } from 'obsidian'
 import type { App, TFile } from 'obsidian'
 import type MyPlugin from '../main'
@@ -21,24 +22,31 @@ import type { SourceFieldUpdates, SourceSuffixes } from './bidirectional-source-
 import { readNoteRowsWithRecovery } from './note-existence'
 import { isRecord, parseExistingNoteSnapshot, snapshotFields, snapshotKey } from './anki-delta'
 import type { NoteSnapshot } from './anki-delta'
+import { verifyStudyBindings } from './study-guard'
 import { AnkiProfileError, checkPinnedAnkiProfile, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'
 import { hasPendingAnkiWrite, hasPendingBidirectionalWrite, pendingAnkiWriteMessage, withBidirectionalWriteDeadline } from './anki-transport'
 import { showAnkiProfileProblem } from './anki-profile-ui'
 import { readRecoveryMarker } from './export-recovery'
 import { FileManager, frontmatterTags, mergeTags } from './files-manager'
-import { openOneWayHistory, pendingEditorOwners, prepareInitialSchema, saveBidirectionalEditors, settingsWithoutAuditMode, withFastScanReadLock } from './scan-state'
+import { openOneWayHistory, pendingEditorOwners, prepareInitialSchema, saveBidirectionalEditors, settingsWithoutAuditMode, states, withFastScanReadLock } from './scan-state'
+import { audioRefs, localAudioLinks, readAudioText, removedAudioNames } from './audio-field'
+import { audioVerification, conflictIn, inspectAudio, localFork, preserveAudioNames, transferAudio, type AudioCard } from './audio-bidirectional'
+import { imageAliases } from './media-sync'
 import { sameFieldValue } from './anki-field-value'
 import { confirmedFieldDigest, matchesConfirmedField, oneWayFieldDigest } from './oneway-history'
 import type { OneWayHistory, OneWayReceipt, OneWayRecord } from './oneway-history'
 import { createFullMigrationBackup, ensureScheduledBackup } from './vault-backup'
 import { findIdMarkers } from './duplicate-markers'
-import { formatLocalIdDate, idDatePatch, pageIdDatePatch } from './anki-id-marker'
+import { formatLocalIdDate, idDatePatch, pageIdDatePatch, tableCellIdDatePatch } from './anki-id-marker'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
 import { findLinkedBullets } from './linked-bullets'
 import type { LinkedBullet, LinkedBulletModel } from './linked-bullets'
 import { linkedSectionBlock, maskSectionCards, readSectionCards } from './section-cards'
 import { findPresetBlocks, isDeckPageSchema, isLinkedPageSchema, pageBlock, pageSourceContext, presetReaders, readPageCard } from './page-card'
 import { pageContentTags } from './page-frontmatter'
+import { readMarkerRecords, type MarkerRecord, type MarkerRuleIssue } from './marker-rule-parser'
+import { markerIssueAt } from './marker-rule-issues'
+import type { MarkerRule } from './marker-rule-settings'
 import { findBidirectionalBlocks, isWritableBlockExtraName } from './bidirectional-blocks'
 import type { BidirectionalBlock } from './bidirectional-blocks'
 import { maskLegacyFieldSections } from './legacy-field-sections'
@@ -55,7 +63,7 @@ import { explicitDeletes, cleanConfirmedDeletes, deletionSignature, sourceRemova
 import type { ExplicitDeletes, SourceRemoval } from './deletion-source'
 import { describeSyncPath, resolveSyncScope, scanProfileFreeSettings, syncScopeSignature } from './sync-profiles'
 import { indexVaultIds, type VaultIdLocation } from './vault-id-index'
-import { applyMarkdownPatches, isEditableBlockField, isEditableMarkdownField, MarkdownFieldBoundaryError, planExplicitBlockPatches,
+import { applyMarkdownPatches, isEditableBlockField, isEditableMarkdownField, MarkdownFieldBoundaryError, matchesStudyImage, planExplicitBlockPatches,
     planLinkedBulletPatches, readCardTagOverride, readEditableAnkiBlockField, readEditableAnkiField,
     readGeneratedAnkiBacklink, reconcileCardTags, writeEditableAnkiBlockField, writeEditableAnkiField } from './bidirectional-markdown'
 import type { MarkdownPatch } from './bidirectional-markdown'
@@ -118,6 +126,7 @@ interface SourceFile {
     // The full source is parsed for heading context and file directives. Only cards[] can produce operations.
     markers: ReturnType<typeof readSuspendMarkers>
     parserText?: string
+    malformedMarkerRules?: boolean
     parseIds?: number[]
     readAfterCustomEdit?: (content: string) => Promise<Awaited<ReturnType<FileManager['parseMarkdown']>>>
 }
@@ -136,6 +145,8 @@ interface LocalCard {
     deletionSource?: string
 }
 interface Link extends LocalCard {
+    audio?: AudioCard
+    imageUnchanged?: () => boolean
     requiresOutboundChoice?: ReadonlySet<SyncChangeField>
     initialTagBase?: readonly string[]
     clockMod?: number
@@ -177,7 +188,39 @@ function sourceStamp(file: TFile, revision: number): SourceStamp {
     return [mtime, ctime, size, revision]
 }
 
+// Geometry refers to a particular attachment. A different file with the same basename
+// must not inherit the masks. Recheck the resolved path and stamp at Apply as well.
+function studyImages(plugin: MyPlugin, profile: string) {
+    const index = states.get(plugin)?.mediaIndex
+    const aliases = index?.size ? imageAliases(index, profile) : undefined
+    const receipts = new Map<string, { path: string; stamp: number[]; pending: boolean }>()
+    for (const record of index?.values() ?? []) {
+        if ((record.image?.profile ?? record.ankiProfile) !== profile) continue
+        const pending = new Set(record.pendingNotes)
+        for (const path of record.notes) receipts.set(path + '\0' + record.filename.normalize('NFC'),
+            { path: record.path, stamp: record.stamp, pending: pending.has(path) })
+    }
+    return (block: BidirectionalBlock, path: string) => {
+        const source = block.back.slice(3, -2)
+        const name = source.split('/').pop()!
+        const media = aliases?.get(path)
+        block.studyImageAlias = media?.get(source) ?? media?.get(name)
+        const saved = receipts.get(path + '\0' + (block.studyImageAlias ?? name).normalize('NFC'))
+        const resolve = () => plugin.app.metadataCache.getFirstLinkpathDest(source, path)
+        const file = resolve()
+        if (!file || saved?.pending || saved && saved.path !== file.path) return () => false
+        const filePath = file.path
+        const [mtime, ctime, size] = saved?.stamp ?? sourceStamp(file, 0)
+        return () => {
+            const current = resolve()
+            return !!current && current.path === filePath && current.stat.mtime === mtime &&
+                current.stat.ctime === ctime && current.stat.size === size
+        }
+    }
+}
+
 interface Plan {
+    formatSources: Map<BidirectionalPreviewRow, { file: TFile; original: string; range: ExportCardLocation }>
     newCardSource?: TFile
     profile: string
     scopeLabel: string
@@ -191,6 +234,7 @@ interface Plan {
     directivePatterns: ReadonlyArray<RegExp | undefined>
     readers: ReturnType<typeof presetReaders>
     modelFields: Readonly<Record<string, readonly string[]>>
+    markerRules?: readonly MarkerRule[]
     pageModel?: string
     pauses: PauseUpdate[]
     rows: BidirectionalPreviewRow[]
@@ -269,12 +313,18 @@ function explicitBlock(card: SourceCard): BidirectionalBlock | undefined {
     return 'explicitFields' in card ? card : undefined
 }
 
-function decodeField(html: string | undefined, block?: BidirectionalBlock, backlink?: string, allowEmpty = false): string | undefined {
+function decodeField(html: string | undefined, block?: BidirectionalBlock, backlink?: string, allowEmpty = false,
+    aliases?: ReadonlyMap<string, string>): string | undefined {
     if (html === undefined) return
-    return block ? readEditableAnkiBlockField(html, block, backlink, allowEmpty) : readEditableAnkiField(html, backlink, allowEmpty)
+    const text = readAudioText(html, aliases, body => block ? readEditableAnkiBlockField(body, block, backlink, allowEmpty) :
+        readEditableAnkiField(body, backlink, allowEmpty))
+    if (text !== undefined && aliases && !(block ? isEditableBlockField(text, block, allowEmpty) :
+        !text && allowEmpty || isEditableMarkdownField(text))) return
+    return text
 }
 
-function decodeAnkiNote(snapshot: NoteSnapshot, card: SourceCard, extraDirections?: ReadonlyMap<string, BidirectionalFieldDirection>):
+function decodeAnkiNote(snapshot: NoteSnapshot, card: SourceCard, extraDirections?: ReadonlyMap<string, BidirectionalFieldDirection>,
+    aliases?: ReadonlyMap<string, string>):
     { value?: SyncValue; backlinks: SyncBacklinks } | undefined {
     const block = explicitBlock(card)
     if (block?.layout) {
@@ -284,14 +334,16 @@ function decodeAnkiNote(snapshot: NoteSnapshot, card: SourceCard, extraDirection
             return field && (field.order === undefined ? keys[i] === name : field.order === i)
         })) return
     }
-    if (!block?.layout && block?.fieldPair && !isLinkedPageSchema(snapshot.modelName, Object.keys(snapshot.fields), block.fieldPair)) return
+    if (!block?.format?.startsWith('marker-') && !block?.layout && block?.fieldPair && !isLinkedPageSchema(snapshot.modelName, Object.keys(snapshot.fields), block.fieldPair)) return
     const frontHtml = rawField(snapshot, block?.fieldPair?.[0] ?? 'Front')
-    const backHtml = rawField(snapshot, block?.fieldPair?.[1] ?? 'Back')
+    const backHtml = block?.fieldPair?.[1] === '' ? '' : rawField(snapshot, block?.fieldPair?.[1] ?? 'Back')
     if (frontHtml === undefined || backHtml === undefined) return undefined
     const frontLink = readGeneratedAnkiBacklink(frontHtml, card.id)
     const backLink = readGeneratedAnkiBacklink(backHtml, card.id)
-    const front = decodeField(frontHtml, block, frontLink)
-    const back = decodeField(backHtml, block, backLink, hasLinkedAnswerSlot(block?.format) || ('metadata' in card && card.remNoteAnswerSlot))
+    const front = decodeField(frontHtml, block, frontLink, false, aliases)
+    const back = block?.format === 'study-image'
+        ? matchesStudyImage(backHtml, block.back, block.studyImageAlias) ? block.back : undefined
+        : decodeField(backHtml, block, backLink, hasLinkedAnswerSlot(block?.format) || ('metadata' in card && card.remNoteAnswerSlot), aliases)
     const backlinks: SyncBacklinks = [frontLink ?? null, backLink ?? null]
     if (front === undefined || back === undefined) return { backlinks }
     const value: SyncValue = { front, back, tags: normalizeSyncTags(snapshot.tags) }
@@ -299,7 +351,7 @@ function decodeAnkiNote(snapshot: NoteSnapshot, card: SourceCard, extraDirection
         const extra = Object.create(null) as Record<string, string>
         for (const name of extraDirections.keys()) {
             const raw = rawField(snapshot, name)
-            const field = decodeField(raw, block, undefined, true)
+            const field = decodeField(raw, block, undefined, true, aliases)
             if (field === undefined) return { backlinks }
             extra[name] = field
         }
@@ -341,9 +393,10 @@ function sourceFieldsSnapshot(snapshot: NoteSnapshot, bullet: SourceCard, genera
 }
 
 function matchesPreview(snapshot: NoteSnapshot | undefined, link: Link, expected = link.anki, written = false): boolean {
+    if (link.imageUnchanged && !link.imageUnchanged()) return false
     if (!snapshot || snapshot.modelName !== link.model || link.cardIds && !sameCardIds(snapshot.cards, link.cardIds)) return false
     const clean = sourceFieldsSnapshot(snapshot, link.bullet, link.generated, written)
-    const remote = clean && decodeAnkiNote(clean, link.bullet, link.extraDirections)
+    const remote = clean && decodeAnkiNote(clean, link.bullet, link.extraDirections, link.audio?.aliases)
     return !!remote?.value && syncValuesEqual(remote.value, expected) && sameBacklinks(remote.backlinks, link.ankiBacklinks)
 }
 
@@ -387,14 +440,17 @@ function readLocalCard(content: string, bullet: SourceCard, note: CardPreviewCan
     fileTags: readonly string[], yamlTags: readonly string[]): LocalCard | undefined {
     const { id, front, back } = bullet
     const block = explicitBlock(bullet)
-    if (block && (note.modelName !== block.model || !block.explicitFields.has('Front') || !block.explicitFields.has('Back'))) return
+    if (block && (note.modelName !== block.model || !block.explicitFields.has('Front') || (block.fieldPair?.[1] !== '' && !block.explicitFields.has('Back')))) return
     const matches = (name: string, value: string, allowEmpty = false) => {
         const html = note.fields[name]
         const backlink = (!allowEmpty || name === (block?.fieldPair?.[1] ?? 'Back')) && typeof html === 'string' ? readGeneratedAnkiBacklink(html, id) : undefined
         return (block ? isEditableBlockField(value, block, allowEmpty) : isEditableMarkdownField(value)) &&
-            decodeField(html, block, backlink, allowEmpty)?.normalize('NFC') === value.normalize('NFC')
+            decodeField(html, block, backlink, allowEmpty, localAudioLinks(value))?.normalize('NFC') === value.normalize('NFC')
     }
-    if (!matches(block?.fieldPair?.[0] ?? 'Front', front) || !matches(block?.fieldPair?.[1] ?? 'Back', back, hasLinkedAnswerSlot(block?.format))) return
+    if (!matches(block?.fieldPair?.[0] ?? 'Front', front)) return
+    if (block?.format === 'study-image') {
+        if (!block.fieldPair || !matchesStudyImage(note.fields[block.fieldPair[1]], back)) return
+    } else if (block?.fieldPair?.[1] !== '' && !matches(block?.fieldPair?.[1] ?? 'Back', back, hasLinkedAnswerSlot(block?.format))) return
     const allTags = mergeTags(note.tags.flatMap(tag => tag.split(/\s+/u)), fileTags, yamlTags)
     const inheritedTags = block?.format === 'page' ? pageContentTags(allTags) : allTags
     const tags = normalizeSyncTags(reconcileCardTags(inheritedTags, readCardTagOverride(content, bullet)))
@@ -435,7 +491,64 @@ function keepFields(value: SyncValue, original: SyncValue | undefined, skipped?:
     return result
 }
 
+function slotText(value: SyncValue, field: SyncChangeField): string {
+    return field === 'front' || field === 'back' ? value[field] : value.extra?.[field.slice(6)] ?? ''
+}
+
+function audioSlots(link: Link): SyncChangeField[] {
+    return ['front', 'back', ...Array.from(link.extraDirections?.keys() ?? [], name => `extra:${name}` as const)]
+}
+
+function selectedAudio(link: Link, target: SyncValue, skipped?: readonly SyncChangeField[]): string[] {
+    return audioSlots(link).filter(slot => {
+        if (skipped?.includes(slot)) return false
+        const local = slotText(link.obsidian, slot), remote = slotText(link.anki, slot), next = slotText(target, slot)
+        // Rewriting the text around unchanged embeds must still verify the audio
+        // originally seen in the preview, including its resolved Anki filename.
+        return audioChanged(local, next) || audioChanged(remote, next) ||
+            (local !== next || remote !== next) && audioRefs(next).length > 0
+    }).map(slot => slotText(target, slot))
+}
+
+function pendingAudio(link: Link, target: SyncValue, skipped?: readonly SyncChangeField[]): Record<string, string> | undefined {
+    if (!link.audio) return
+    const entries = selectedAudio(link, target, skipped).flatMap(value => audioRefs(value))
+    if (entries.length) return Object.fromEntries(entries.map(({token}) => {
+        const copy = link.audio!.copies.get(token)
+        if (!copy) throw stalePlan()
+        return [token, copy.hash]
+    }))
+}
+
+function audioChanged(local: string, remote: string): boolean {
+    if (!local.includes('![') && !remote.includes('![')) return false
+    return JSON.stringify(audioRefs(local).map(ref => ref.token)) !== JSON.stringify(audioRefs(remote).map(ref => ref.token))
+}
+
+/** A file conflict is independent of the text timestamps. Require an explicit
+ * decision and never turn a disabled direction into an implicit deletion. */
 function targetFor(link: Link, choices: SyncChoices = {}): { value: SyncValue; conflicts: SyncChangeField[] } {
+    const result = mergedTarget(link, choices)
+    if (!link.audio) return result
+    for (const field of audioSlots(link)) {
+        const local = slotText(link.obsidian, field), remote = slotText(link.anki, field)
+        if (!audioChanged(local, remote)) continue
+        const target = slotText(result.value, field)
+        const collision = conflictIn(link.audio, local)
+        if (collision && !link.record?.pending && !choices[field] ||
+            !link.audio.outgoing && audioChanged(remote, target) ||
+            !link.audio.incoming && audioChanged(local, target)) {
+            if (!result.conflicts.includes(field)) result.conflicts.push(field)
+        } else if (collision && choices[field] === 'obsidian' && !link.record?.pending) {
+            const next = localFork(link.audio, local)
+            if (field === 'front' || field === 'back') result.value[field] = next
+            else if (result.value.extra) result.value.extra[field.slice(6)] = next
+        }
+    }
+    return result
+}
+
+function mergedTarget(link: Link, choices: SyncChoices = {}): { value: SyncValue; conflicts: SyncChangeField[] } {
     const { record, obsidian, anki } = link
     const pending = record?.pending
     const directions = link.outboundBlocked?.size ? new Map(Array.from(link.extraDirections ?? [], ([field, direction]) =>
@@ -576,7 +689,7 @@ async function recommendLatest(links: readonly Link[], rows: readonly Bidirectio
     for (const row of rows) {
         const link = byId.get(row.id)
         if (!link || !notes.has(row.id) || link.record?.pending || row.issues?.length || row.duplicates?.length) continue
-        const changes = row.changes.filter(change => change.decision === 'conflict' && change.canChooseDirection && !change.allowedSide)
+        const changes = row.changes.filter(change => change.decision === 'conflict' && change.canChooseDirection && !change.allowedSide && !audioChanged(change.obsidian, change.anki))
         if (changes.length) candidates.set(row.id, changes)
     }
     await fillNoteTimes(notes, [...candidates.keys()], profile)
@@ -608,6 +721,24 @@ async function readPlannedNotes(items: readonly Operation[], profile: string): P
     return notes
 }
 
+function previewSourceChanges(id: number, generated?: SourceFieldUpdates): BidirectionalPreviewChange[] {
+    const rows: BidirectionalPreviewChange[] = []
+    for (const [name, update] of Object.entries(generated ?? {})) {
+        if (update.before !== update.after) rows.push({ key: id + ':source:' + name, field: name,
+            obsidian: update.after, anki: update.before, merged: update.after, decision: 'obsidian' })
+    }
+    return rows
+}
+
+// Keep the full native syntax in the expanded field diff and the undo receipt.
+function noteCaption(link: Link, value = link.obsidian): string {
+    const format = explicitBlock(link.bullet)?.format
+    if (format === 'study-image') return value.back.slice(3, -2).split('/').pop()!
+    if (format === 'study-cloze') return value.front.replace(/\{\{c\d+::([^{}]+)\}\}/gu,
+        (_token, body: string) => body.split('::', 1)[0])
+    return value.front
+}
+
 function previewChanges(link: Link): BidirectionalPreviewChange[] {
     const target = targetFor(link)
     link = resolvedPageContext(link, target.value.front)
@@ -630,10 +761,7 @@ function previewChanges(link: Link): BidirectionalPreviewChange[] {
             canChooseDirection: field !== 'tags' && !link.record?.pending,
         }]
     })
-    for (const [name, update] of Object.entries(link.generated ?? {})) {
-        if (update.before !== update.after) rows.push({ key: link.bullet.id + ':source:' + name, field: name,
-            obsidian: update.after, anki: update.before, merged: update.after, decision: 'obsidian' })
-    }
+    rows.push(...previewSourceChanges(link.bullet.id, link.generated))
     if (!link.extraDirections?.size) return rows
     for (const [field, direction] of link.extraDirections) {
         const key = `extra:${field}` as const
@@ -691,7 +819,7 @@ function emptyNamedFieldHash(): string { return cachedEmptyFieldHash ??= oneWayF
 async function additionalObservation(plugin: MyPlugin, snapshot: NoteSnapshot, bullet: SourceCard,
     configured: ReadonlyMap<string, BidirectionalFieldDirection> | undefined, record: SyncRecord | undefined,
     templateFields: () => Promise<ReadonlySet<string> | undefined>, localCard: LocalCard,
-    priorOneWay: () => Promise<OneWayHistory>): Promise<{
+    priorOneWay: () => Promise<OneWayHistory>, aliases?: ReadonlyMap<string, string>): Promise<{
     directions?: Map<string, BidirectionalFieldDirection>
     fieldBases?: Map<string, string | null>
     releaseOneWayField?: boolean
@@ -712,6 +840,7 @@ async function additionalObservation(plugin: MyPlugin, snapshot: NoteSnapshot, b
     const directions = new Map<string, BidirectionalFieldDirection>()
     const outboundBlocked = new Set<string>()
     const block = explicitBlock(bullet)
+    const marker = block?.format?.startsWith('marker-')
     const named = block?.format === 'page' || block?.namedFieldInsertAt !== undefined
     const schema = plugin.fields_dict?.[snapshot.modelName]
     const candidates = new Set(Object.keys(bullet.extra ?? {}))
@@ -736,7 +865,7 @@ async function additionalObservation(plugin: MyPlugin, snapshot: NoteSnapshot, b
             isGeneratedBidirectionalField(plugin.settings, snapshot.modelName, name)) continue
         const present = Object.prototype.hasOwnProperty.call(bullet.extra ?? {}, name)
         const value = present ? bullet.extra![name] : ''
-        const direction = configured?.get(name) ?? ((block?.layout || named) && isBidirectionalFieldName(name) ? 'both' : undefined)
+        const direction = configured?.get(name) ?? ((block?.layout || named || marker) && isBidirectionalFieldName(name) ? 'both' : undefined)
         if (block && !direction && !wanted) continue
         let previous: string | null | undefined = record?.namedFieldModel === snapshot.modelName ? record.base?.extra?.[name] : undefined
         const raw = rawField(snapshot, name)
@@ -753,7 +882,7 @@ async function additionalObservation(plugin: MyPlugin, snapshot: NoteSnapshot, b
                 `У дополнительного поля «${name}» нет редактируемого правила для этого типа записи.`))
             continue
         }
-        const field = decodeField(raw, block, undefined, true)
+        const field = decodeField(raw, block, undefined, true, aliases)
         const exported = localCard.exportedExtras?.get(name)
         if (present && (block ? !exported?.editable : value !== '' && !isEditableMarkdownField(value)) || field === undefined) {
             // A matching rendered wiki link or rich field can stay untouched while other fields sync.
@@ -814,18 +943,69 @@ async function additionalObservation(plugin: MyPlugin, snapshot: NoteSnapshot, b
     return directions.size ? { directions, releaseOneWayField, fieldBases: fieldBases.size ? fieldBases : undefined, outboundBlocked: outboundBlocked.size ? outboundBlocked : undefined, local, remote, issues } : { issues }
 }
 
+/** Field order in a table is independent of the model. Select the stable internal
+ * pair by model order and leave all other mapped fields attached to their own names. */
+function markerSourceCard(text: string, record: MarkerRecord, schema: readonly string[]): BidirectionalBlock | undefined {
+    if (!record.id || record.idStart === undefined) return
+    const names = schema.filter(name => Object.hasOwn(record.fields, name))
+    if (!names.length) return
+    const first = names.includes('Front') ? 'Front' : names.find(name => name !== 'Back') ?? names[0]
+    const second = names.find(name => name === 'Back' && name !== first) ?? names.find(name => name !== first) ?? ''
+    const fields = new Map<string, import('./bidirectional-blocks').ExplicitFieldSpan>()
+    const extra = Object.create(null) as Record<string, string>
+    for (const name of names) {
+        const key = name === first ? 'Front' : name === second ? 'Back' : name
+        const field = record.fields[name]
+        fields.set(key, { ...field, spaceWhenFilled: record.rule.format === 'block' && text[field.start - 1] === ':' })
+        if (key !== 'Front' && key !== 'Back') extra[name] = field.value
+    }
+    return { start: record.start, end: record.end, line: record.line,
+        endLine: record.line + (text.slice(record.start, record.end).match(/\n/g)?.length ?? 0),
+        model: record.rule.model, id: record.id, idStart: record.idStart, eol: record.eol, begin: '', closing: '',
+        format: record.rule.format === 'table' ? 'marker-table' : 'marker-block',
+        fieldPair: [first, second], front: record.fields[first].value, back: record.fields[second]?.value ?? '',
+        explicitFields: fields, extra }
+}
+
 function readSourceCards(text: string, syntax: DuplicateMarkerSyntax, expressions: Readonly<Record<string, string>>,
     pageModel: string | undefined, readers: ReturnType<typeof presetReaders>,
-    markers: readonly { id: number; line: number }[], modelFields: Plan['modelFields'], cursorId?: number): SourceCard[] {
+    markers: readonly { id: number; line: number; column: number }[], modelFields: Plan['modelFields'], cursorId?: number,
+    rules?: readonly MarkerRule[], onProblem?: (problem: MarkerRuleIssue) => void): SourceCard[] {
+    const marked: BidirectionalBlock[] = []
+    if (rules?.length && text.includes('@')) {
+        const parsed = readMarkerRecords(text, rules, modelFields)
+        if (onProblem && parsed.issues.length) {
+            const accepted = new Set(parsed.records.map(record => record.idStart))
+            const reported = new Set<MarkerRuleIssue>()
+            const issueAt = markerIssueAt(parsed.ranges, parsed.issues)
+            const starts = [0, ...Array.from(text.matchAll(/\r\n?|\n/g), match => match.index + match[0].length)]
+            for (const marker of markers) {
+                const offset = starts[marker.line - 1] + marker.column
+                if (accepted.has(offset)) continue
+                const problem = issueAt(offset)
+                if (problem) {
+                    reported.add(problem)
+                    onProblem({ ...problem, id: marker.id })
+                }
+            }
+            for (const problem of parsed.issues) if (!reported.has(problem)) onProblem(problem)
+        }
+        for (const record of parsed.records) {
+            const block = markerSourceCard(text, record, modelFields[record.rule.model] ?? [])
+            if (block) marked.push(block)
+        }
+        // Reserve malformed blocks too, so no fallback reader can claim their fields.
+        text = maskMarkdownSpans(text, parsed.ranges)
+    }
     const page = readPageCard(text, expressions, syntax, pageModel)
     if (!page) text = maskLegacyFieldSections(text)
     const sections = text.includes('#anki-section') ? readSectionCards(text, expressions, page, syntax) : []
     if (page) {
         const card = pageBlock(page, modelFields[page.model])
-        return card ? [card] : []
+        return card ? [...marked, card] : marked
     }
     text = maskSectionCards(text, sections)
-    const blocks = findBidirectionalBlocks(text, syntax, modelFields)
+    const blocks = marked.concat(findBidirectionalBlocks(text, syntax, modelFields))
     for (const section of sections) {
         const block = linkedSectionBlock(section, modelFields[section.model])
         if (block) blocks.push(block)
@@ -848,15 +1028,19 @@ function readSourceCards(text: string, syntax: DuplicateMarkerSyntax, expression
         bullets = bullets.filter(card => !overlaps(card.start, card.end))
     }
     const cards: SourceCard[] = blocks.length ? [...blocks, ...bullets] : bullets
+    const ambiguous = new Set<number>()
     if (readers.length && !(bullets.length === markers.length &&
         bullets.every((bullet, i) => bullet.id === markers[i].id && bullet.markerLine === markers[i].line))) {
         const claimed = makeSpanOverlap(cards.map(card => [card.start, card.end]))
         const wanted = cursorId === undefined ? markers : markers.filter(marker => marker.id === cursorId)
-        for (const block of findPresetBlocks(text, readers, wanted, claimed, syntax)) cards.push(block)
+        for (const block of findPresetBlocks(text, readers, wanted, claimed, syntax, issue => {
+            if (issue.id !== undefined) ambiguous.add(issue.id)
+            onProblem?.(issue)
+        })) cards.push(block)
     }
     if (legacy.length) {
         const claimed = makeSpanOverlap(cards.map(card => [card.start, card.end]))
-        for (const bullet of legacy) if (!claimed(bullet.start, bullet.end)) cards.push(bullet)
+        for (const bullet of legacy) if (!ambiguous.has(bullet.id) && !claimed(bullet.start, bullet.end)) cards.push(bullet)
     }
     return cards
 }
@@ -894,7 +1078,7 @@ function savedSignatures(source: SourceFile, text: string, wanted: ReadonlySet<n
             if (seen.has(marker.id)) ambiguous.add(marker.id)
             seen.add(marker.id)
         }
-        cards = readSourceCards(view, syntax, plan.expressions, plan.pageModel, plan.readers, markers, plan.modelFields, plan.cursor?.id)
+        cards = readSourceCards(view, syntax, plan.expressions, plan.pageModel, plan.readers, markers, plan.modelFields, plan.cursor?.id, plan.markerRules)
             .filter(card => seen.has(card.id) && !ambiguous.has(card.id))
     }
     for (const card of cards) if (wanted.has(card.id)) {
@@ -940,6 +1124,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     const editorFile = target ? null : current ?? app.workspace.getActiveFile?.()
     const newCardSource = editorFile && selected.has(editorFile.path) ? editorFile : undefined
     const profile = await requireExpectedAnkiProfile(plugin, pinnedProfile ?? target?.profile)
+    await verifyStudyBindings(plugin, profile)
     const statePath = protectedStatePath(plugin)
     const state = await BidirectionalState.open(vault.adapter, statePath, profile)
     let history: Promise<OneWayHistory> | undefined
@@ -962,6 +1147,9 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     const data = await settingToData(app, plugin.settings, plugin.fields_dict, [])
     const directivePatterns = [data.DECK_REGEXP, data.TAG_REGEXP, data.FROZEN_REGEXP]
     const readers = presetReaders(data.custom_regexps, data.fields_dict)
+    const studyEnabled = readers.some(reader => reader.study)
+    const verifiedAudio = audioVerification()
+    const checkImage = readers.some(reader => reader.format === 'study-image') ? studyImages(plugin, profile) : undefined
     const cacheKey = !data.add_context && !scope.force ? JSON.stringify([config, profile, vault.getName()]) : undefined
     const previousSources = warmSources.get(plugin)
     const cachedFiles = cacheKey !== undefined && previousSources?.key === cacheKey ? previousSources.files : undefined
@@ -973,6 +1161,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     const unmatchedMarkers: VaultIdLocation[] = []
     const issues: string[] = []
     const rows: BidirectionalPreviewRow[] = []
+    const formatSources: Plan['formatSources'] = new Map()
     const deletions = new Map<SourceFile, DeleteFile>()
     const dirty = dirtyFiles(plugin)
     // A manual action must see saved edits even when a sync provider preserved the timestamps and size.
@@ -1022,10 +1211,22 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 parserText: commands ? parserText : undefined }
             if (commands && !target) deletions.set(source, { commands, removals: [], evidence: new Map() })
             let cards = cached?.entries
+            const malformedOwners = new Set<number>()
             if (!cards) {
                 try {
                     cards = readSourceCards(parserText, plugin.settings.Syntax, data.custom_regexps, data.page_model,
-                        readers, markers, data.fields_dict, target?.id)
+                        readers, markers, data.fields_dict, target?.id, data.markdown_rules, problem => {
+                            source.malformedMarkerRules = true
+                            if (offset !== undefined && (offset < problem.start || offset >= problem.end)) return
+                            const reason = t(problem.message, problem.russianMessage)
+                            if (problem.id !== undefined) {
+                                malformedOwners.add(problem.id)
+                                rows.push({ path, id: problem.id, line: problem.line, endLine: problem.line, changes: [],
+                                    issues: [reason], recoverable: true, issueKind: 'format' })
+                            } else {
+                                issues.push(t('Markdown format (code 5)', 'Формат Markdown (код 5)') + ' · ' + path + ':' + problem.line + ' · ' + reason)
+                            }
+                        })
                 } catch (error) {
                     issues.push(path + ': ' + (error instanceof Error ? error.message : String(error)))
                     return
@@ -1041,7 +1242,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 return
             }
             const supportedIds = new Set([...cards.map(card => card.id), ...(commands?.directives.map(d => d.id) ?? [])])
-            for (const marker of markers) if (!supportedIds.has(marker.id)) unmatchedMarkers.push(marker)
+            for (const marker of markers) if (!supportedIds.has(marker.id) && !malformedOwners.has(marker.id)) unmatchedMarkers.push(marker)
             if (cards.length) { source.cards = cards; sources.push(source) }
         },
     })
@@ -1057,6 +1258,8 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     const scannedIds = new Set([...sources.flatMap(source => source.cards.map(card => card.id)),
         ...Array.from(deletions.values()).flatMap(group => group.commands!.directives.map(d => d.id))])
     const noteIds = Array.from(scannedIds)
+    // Count linked records rejected by the Markdown parser once, without fetching them from Anki.
+    for (const { id } of rows) if (Number.isSafeInteger(id) && id > 0) scannedIds.add(id)
     for (const { path, id, line } of unmatchedMarkers) {
         scannedIds.add(id)
         const duplicates = index.duplicates.get(id)
@@ -1115,10 +1318,11 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     const pauses: PauseUpdate[] = []
     const models = new Map<number, SourceModel>()
     const schemas = new Map<string, SourceModel>()
+    const markedModels = new Set(data.markdown_rules?.map(rule => rule.model))
     for (const [id, snapshot] of snapshots) {
         const names = Object.keys(snapshot.fields)
         if ((!names.includes('Front') || !names.includes('Back')) && (!names.includes('Question') || !names.includes('Answer')) &&
-            !isDeckPageSchema(snapshot.modelName, names)) continue
+            !isDeckPageSchema(snapshot.modelName, names) && !markedModels.has(snapshot.modelName)) continue
         const key = JSON.stringify([snapshot.modelName, names])
         let model = schemas.get(key)
         if (!model) {
@@ -1140,8 +1344,12 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
         const malformed = (await inspectLinkedSeparators(view, plugin.settings.Syntax, data.custom_regexps, id => snapshots.get(id)?.modelName,
             {shouldStop: () => currentRevision() !== startRevision})).filter(link => originalIds.has(link.id) && !index.duplicates.has(link.id))
         const malformedIds = new Set(malformed.map(link => link.id))
-        for (const {id, issue} of malformed) rows.push({path, id, line: issue.line, endLine: issue.source.endLine, markerLine: issue.source.endLine,
-            changes: [], issues: [exportCardIssueText(issue, t)], recoverable: true, issueKind: 'format'})
+        for (const {id, issue} of malformed) {
+            const row: BidirectionalPreviewRow = {path, id, line: issue.line, endLine: issue.source.endLine, markerLine: issue.markerLine,
+                changes: [], issues: [exportCardIssueText(issue, t)], issueHint: formatPromptHint(issue, t), recoverable: true, issueKind: 'format'}
+            rows.push(row)
+            formatSources.set(row, {file, original: content, range: issue.source})
+        }
         const cards = source.cards = resolveLinkedOwners(view, source.cards.filter(card => !malformedIds.has(card.id)),
             plugin.settings.Syntax, data.custom_regexps, models)
         const firstRow = rows.length
@@ -1170,8 +1378,21 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     const view = source.parserText === undefined ? text :
                         explicitDeletes(text, plugin.settings.Syntax, data.custom_regexps, data.page_model, directivePatterns)?.masked ?? text
                     const markers = findIdMarkers(view, plugin.settings.Syntax)
-                    const located = readSourceCards(view, plugin.settings.Syntax, data.custom_regexps, data.page_model, readers, markers, data.fields_dict)
+                    const located = readSourceCards(view, plugin.settings.Syntax, data.custom_regexps, data.page_model, readers, markers, data.fields_dict, undefined, data.markdown_rules)
                     const entries = resolveLinkedOwners(view, located, plugin.settings.Syntax, data.custom_regexps, models)
+                    if (studyEnabled && text !== source.content) {
+                        // Applying multiple field choices can create a second valid rule even if
+                        // each proposed change separately matched only the original note type.
+                        const next = new Map(entries.map(entry => [entry.id, explicitBlock(entry)]))
+                        for (const previous of source.cards) {
+                            const block = explicitBlock(previous)
+                            if (!block?.layout) continue
+                            const owner = next.get(block.id)
+                            if (!owner || owner.model !== block.model || owner.format !== block.format) throw new Error(t(
+                                'The edit changes the matching Markdown rule. Check the separators for ID ' + block.id,
+                                'После правки меняется правило Markdown. Проверьте разделители у ID ' + block.id))
+                        }
+                    }
                     return manager.parseMarkdown(file, view, markers.map(marker => marker.id), true, models,
                         entries.filter((entry): entry is LinkedBullet => 'metadata' in entry && !entry.requiresExportMatch),
                         false, undefined, false, undefined, { shouldStop: () => currentRevision() !== readRevision })
@@ -1184,7 +1405,9 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
             const fileTags = parsed?.global_tags.split(/\s+/u) ?? []
             const yamlTags = parsed ? frontmatterTags(content) : []
             const localCards = reused?.cards ?? new Map<number, LocalCard>()
-            for (const bullet of cards) {
+            for (const card of cards) {
+                // Aliases are profile-specific. Never retain one in the shared parse cache.
+                const bullet = 'explicitFields' in card && card.format === 'study-image' ? { ...card } : card
                 const { id } = bullet
                 const block = explicitBlock(bullet)
                 if ('metadata' in bullet) {
@@ -1254,8 +1477,30 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                         'Обновление служебного поля может изменить состав учебных карточек Anki.')] })
                     continue
                 }
+                const imageUnchanged = block?.format === 'study-image' ? checkImage?.(block, path) : undefined
                 const clean = snapshot && sourceFieldsSnapshot(snapshot, bullet, generated)
-                const remote = clean && decodeAnkiNote(clean, bullet)
+                let audio: AudioCard | undefined
+                if (clean && block?.format !== 'study-image') {
+                    const pair = block?.fieldPair ?? ['Front', 'Back']
+                    const watched = new Set<string>([...pair, ...Object.keys(bullet.extra ?? {})])
+                    if (block?.namedFieldInsertAt !== undefined || block?.format === 'page') {
+                        for (const name of block.pageOptionalFieldNames ?? data.fields_dict[clean.modelName] ?? []) {
+                            if (isWritableBlockExtraName(name) && !isGeneratedBidirectionalField(plugin.settings, clean.modelName, name)) watched.add(name)
+                        }
+                    }
+                    const raw = Array.from(watched, name => rawField(clean, name) ?? '')
+                    if (raw.some(value => value.includes('[sound:')) || bullet.front.includes('![') || bullet.back.includes('![') ||
+                        Object.values(bullet.extra ?? {}).some(value => value.includes('!['))) {
+                        try {
+                            audio = await inspectAudio(plugin, profile, path, bullet, raw, record, verifiedAudio)
+                        } catch (error) {
+                            if (error instanceof AnkiProfileError) throw error
+                            rows.push({ ...row, caption: bullet.front, issues: [uiDiagnostic(error, t)] })
+                            continue
+                        }
+                    }
+                }
+                const remote = clean && decodeAnkiNote(clean, bullet, undefined, audio?.aliases)
                 const expectedLinks = record?.pending?.ankiBacklinks
                 // Older pending records kept the formatter's backlink in a separate guard.
                 // Validate it against the original Anki bytes before upgrading its representation.
@@ -1278,11 +1523,11 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     range[0] <= bullet.start + (/^ {0,3}[-+*][ \t]+/u.exec(content.slice(bullet.start, bullet.end))?.[0].length ?? 0) &&
                     range[1] === bullet.end
                 const blockIsParsed = !block || range && range[0] >= block.start - block.eol.length &&
-                    range[0] < content.indexOf('\n', block.start) && range[1] > block.idStart &&
+                    (block.format?.startsWith('marker-') ? range[0] === block.start : range[0] < content.indexOf('\n', block.start)) && range[1] > block.idStart &&
                     range[1] <= block.end + block.eol.length
                 const capturedNames = block && (block.format || block.namedFieldInsertAt !== undefined) ? data.fields_dict[block.model] : undefined
                 const mapping = block?.format === 'custom' && block.layout && plugin.settings.REGEXP_WIZARD_FIELDS?.[block.model]
-                const mappedFrontAndBack = block?.layout ? block.layout.names.every((name, i) =>
+                const mappedFrontAndBack = block?.format?.startsWith('marker-') ? block.fieldPair?.filter(Boolean).every(name => capturedNames?.includes(name)) : block?.layout ? block.layout.names.every((name, i) =>
                     capturedNames?.[i] === name && (!mapping || mapping[i] === name)) : block?.fieldPair ? isLinkedPageSchema(block.model, capturedNames, block.fieldPair) :
                     !block?.format || capturedNames?.[0] === 'Front' && capturedNames[1] === 'Back'
                 if (remote?.value && markerLine !== undefined && candidate && sameExport && blockIsParsed && mappedFrontAndBack &&
@@ -1293,12 +1538,34 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     if (local) {
                         const pair = block?.fieldPair ?? ['Front', 'Back']
                         local.deck = candidate.note.deckName
-                        local.exportedPair = { front: candidate.note.fields[pair[0]], back: candidate.note.fields[pair[1]] }
+                        local.exportedPair = { front: candidate.note.fields[pair[0]], back: candidate.note.fields[pair[1]] ?? '' }
                         local.frozenFields = parsed?.namedSyncFrozenFields?.(candidate.note.modelName)
                         local.pageShared = pageShared
                     }
                     if (local && suffixes) { local.sourceSuffixes = suffixes; local.sourceBodies = sourceBodies }
                     if (local) localCards.set(id, local)
+                }
+                if (snapshot && (block?.format === 'study-image' || block?.format === 'study-cloze')) {
+                    // Keep the pairing between cN and the review history. Moving a mask or
+                    // editing a word is safe. Re-grouping or re-numbering needs a reviewed export.
+                    const image = block.format === 'study-image'
+                    const pair = block.fieldPair!
+                    const changedImage = image && (!imageUnchanged?.() || !matchesStudyImage(rawField(snapshot, pair[1]), block.back, block.studyImageAlias) ||
+                        record?.base && record.base.back.normalize('NFC') !== block.back.normalize('NFC'))
+                    const problem = changedImage ? t('The source image differs. Verify the attachment before syncing its masks.',
+                        'Изображение изменилось. Сверьте вложение перед синхронизацией масок.') :
+                        remote?.value && local && cardFieldHazards(pair[0], remote.value.front, local.obsidian.front).length ?
+                            t('The numbering or grouping of deletions changed. Review the affected cards before exporting.',
+                                'Изменились номера или группы пропусков. Проверьте связанные карточки перед экспортом.') :
+                        (!remote?.value || !local) && mappedFrontAndBack && blockIsParsed && candidate?.note.modelName === snapshot.modelName ?
+                            image ? t('Review the masks and the source image. Unsupported shapes or links cannot be rewritten safely.',
+                                'Проверьте маски и исходное изображение. Неизвестные фигуры или ссылки нельзя безопасно перезаписать.') :
+                            t('Review the numbered deletions and formatting. Complex markup requires manual editing.',
+                                'Проверьте номера пропусков и форматирование. Сложную разметку нужно исправить вручную.') : undefined
+                    if (problem) {
+                        rows.push({ ...row, issues: [problem], issueKind: 'format' })
+                        continue
+                    }
                 }
                 const slots = statuses.get(id)
                 const pauseIssues: string[] = []
@@ -1393,7 +1660,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 }
                 const extra = block || bullet.extra || record?.pending?.extraDirections || record?.pending?.target.extra
                     ? await additionalObservation(plugin, snapshot, bullet, extraRules.get(snapshot.modelName),
-                        record, () => templateFieldsFor(snapshot.modelName), local, priorOneWay)
+                        record, () => templateFieldsFor(snapshot.modelName), local, priorOneWay, audio?.aliases)
                     : undefined
                 if (extra?.blocked) {
                     rows.push({ ...row, issues: [...(extra.issues ?? []), ...pauseIssues] })
@@ -1402,13 +1669,15 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 const obsidian = extra?.local ? { ...local.obsidian, extra: extra.local } : local.obsidian
                 const anki = extra?.remote ? { ...remote.value, extra: extra.remote } : remote.value
                 let extraIssues = extra?.issues?.length || pauseIssues.length ? [...(extra?.issues ?? []), ...pauseIssues] : undefined
-                const namedFieldModel = (block?.format === 'page' || block?.namedFieldInsertAt !== undefined) &&
+                const namedFieldModel = (block?.format?.startsWith('marker-') || block?.format === 'page' || block?.namedFieldInsertAt !== undefined) &&
                     (extra?.directions?.size || record?.namedFieldModel === snapshot.modelName) ? snapshot.modelName : undefined
                 const baseline = record?.base && activeBaseline(record.base, obsidian)
                 const metadataChanged = generated && (Object.values(generated).some(field => field.before !== field.after) ||
                     Object.entries(generated).some(([name, update]) => !Object.prototype.hasOwnProperty.call(pageShared ?? {}, name) && record?.sourceSuffixes?.[name] !== update.after))
                 let datePatch: MarkdownPatch | undefined
-                if (idDate) {
+                if (idDate && block?.format === 'marker-table') {
+                    datePatch = tableCellIdDatePatch(content.slice(block.start, block.end), id, idDate, block.start)
+                } else if (idDate) {
                     const start = block ? block.idStart : content.lastIndexOf('\n', bullet.end - 1) + 1
                     const next = content.indexOf('\n', start)
                     const line = content.slice(start, next < 0 ? undefined : next).replace(/\r$/u, '')
@@ -1423,10 +1692,26 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     if (extraIssues || pauseChange) rows.push({ ...row, issues: extraIssues })
                     continue
                 }
-                const link: Link = { source, bullet, ...local, needsClockContext, datePatch, spacing, generated, obsidian, anki, deletionSource: signature,
+                const link: Link = { source, bullet, ...local, audio, imageUnchanged, needsClockContext, datePatch, spacing, generated, obsidian, anki, deletionSource: signature,
                     pageContextField: (block?.format === 'page' || block?.format === 'section') && data.add_context ? data.context_fields?.[snapshot.modelName] : undefined,
                     record, namedFieldModel, fieldBases: extra?.fieldBases, releaseOneWayField: extra?.releaseOneWayField, model: snapshot.modelName, ankiBacklinks: remote.backlinks, extraDirections: extra?.directions,
                     outboundBlocked: extra?.outboundBlocked, cardIds: block || needsRule || generated || extra?.directions?.size ? snapshot.cards : undefined }
+                if (audio) {
+                    row.caption = noteCaption(link)
+                    let disabled = false
+                    for (const field of audioSlots(link)) {
+                        const localText = slotText(obsidian, field), remoteText = slotText(anki, field)
+                        if (!audioChanged(localText, remoteText)) continue
+                        const direction = field.startsWith('extra:') ? link.extraDirections?.get(field.slice(6)) : 'both'
+                        const outbound = audio.outgoing && direction !== 'to-obsidian' && !link.outboundBlocked?.has(field.slice(6))
+                        const inbound = audio.incoming && direction !== 'to-anki'
+                        if (!outbound && !inbound) disabled = true
+                    }
+                    if (disabled) {
+                        rows.push({ ...row, issues: [t('Audio transfer is disabled for this field.', 'Передача аудио для этого поля отключена.')] })
+                        continue
+                    }
+                }
                 link.pairBases = await confirmedPairBases(link, snapshot, priorOneWay)
                 if (!record?.base && !record?.pending && plugin.settings.BIDIRECTIONAL_CONFLICT_POLICY !== 'skip' &&
                     !fieldEqual(obsidian, anki, 'tags')) {
@@ -1435,6 +1720,26 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                     link.initialTagBase = (await priorOneWay()).get(id, snapshot.modelName)?.matchedTags ?? []
                 }
                 const fieldChanges = previewChanges(link)
+                if (audio) for (const change of fieldChanges) {
+                    if (audio.remoteNames.size) change.audioRemoteNames = audio.remoteNames
+                    if (!audioChanged(change.obsidian, change.anki)) continue
+                    const conflict = conflictIn(audio, change.obsidian)
+                    if (conflict) {
+                        // An occupied basename may actually belong to an unrelated
+                        // note. Offer playback only for the current field's tags.
+                        if (audioRefs(change.anki).some(ref => ref.name === conflict.remoteName)) {
+                            change.audioConflict = { localPath: conflict.localPath, remoteName: conflict.remoteName }
+                        }
+                        change.reviewReason = t('Different audio files have the same name. The original copies will be kept.',
+                            'Содержимое одноимённых аудиофайлов различается. Обе исходные копии сохранятся.')
+                        change.collision = true
+                    }
+                    if (!audio.outgoing || !audio.incoming) {
+                        change.allowedSide = audio.outgoing ? 'obsidian' : 'anki'
+                        change.canChooseDirection = false
+                    }
+                    change.canSkip = !link.record?.pending
+                }
                 if (datePatch) fieldChanges.push({ key: id + ':id-date', field: t('ID date in Markdown', 'Дата ID в Markdown'),
                     decision: 'merge', obsidian: content.slice(datePatch.start, datePatch.end), anki: '', merged: datePatch.text })
                 if (block && needsReparse(block)) {
@@ -1448,6 +1753,15 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                         try {
                             const [patch] = planExplicitBlockPatches(content, block, { [name]: change.anki })
                             const end = block.answerBoundary ?? block.end
+                            if (studyEnabled && block.layout && !block.layout.multiline &&
+                                (block.studyPair || block.format?.startsWith('study-') || block.format === 'custom')) {
+                                const next = content.slice(block.start, patch.start) + patch.text + content.slice(patch.end, end)
+                                const markers = findIdMarkers(next, plugin.settings.Syntax)
+                                const [owner] = findPresetBlocks(next, readers, markers, undefined, plugin.settings.Syntax)
+                                if (markers.length !== 1 || owner?.id !== id || owner.model !== block.model || owner.format !== block.format)
+                                    throw new MarkdownFieldBoundaryError(t('The edit makes the Markdown rule ambiguous. Check the separators.',
+                                        'После правки правило Markdown становится неоднозначным. Проверьте разделители.'))
+                            }
                             change.markdown = () => ({
                                 before: content.slice(block.start, end),
                                 after: content.slice(block.start, patch.start) + patch.text + content.slice(patch.end, end),
@@ -1481,7 +1795,7 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
                 if (changes.length || extraIssues) rows.push({ ...row, changes, issues: link.record?.pending
                     ? ['A previous sync of this card is pending verification.', ...(extraIssues ?? [])] : extraIssues })
             }
-            if (!target && !source.parserText && sourceModels?.every((model): model is SourceModel => model !== undefined) && localCards.size === cards.length &&
+            if (!target && !source.parserText && !source.malformedMarkerRules && sourceModels?.every((model): model is SourceModel => model !== undefined) && localCards.size === cards.length &&
                 nextFiles.size < maxCachedSources && cachedChars + content.length <= maxCachedSourceChars) {
                 if (!malformed.length) nextFiles.set(path, { file, content, entries: cards, markers: source.markers, stamp, models: sourceModels, cards: localCards })
                 cachedChars += content.length
@@ -1539,15 +1853,15 @@ async function buildPlan(plugin: MyPlugin, scope: Scope, currentRevision: () => 
     const scopeLabel = target ? t(`Card at cursor · ID ${target.id}`, `Карточка под курсором · ID ${target.id}`) :
         current ? current.path : folderScope.profileId ? folderScope.label : t('Entire vault', 'Всё хранилище')
     return { profile, scopeLabel, scopeSignature: folderScope.signature, statePath, newCardSource, configuration: config, revision: startRevision,
-        links, pauses, deletions, readers, directivePatterns, expressions: data.custom_regexps, modelFields: data.fields_dict, pageModel: data.page_model,
-        rows, issues, deferredFiles: deferred.size, scanned: scannedIds.size, complete: index.complete, cursor: target }
+        links, pauses, deletions, readers, directivePatterns, expressions: data.custom_regexps, markerRules: data.markdown_rules, modelFields: data.fields_dict, pageModel: data.page_model,
+        rows, formatSources, issues, deferredFiles: deferred.size, scanned: scannedIds.size, complete: index.complete, cursor: target }
 }
 
 interface Operation { link: Link; target: SyncValue; remoteTarget: SyncValue; skipped?: SyncChangeField[]; patches: MarkdownPatch[]; requests: AnkiConnect.AnkiConnectRequest[] }
 
 function needsReparse(card: SourceCard): boolean {
     if ('metadata' in card) return !!card.requiresExportMatch
-    return !!card.layout || card.format === 'page' || card.namedFieldInsertAt !== undefined
+    return !!card.layout || !!card.format?.startsWith('marker-') || card.format === 'page' || card.namedFieldInsertAt !== undefined
 }
 
 /** Re-run the production parser over the proposed edit. Other rules in the file may also match the new text. */
@@ -1596,7 +1910,7 @@ async function verifyCustomEdit(source: SourceFile, operations: readonly Operati
             if (value === undefined) {
                 if (body !== (op.link.sourceBodies?.[name] ?? beforeValue)) fail()
             } else {
-                if (decodeField(body, block, readGeneratedAnkiBacklink(body, identifier), !names.includes(name) || name === names[1] && hasLinkedAnswerSlot(block?.format))?.normalize('NFC') !== value.normalize('NFC')) fail()
+                if (decodeField(body, block, readGeneratedAnkiBacklink(body, identifier), !names.includes(name) || name === names[1] && hasLinkedAnswerSlot(block?.format), localAudioLinks(value))?.normalize('NFC') !== value.normalize('NFC')) fail()
             }
         }
         if (fieldEqual(op.link.obsidian, op.target, 'tags') && JSON.stringify(note.tags) !== JSON.stringify(next.note.tags)) fail()
@@ -1644,7 +1958,7 @@ async function writeToAnki(app: App, request: AnkiConnect.AnkiConnectRequest): P
 }
 
 function canBatchFields(group: readonly Operation[]): boolean {
-    return group.length >= 8 && group.every(item => !item.patches.length && !item.link.pageShared && !item.link.extraDirections?.size &&
+    return group.length >= 8 && group.every(item => !item.link.audio && !item.patches.length && !item.link.pageShared && !item.link.extraDirections?.size &&
         item.requests.length === 1 && item.requests[0].action === 'updateNoteFields')
 }
 
@@ -1691,7 +2005,7 @@ async function writeFieldPackets(plugin: MyPlugin, plan: Plan, group: readonly O
             params: {actions: ready.map(item => item.requests[0])}})
         if (history) {
             const changes = ready.map(({ link, requests }) => ({ path: link.source.path, id: link.bullet.id,
-                title: link.obsidian.front, before: live.get(link.bullet.id)!, request: requests[0] }))
+                title: noteCaption(link), before: live.get(link.bullet.id)!, request: requests[0] }))
             await history.remoteWrite(changes, write, () => readHistoryNotes(plugin, plan.profile, changes.map(row => row.id)),
                 () => hasPendingBidirectionalWrite(plugin.app))
         } else await write()
@@ -1714,10 +2028,10 @@ async function verifyAnkiTargets(plugin: MyPlugin, group: readonly Operation[], 
         const id = link.bullet.id
         const note = saved.get(id)
         const clean = note && sourceFieldsSnapshot(note, link.bullet, link.generated, true)
-        const remote = clean && decodeAnkiNote(clean, link.bullet, link.extraDirections)
+        const remote = clean && decodeAnkiNote(clean, link.bullet, link.extraDirections, link.audio?.aliases)
         if (!note || !remote?.value || note.modelName !== link.model || !syncValuesEqual(remote.value, target) ||
             link.cardIds && !sameCardIds(note.cards, link.cardIds)) {
-            if (requests.some(request => request.action === 'updateNoteFields')) await checkBrowse(new Set([id]), link.obsidian.front)
+            if (requests.some(request => request.action === 'updateNoteFields')) await checkBrowse(new Set([id]), noteCaption(link))
             throw new Error(`Could not verify saved values for Anki ID ${id}.`)
         }
         if (!sameBacklinks(remote.backlinks, link.ankiBacklinks)) {
@@ -1777,7 +2091,7 @@ function selectedForLink(link: Link, choices: ReadonlyMap<string, BidirectionalC
     return selected
 }
 
-function operationsFor(plan: Plan, choices: ReadonlyMap<string, BidirectionalChoice>): Operation[] {
+function operationsFor(plan: Pick<Plan, 'links'>, choices: ReadonlyMap<string, BidirectionalChoice>): Operation[] {
     return plan.links.flatMap((link): Operation[] => {
         const id = link.bullet.id
         const block = explicitBlock(link.bullet)
@@ -1790,13 +2104,19 @@ function operationsFor(plan: Plan, choices: ReadonlyMap<string, BidirectionalCho
         if (skipped.length && !link.record?.pending && !previewChanges(link).some(change =>
             choices.get(change.key) !== 'skip')) return []
         link = resolvedPageContext(link, target.front)
+        if (block?.format === 'study-image' || block?.format === 'study-cloze') {
+            if (block.format === 'study-image' && (!fieldEqual(target, link.obsidian, 'back') || !fieldEqual(remoteTarget, link.anki, 'back')) ||
+                cardFieldHazards(block.fieldPair![0], link.anki.front, remoteTarget.front).length ||
+                cardFieldHazards(block.fieldPair![0], link.obsidian.front, target.front).length) throw stalePlan()
+        }
         const localFields: Partial<Record<'Front' | 'Back', string>> = {}
         const remoteFields: Record<string, string> = {}
         for (const field of ['front', 'back'] as const) {
             if (!fieldEqual(link.obsidian, target, field)) localFields[labels[field]] = target[field]
             const remoteName = block?.fieldPair?.[field === 'front' ? 0 : 1] ?? labels[field]
             if (!fieldEqual(link.anki, remoteTarget, field)) remoteFields[remoteName] =
-                (block ? writeEditableAnkiBlockField(target[field], block, field === 'back' && hasLinkedAnswerSlot(block.format)) : writeEditableAnkiField(target[field])) +
+                preserveAudioNames(link.audio, block ? writeEditableAnkiBlockField(target[field], block,
+                    field === 'back' && hasLinkedAnswerSlot(block.format)) : writeEditableAnkiField(target[field])) +
                 (link.ankiBacklinks[field === 'front' ? 0 : 1] ?? '')
         }
         for (const [name, update] of Object.entries(link.generated ?? {})) {
@@ -1811,7 +2131,8 @@ function operationsFor(plan: Plan, choices: ReadonlyMap<string, BidirectionalCho
             const before = link.anki.extra![field]
             if (before.normalize('NFC') !== remoteTarget.extra![field].normalize('NFC')) {
                 if (link.outboundBlocked?.has(field) || cardFieldHazards(field, before, value).length) throw stalePlan()
-                remoteFields[field] = block ? writeEditableAnkiBlockField(value, block, true) : writeEditableAnkiField(value, true)
+                remoteFields[field] = preserveAudioNames(link.audio,
+                    block ? writeEditableAnkiBlockField(value, block, true) : writeEditableAnkiField(value, true))
             }
         }
         const tags = fieldEqual(link.obsidian, target, 'tags') ? undefined
@@ -1833,11 +2154,64 @@ function operationsFor(plan: Plan, choices: ReadonlyMap<string, BidirectionalCho
     })
 }
 
+/** Read the same prepared targets as Apply. Request descriptors are local data.
+ * The UI caches directions per row and invalidates only the edited note. */
+function previewRows(plan: Plan, skipped: ReadonlyMap<number, SyncIssueKind>): BidirectionalPreviewRow[] {
+    const links = new Map(plan.links.map(link => [link.bullet.id, link]))
+    const pauses = new Map(plan.pauses.map(pause => [pause.id, pause]))
+    const deletions = new Set<number>()
+    for (const group of plan.deletions.values()) for (const id of group.evidence.keys()) deletions.add(id)
+    return plan.rows.map(row => {
+        const link = links.get(row.id), pause = pauses.get(row.id)
+        const deletion = deletions.has(row.id)
+        return { ...row, foldIssue: skipped.has(row.id), caption: link ? noteCaption(link) : row.caption,
+            impact: (choices: ReadonlyMap<string, BidirectionalChoice>) => {
+                const item = link && operationsFor({ links: [link] }, choices)[0]
+                const selected = pause && (!pause.requiresAnkiChoice || choices.get(row.id + ':suspension') === 'anki') ? pause.merge : undefined
+                // Only user-visible edits count here. Remembering a baseline or normalising
+                // spaces alone must not increase the number of notes being synced.
+                const outbound = !!item?.requests.length
+                const inbound = !!item && (!!item.link.datePatch || !syncValuesEqual(item.link.obsidian, item.target))
+                return {
+                    anki: outbound || !!selected?.remoteChange, obsidian: inbound || !!selected?.localChange,
+                    deletion, text: outbound || inbound, pause: !!(selected?.remoteChange || selected?.localChange),
+                    // A manual title choice also changes the generated Context, including a
+                    // possible shared File suffix. Use the exact values prepared for Apply.
+                    generated: link?.pageContextField ? previewSourceChanges(row.id, item?.link.generated) : undefined,
+                }
+            },
+        }
+    })
+}
+
 function stalePlan(): Error { return new Error('A file, Anki record, or the sync state changed. Preview the sync again.') }
+
+// Only a single, pinned format repair can survive unrelated vault activity. The sync plan
+// itself is never reused after repair. saveRepairDraft still verifies the live editors,
+// exact original file, Anki snapshot, profile and settings before performing any write.
+async function verifyFormatOwner(plugin: MyPlugin, plan: Plan, row: BidirectionalPreviewRow,
+    revision: () => number, pathRevision: (path: string) => number, signal: AbortSignal): Promise<void> {
+    const target = plan.formatSources.get(row)
+    if (!target?.range.digest || !row.markerLine) throw stalePlan()
+    const start = revision()
+    const vault = plugin.app.vault
+    const current = await indexVaultIds(plugin, vault.getMarkdownFiles(), plugin.settings.Syntax, pathRevision, {
+        needsContent: path => path === row.path,
+        shouldStop: () => signal.aborted || revision() !== start,
+    })
+    const owner = current.first.get(row.id)
+    signal.throwIfAborted()
+    if (!current.complete || current.duplicates.has(row.id) || owner?.path !== row.path || owner.line !== row.markerLine ||
+        pendingEditorOwners(plugin, new Set()).some(item => item.id === row.id) ||
+        vault.getAbstractFileByPath(row.path) !== target.file || target.file.path !== row.path ||
+        await vault.read(target.file) !== target.original || revision() !== start || configuration(plugin) !== plan.configuration) {
+        throw stalePlan()
+    }
+}
 
 function recordLocalChanges(history: BidirectionalChanges, { link, patches, target }: Operation): void {
     if (!patches.length) return
-    const common = { path: link.source.path, noteId: link.bullet.id, title: target.front, direction: 'to-obsidian' } as const
+    const common = { path: link.source.path, noteId: link.bullet.id, title: noteCaption(link, target), direction: 'to-obsidian' } as const
     const names = explicitBlock(link.bullet)?.fieldPair ?? ['Front', 'Back']
     const fields = []
     for (const key of ['front', 'back'] as const) {
@@ -2053,17 +2427,19 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
     onReview?: () => void, markerSummary = ''): Promise<string> {
     const t = uiFor(plugin.settings)
     const changes = syncHistoryEnabled(plugin) ? new BidirectionalChanges(plugin, plan.profile) : undefined
+    const resumeAudio = new Map<string, Set<string>>()
     return withFastScanReadLock(plugin, async (currentRevision, pathRevision) => {
         await requireSettledZipImport(plugin)
         if (hasPendingBidirectionalWrite(plugin.app)) throw new Error(pendingBidirectionalWriteMessage)
         if (hasPendingAnkiWrite(plugin.app)) throw new Error(pendingAnkiWriteMessage)
-        if (!plan.complete || plugin.settings.BIDIRECTIONAL_SYNC !== true) throw stalePlan()
+        if (plugin.syncStopped || !plan.complete || plugin.settings.BIDIRECTIONAL_SYNC !== true) throw stalePlan()
         if (plan.cursor) {
             if (cursorConfiguration(plugin) !== plan.cursor.configuration || plan.links.some(link =>
                 link.source.path !== plan.cursor!.path || link.bullet.id !== plan.cursor!.id)) throw stalePlan()
             checkCursorEditors(plugin, plan.cursor)
         }
         await requireExpectedAnkiProfile(plugin, plan.profile)
+        await verifyStudyBindings(plugin, plan.profile)
         if (configuration(plugin) !== plan.configuration || currentRevision() !== plan.revision) throw stalePlan()
         const { vault } = plugin.app
         const outcomeCounts = new SyncOutcome()
@@ -2076,7 +2452,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         }
         if (changes && skippedChoices.length) for (const row of plan.rows) {
             const skipped = row.changes.filter(change => choices.get(change.key) === 'skip')
-            if (skipped.length) changes.add({ issueKind: skipped.some(field => field.collision) ? 'collision' : undefined, path: row.path, noteId: row.id, direction: 'none', action: 'skip',
+            if (skipped.length) changes.add({ issueKind: skipped.some(field => field.collision) ? 'collision' : undefined, path: row.path, noteId: row.id, firstField: row.caption, direction: 'none', action: 'skip',
                 detail: (mode === 'preview' ? t('Skipped in the preview: ', 'Пропущено в предпросмотре: ') :
                     t('Skipped conflicting fields: ', 'Пропущены поля с конфликтом: ')) + skipped.map(change => change.field).join(', ') })
         }
@@ -2084,7 +2460,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
             const conflict = row.changes.some(change => change.decision === 'conflict' && !choices.has(change.key))
             if (!conflict && !row.issues?.length && !row.duplicates?.length) continue
             changes.add({ issueKind: row.issueKind ?? (row.duplicates?.length ? 'duplicateId' : row.changes.some(field => field.collision) ? 'collision' : undefined),
-                path: row.path, noteId: row.id, direction: 'none', action: 'skip',
+                path: row.path, noteId: row.id, firstField: row.caption, direction: 'none', action: 'skip',
                 detail: rowDetail(row, t) || (row.duplicates?.length ? t('Duplicate ID.', 'Повторяющийся ID.')
                     : t('Conflict left unresolved.', 'Конфликт остался нерешённым.')) })
         }
@@ -2093,8 +2469,8 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         const planned = operationsFor(plan, choices)
         let browseNotice = ''
         const defer = (item: Operation) => {
-            const message = uiDiagnostic(ankiBrowseMessage(item.link.bullet.id, item.link.obsidian.front), t)
-            changes?.add({ path: item.link.source.path, noteId: item.link.bullet.id, title: item.link.obsidian.front,
+            const message = uiDiagnostic(ankiBrowseMessage(item.link.bullet.id, noteCaption(item.link)), t)
+            changes?.add({ path: item.link.source.path, noteId: item.link.bullet.id, title: noteCaption(item.link),
                 action: 'skip', direction: 'to-anki', detail: message })
             if (mode === 'preview') errors.push(message)
             if (mode === 'manual' && !browseNotice) browseNotice = message
@@ -2132,6 +2508,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
             group.push(item)
             if (item.patches.length || item.requests.length) pending.push([id, {
                 ...link.record, pending: { obsidian: link.obsidian, anki: link.anki, target, skipped: item.skipped, ankiBacklinks: link.ankiBacklinks,
+                    audioHashes: pendingAudio(link, target, item.skipped),
                     sourceSuffixes: link.generated && sourceSuffixMap(link.generated, 'before'),
                     targetSourceSuffixes: link.pageContextField && !fieldEqual(link.obsidian, target, 'front') ? observedSourceSuffixes(link) : undefined,
                     extraDirections: link.extraDirections && Object.fromEntries(link.extraDirections) },
@@ -2159,6 +2536,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
         let revision = plan.revision
         let ownWritePath: string | undefined
         const checkRevision = () => {
+            if (plugin.syncStopped) throw stalePlan()
             if (plan.cursor) checkCursorEditors(plugin, plan.cursor)
             const current = currentRevision()
             if (current === revision) return
@@ -2231,6 +2609,32 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                         if (!matchesPreview(current.get(link.bullet.id), link)) throw stalePlan()
                     }
                     for (const item of group) {
+                        const { link, target, skipped } = item
+                        if (!link.audio) continue
+                        const changed = selectedAudio(link, target, skipped)
+                        if (!changed.length) continue
+                        const discarded = audioSlots(link).flatMap(slot => {
+                            if (skipped?.includes(slot)) return []
+                            const current = [slotText(link.obsidian, slot), slotText(link.anki, slot)]
+                            return current.filter(value => audioChanged(value, slotText(target, slot)))
+                        })
+                        await transferAudio(plugin, plan.profile, link.audio, changed, discarded, {
+                            check: () => {
+                                checkRevision()
+                                if (configuration(plugin) !== plan.configuration || source.file.path !== source.path ||
+                                    dirtyFiles(plugin).has(source.path)) throw stalePlan()
+                            },
+                            writing: path => { ownWritePath = path; dispatchedWrite = true },
+                            recorded: (direction, audioPath, title) => {
+                                const names = resumeAudio.get(source.path) ?? new Set<string>()
+                                names.add(title)
+                                resumeAudio.set(source.path, names)
+                                changes?.add({ action: 'media', direction, path: source.path, noteId: link.bullet.id,
+                                    firstField: noteCaption(link), audioPath, title })
+                            },
+                        })
+                    }
+                    for (const item of group) {
                         if (!item.requests.length) continue
                         const { link, remoteTarget: target } = item
                         const id = link.bullet.id
@@ -2239,7 +2643,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                         for (const request of item.requests) {
                             const live = await readNotes([id], plan.profile)
                             if (!matchesPreview(live.get(id), link, expected, fieldsWritten)) throw stalePlan()
-                            if (request.action === 'updateNoteFields') await checkBrowse(new Set([id]), link.obsidian.front)
+                            if (request.action === 'updateNoteFields') await checkBrowse(new Set([id]), noteCaption(link))
                             if (await vault.read(source.file) !== source.content) throw stalePlan()
                             if (request.action === 'updateNoteFields' && (link.extraDirections?.size || link.pageShared)) {
                                 const changedPresence = Array.from(link.extraDirections?.keys() ?? []).filter(field =>
@@ -2262,7 +2666,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                             dispatchedWrite = true
                             const write = () => writeToAnki(plugin.app, request)
                             if (changes) {
-                                await changes.remoteWrite([{ id, path: source.path, title: link.obsidian.front,
+                                await changes.remoteWrite([{ id, path: source.path, title: noteCaption(link),
                                     before: live.get(id)!, request }], write, () => readHistoryNotes(plugin, plan.profile, [id]),
                                     () => hasPendingBidirectionalWrite(plugin.app))
                             } else await write()
@@ -2273,7 +2677,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                     const output = patches.length ? applyMarkdownPatches(source.content, patches) : undefined
                     // A pure Markdown import has done only synchronous checks since the
                     // per-file notesInfo above. Reuse it here, then read Anki again after Vault.process.
-                    verified = await verifyAnkiTargets(plugin, group, plan.profile, requests.length ? undefined : current)
+                    verified = await verifyAnkiTargets(plugin, group, plan.profile, requests.length || group.some(item => item.link.audio) ? undefined : current)
                     checkRevision()
                     if (output !== undefined) {
                         ownWritePath = source.path
@@ -2304,6 +2708,7 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
                     const id = item.link.bullet.id
                     confirm(item, hashes ? hashes.get(id) : item.link.deletionSource, verified.get(id) ?? snapshot.get(id))
                 }
+                resumeAudio.delete(source.path)
             } catch (error) {
                 failedSources.add(source)
                 changes?.add({ direction: 'none', action: 'error', path: source.path,
@@ -2527,7 +2932,13 @@ async function applyPlan(plugin: MyPlugin, plan: Plan, choices: ReadonlyMap<stri
     }).catch(error => {
         changes?.add({ direction: 'none', action: 'error', path: plan.cursor?.path ?? '', detail: uiDiagnostic(error, t) })
         throw error
-    }).finally(() => changes?.flush())
+    }).finally(async () => {
+        await changes?.flush()
+        if (!plugin.syncStopped && mode !== 'background' && resumeAudio.size) {
+            const names = new Set(Array.from(resumeAudio.values()).flatMap(items => [...items]))
+            plugin.offerAudioResume?.([...resumeAudio.keys()], plan.profile, [...names])
+        }
+    })
 }
 
 export async function previewBidirectionalSync(plugin: MyPlugin, scope: Scope = {}): Promise<void> {
@@ -2582,7 +2993,16 @@ async function runSyncAttempt(plugin: MyPlugin, scope: Scope, previewRequested: 
         preparing = false
         const pending = hasPendingBidirectionalWrite(plugin.app) ? pendingBidirectionalWriteMessage :
             hasPendingAnkiWrite(plugin.app) ? pendingAnkiWriteMessage : undefined
-        const automatic = !previewRequested && plugin.settings.BIDIRECTIONAL_PREVIEW !== true
+        // An unattended run must not remove an audio reference. A manual run can
+        // ask for confirmation even if the regular preview is turned off.
+        const audioReview = new Set(plan.rows.filter(row => row.changes.some(change => {
+            if (change.decision === 'conflict') return audioChanged(change.obsidian, change.anki)
+            const next = change.decision === 'merge' ? (change.merged ?? '') :
+                change.decision === 'anki' ? change.anki : change.obsidian
+            return removedAudioNames(change.obsidian, next).length || removedAudioNames(change.anki, next).length
+        })).map(row => row.id))
+        const automatic = !previewRequested && plugin.settings.BIDIRECTIONAL_PREVIEW !== true &&
+            (!!scope.scheduled || !audioReview.size)
         let applicable = plan
         const held = new Set<number>()
         const pendingLinks = new Set(plan.links.filter(link => link.record?.pending).map(link => link.bullet.id))
@@ -2604,22 +3024,27 @@ async function runSyncAttempt(plugin: MyPlugin, scope: Scope, previewRequested: 
                 const line = (row.endLine !== undefined ? row.line : row.markerLine) ?? 1
                 const fields = change ? [change.field] : undefined
                 const message = change?.reviewReason ?? rowDetail(row, t) ?? t(issueKinds[kind][0], issueKinds[kind][1])
+                let cancellationMessage: string | undefined
                 const stopped = async () => {
                     if (syncHistoryEnabled(plugin)) await recordSyncChanges(plugin, [{ profile: plan.profile, mode: 'two-way',
-                        path: row.path, noteId: row.id, direction: 'none', action: 'error', issueKind: kind, detail: message }])
-                    if (markerRepair?.removed) showStatusNotice(withMarkerResult(t('Sync stopped.', 'Синхронизация остановлена.')), t, 'info', { resultFor: plugin })
+                        path: row.path, noteId: row.id, firstField: row.caption, direction: 'none', action: 'error', issueKind: kind, detail: message }])
+                    if (cancellationMessage) showStatusNotice(withMarkerResult(cancellationMessage), t, 'info')
+                    else if (markerRepair?.removed) showStatusNotice(withMarkerResult(t('Sync stopped.', 'Синхронизация остановлена.')), t, 'info', { resultFor: plugin })
                     return 'cancel' as const
                 }
                 if (scope.scheduled || !plan.complete || pending) return stopped()
                 if (progressTimer !== undefined) window.clearTimeout(progressTimer)
                 progress?.hide()
+                const formatSource = plan.formatSources.get(row)?.range
                 const card: ReportedCard = { path: row.path, deck: row.deck, locations: row.duplicates,
-                    issue: { code: codes[kind], line, id: row.id, fields, message } }
+                    issue: { code: codes[kind], line, markerLine: row.markerLine, source: formatSource, id: row.id, fields, message } }
                 const sources = row.duplicates?.length ? row.duplicates.map(loc => ({
                     path: loc.path, line: loc.line, markerLine: loc.line,
-                })) : [{ path: row.path, line, endLine: row.endLine, markerLine: row.markerLine }]
+                })) : [{ path: row.path, line, endLine: row.endLine, markerLine: row.markerLine, ...formatSource }]
                 let chosenSide: 'obsidian' | 'anki' | undefined
+                let beforeFormatWrite: (() => void) | undefined
                 const decision = await showSyncIssueDecision(plugin.app, card, t, {
+                    onCancelByClose: text => { cancellationMessage = text },
                     syntax: plugin.settings.Syntax,
                     repairMarkers: kind === 'marker' && row.markerLine ? async (signal, onlyPath) => {
                         const targets = plan.rows.flatMap(item => item.recoverable && item.issueKind === 'marker' && item.markerLine &&
@@ -2639,9 +3064,20 @@ async function runSyncAttempt(plugin: MyPlugin, scope: Scope, previewRequested: 
                         conflictChoice: primary && change ? { field: change.field, obsidian: change.obsidian, anki: change.anki,
                             allowedSide: change.allowedSide, choose: side => { chosenSide = side } } : undefined,
                         deck: row.deck, fields, sources, detail: message, prefer: change?.recommendedSide,
-                        withWriteLock: commit => withFastScanReadLock(plugin, async revision => {
+                        beforeWrite: () => beforeFormatWrite?.(),
+                        withWriteLock: commit => withFastScanReadLock(plugin, async (revision, pathRevision) => {
                             await requireExpectedAnkiProfile(plugin, plan.profile)
-                            if (configuration(plugin) !== plan.configuration || revision() !== plan.revision) throw stalePlan()
+                            if (configuration(plugin) !== plan.configuration) throw stalePlan()
+                            if (revision() !== plan.revision) {
+                                if (kind !== 'format') throw stalePlan()
+                                await verifyFormatOwner(plugin, plan, row, revision, pathRevision, signal)
+                            }
+                            if (formatSource) {
+                                const verified = revision()
+                                beforeFormatWrite = () => {
+                                    if (revision() !== verified || configuration(plugin) !== plan.configuration) throw stalePlan()
+                                }
+                            }
                             await commit()
                         }) }),
                     audit: signal => plugin.openPausedSyncAudit(row.deck, signal, { profile: plan.profile, scopeSignature: plan.scopeSignature,
@@ -2659,6 +3095,7 @@ async function runSyncAttempt(plugin: MyPlugin, scope: Scope, previewRequested: 
                 return decision
             }
             for (const row of plan.rows) {
+                if (audioReview.has(row.id)) { held.add(row.id); continue }
                 const previousSkip = skipOnce.get(JSON.stringify([plan.profile, row.id]))
                 if (previousSkip === 'marker' && (!row.recoverable || row.issueKind !== 'marker')) {
                     skipOnce.delete(JSON.stringify([plan.profile, row.id]))
@@ -2717,7 +3154,7 @@ async function runSyncAttempt(plugin: MyPlugin, scope: Scope, previewRequested: 
                 for (const row of plan.rows) {
                     if (!held.has(row.id)) continue
                     checks.add({ issueKind: row.issueKind ?? (row.duplicates?.length ? 'duplicateId' : row.changes.some(field => field.collision) ? 'collision' : undefined),
-                        path: row.path, noteId: row.id, direction: 'none', action: 'skip',
+                        path: row.path, noteId: row.id, firstField: row.caption, direction: 'none', action: 'skip',
                         detail: rowDetail(row, t) || (row.duplicates?.length ? t('Duplicate ID.', 'Повторяющийся ID.')
                             : t('Needs confirmation in the preview.', 'Требуется подтверждение в предпросмотре.')) })
                 }
@@ -2775,7 +3212,7 @@ async function runSyncAttempt(plugin: MyPlugin, scope: Scope, previewRequested: 
                 skippedRun: resultSkips, skippedRunComplete: kind !== 'error' && completedWithSkips }) },
             resultNeedsReview: () => needsReview, auditSkippedResult: () => resultAudit, syntax: plugin.settings.Syntax,
             mountPreference: container => addPreviewPreference(container, plugin, 'preview'),
-            previewNewCard, profile: plan.profile, scopeLabel: plan.scopeLabel, scanned: plan.scanned, rows: plan.rows.map(row => ({ ...row, foldIssue: skipped.has(row.id) })),
+            previewNewCard, profile: plan.profile, scopeLabel: plan.scopeLabel, scanned: plan.scanned, rows: previewRows(plan, skipped),
             issues: pending ? [pending, ...plan.issues] : plan.issues, canApply, foldRecoverable: skipped.size > 0 },
             plan.complete && !pending ? async (choices, onPartial) => {
                 try {

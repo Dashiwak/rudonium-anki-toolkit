@@ -81,7 +81,7 @@ export function auditFirstFieldDuplicates(result: SyncAuditResult): readonly Aud
 
 export function rememberCheckedDuplicates(result: SyncAuditResult, rows: readonly AuditCardRow[]): boolean {
     let checked = checkedCards.get(result)
-    if (!checked) checkedCards.set(result, checked = new Map())
+    if (!checked) checkedCards.set(result, checked = new Map<AuditNewNote, AuditCardRow>())
     let foundDuplicate = false
     for (const row of rows) {
         if (!row.checkedNew || !row.candidate || checked.has(row.candidate)) continue
@@ -347,4 +347,17 @@ export async function checkAuditNewCards(rows: readonly AuditCardRow[], read: (n
         row.message = result.error?.slice(0, 240) ?? undefined
     }
     return results.length
+}
+
+/** Check new notes during the audit with the same collection-wide duplicate policy as export. */
+export async function auditNewFirstFields(result: SyncAuditResult, read: (notes: readonly unknown[]) => Promise<unknown>,
+    verify: () => Promise<boolean>): Promise<boolean> {
+    const rows = auditCardRows(result).filter(row => row.status === 'new')
+    const candidates = rows.filter(row => row.candidate)
+    for (let i = 0; i < candidates.length; i += auditBatchLimit) {
+        const batch = candidates.slice(i, i + auditBatchLimit)
+        if (await checkAuditNewCards(batch, read, verify) !== batch.length) return false
+        rememberCheckedDuplicates(result, batch)
+    }
+    return candidates.length === rows.length
 }

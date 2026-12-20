@@ -96,7 +96,7 @@ class Notice {
 
 async function loadModules(search, noticesOnly = false, overrides = {}) {
     const names = ["sync-outcome", "export-review-ui", "issue-badge", "dialog-confirmation", "dialog-confirmation-core", "status-notice"];
-    if (!noticesOnly) names.push("obsidian-navigation", "sync-difference-ui", "audit-repair-ui", "bidirectional-ui", "duplicate-review-ui");
+    if (!noticesOnly) names.push("obsidian-navigation", "sync-difference-ui", "audit-repair-ui", "audio-utils", "audio-field", "audio-ui", "audio-editor", "bidirectional-ui", "duplicate-review-ui");
     const modules = new Map();
     const sourceTexts = new Map();
     for (const name of names) {
@@ -187,10 +187,10 @@ test("numbered issue notice opens the selected repair, or advances to the next c
     const initial = show();
     const first = notices.at(-1);
     assert.equal(first.duration, 0);
-    assert.match(first.el.textContent, /Error code: 2.*Missing ID 101/);
+    assert.match(first.el.textContent, /Note only in Obsidian.*Missing ID 101/);
     const buttons = first.el.match(el => el.classList.contains("rudonium-notice-actions")).children;
-    assert.deepEqual(buttons.slice(0, 2).map(b => b.text), ["", "Run Audit"]);
-    assert.ok(buttons[2].button("Skip this record"));
+    assert.deepEqual(buttons.slice(0, 2).map(b => b.text), ["", "Audit"]);
+    assert.ok(buttons[2].button("Skip"));
     assert.equal(buttons[2].match(el => el.attributes.role === "menu").hidden, true);
     assert.ok(buttons[0].button("Unlink missing note").classList.contains("mod-cta"));
     assert.ok(buttons[0].button("Review card link…"));
@@ -198,10 +198,10 @@ test("numbered issue notice opens the selected repair, or advances to the next c
     assert.equal(await initial, false, "the current plan is invalid once the source has been repaired");
     assert.deepEqual(fixed, [101]);
     const secondRun = show();
-    await click(notices.at(-1), "Skip this record");
+    await click(notices.at(-1), "Skip");
     const second = notices.at(-1);
     assert.match(second.el.textContent, /Missing ID 102/);
-    await click(second, "Run Audit");
+    await click(second, "Audit");
     assert.equal(auditDeck, "D102");
     assert.equal(await secondRun, false);
 });
@@ -223,14 +223,14 @@ test("Skip this type applies only to its kind in this scan and a stale notice ca
     const initial = show(cards);
     const first = notices.at(-1);
     arrowFor(first.el).onclick({ stopPropagation() {} });
-    await click(first, "Skip errors of this type (Error code: 2) for this run");
+    await click(first, "Skip errors of this type for this run");
     assert.deepEqual(seen, [101, 102]);
     assert.deepEqual(once, ["obsidianOnly"]);
     assert.deepEqual(saved, []);
     const third = notices.at(-1);
     assert.match(third.el.textContent, /Missing ID 103/);
     arrowFor(third.el).onclick({ stopPropagation() {} });
-    await click(third, "Always skip errors of this type (Error code: 7)");
+    await click(third, "Always skip errors of this type");
     assert.equal(page.focused.text, "No");
     assert.deepEqual(saved, []);
     app.modal.contentEl.button("Yes").onclick();
@@ -244,10 +244,10 @@ test("Skip this type applies only to its kind in this scan and a stale notice ca
     const last = show([cards[2]]);
     const current = notices.at(-1);
     assert.equal(await restarted, false);
-    await click(previous, "Skip errors of this type (Error code: 2) for this run");
+    await click(previous, "Skip errors of this type for this run");
     assert.equal(notices.at(-1), current);
     assert.equal(current.hidden, undefined);
-    await click(current, "Skip this record");
+    await click(current, "Skip");
     assert.equal(await last, true);
 });
 
@@ -341,11 +341,15 @@ test("bidirectional preview requires a decision for each conflict, highlights ed
     button("Front", "Skip").onclick();
     assert.equal(button("Front", "Skip").attributes["aria-pressed"], "true");
     assert.equal(submit.disabled, false);
-    assert.match(tree.textContent, /Unresolved conflicts: 0 · Skipped: 1/);
+    assert.match(tree.textContent, /To Obsidian: 1 · Skipped: 1/);
+    assert.doesNotMatch(tree.textContent, /Unresolved conflicts: 0|To Anki: 0/);
     button("Front", fromObsidian).onclick();
     assert.equal(button("Front", fromObsidian).attributes["aria-pressed"], "true");
     assert.equal(button("Front", fromAnki).attributes["aria-pressed"], "false");
-    assert.match(tree.textContent, /To Anki: 1 · To Obsidian: 1 · Unresolved conflicts: 0/);
+    assert.match(tree.textContent, /To sync: 1 note/);
+    assert.match(tree.textContent, /Both ways: 1/);
+    assert.doesNotMatch(tree.textContent, /To sync: 2|To Anki: 1|To Obsidian: 1/);
+    assert.doesNotMatch(tree.textContent, /Unresolved conflicts: 0|Skipped:/);
     submit.onclick();
     assert.deepEqual(result, {"42:front":"obsidian", "42:back":"anki"});
 });
@@ -358,7 +362,8 @@ test("bidirectional preview can reverse a verified field, explain blocked rows a
     const row = {id: 21, path: "Card.md", changes: []};
     ui.openBidirectionalPreview(app, {...common, rows: [{...row, issues: ["Unknown field order"]}], canApply: false}, callback);
     let tree = app.modal.contentEl;
-    assert.ok(tree.button("Apply Sync").disabled);
+    assert.equal(tree.button("Apply Sync"), undefined);
+    assert.ok(tree.button("Close"));
     assert.match(tree.textContent, /No safe changes to apply/);
     assert.ok(!tree.button("Obsidian ← Anki"));
     ui.openBidirectionalPreview(app, {...common, rows: [], canApply: false}, callback);
@@ -377,6 +382,118 @@ test("bidirectional preview can reverse a verified field, explain blocked rows a
     reverse.onclick();
     tree.button("Apply Sync").onclick();
     assert.deepEqual(choices, {"21:front":"anki"});
+});
+
+test("compact preview shows one precise Russian finding with access to full details and preferences", async () => {
+    const { "./bidirectional-ui": ui } = await loadModules();
+    const app = {}, ru = (_en, text) => text;
+    let restored = false, preference, opened = 0;
+    const row = { id: 1795150951806, path: "Base/История/Крепостные укрепления.md", line: 2, endLine: 3, markerLine: 3,
+        changes: [], issues: ["Маркер ID и его дату можно оставить."], issueHint: "Восстановите пробелы вокруг разделителя ::." };
+    const preview = { scopeLabel: "Всё хранилище", profile: "1-й пользователь", rows: [row], scanned: 19, canApply: false,
+        mountPreference: parent => { preference = parent; return () => { restored = true; }; },
+        previewNewCard: async () => { opened++; } };
+    ui.openBidirectionalPreview(app, preview, async () => assert.fail("not actionable"), ru);
+    const tree = app.modal.contentEl;
+    assert.ok(app.modal.modalEl.classList.contains("rudonium-audit-window"));
+    assert.match(tree.textContent, /Профиль Anki · 1-й пользователь · Всё хранилище/);
+    assert.match(tree.textContent, /Нужно проверить 1 запись/);
+    assert.match(tree.textContent, /Проверено 19 записей/);
+    assert.doesNotMatch(tree.textContent, /В Anki: 0|В Obsidian: 0|конфликтов: 0|Применить/);
+    const card = tree.match(n => n.classList.contains("rudonium-audit-section"));
+    assert.ok(card.open);
+    assert.match(card.textContent, /Крепостные укрепления.md · строка 2 ID 1795150951806/);
+    const details = card.match(n => n.text === "Подробности").parent;
+    assert.ok(!details.open);
+    assert.match(details.textContent, /Маркер ID/);
+    assert.ok(!details.contains(card.match(n => n.text === row.issueHint)));
+    assert.ok(card.button("Открыть в Obsidian") && card.button("Открыть в Anki"));
+    assert.ok(!preference.open && preference.textContent.includes("Параметры предпросмотра"));
+    tree.button("Новая карточка под курсором…").onclick();
+    assert.equal(opened, 1);
+    tree.button("Закрыть").onclick();
+    assert.ok(restored);
+});
+
+test("mixed and folded previews preserve safe work, paging, known locations and read-only protection", async () => {
+    const { "./bidirectional-ui": ui } = await loadModules();
+    const app = {};
+    const rows = Array.from({length: 26}, (_, index) => ({id: index + 10, path: "Row" + index + ".md",
+        changes: [], line: 0, markerLine: 1, issues: ["Keep this diagnostic " + index]}));
+    rows[0].foldIssue = true;
+    const preview = { scopeLabel: "Vault", profile: "Default", rows, scanned: 26, canApply: true, foldRecoverable: true };
+    ui.openBidirectionalPreview(app, preview, async () => {});
+    const tree = app.modal.contentEl;
+    assert.ok(!tree.button("Apply Sync").disabled);
+    assert.match(tree.textContent, /Review 25 notes/);
+    assert.match(tree.textContent, /Cards skipped: 1/);
+    assert.doesNotMatch(tree.textContent, /Row0.md|line 0|Row25.md/);
+    tree.button("Show More").onclick();
+    assert.match(tree.textContent, /Row25.md · line 1/);
+    const fold = tree.match(n => n.text.startsWith("Cards skipped:")).parent;
+    fold.open = true; fold.ontoggle();
+    const card = fold.match(n => n.tag === "details" && n !== fold);
+    card.open = true; card.ontoggle();
+    assert.match(card.textContent, /Keep this diagnostic 0/);
+    ui.openBidirectionalPreview(app, preview);
+    assert.ok(!app.modal.contentEl.button("Apply Sync"));
+    assert.match(app.modal.contentEl.textContent, /Read-only/);
+});
+
+test("the plan counts five and ten unique editable notes, moves an edited row and never counts a blocked sibling", async () => {
+    const { "./bidirectional-ui": ui } = await loadModules();
+    const ru = (_en, text) => text;
+    for (const count of [5, 10]) {
+        const app = {};
+        const rows = Array.from({length: count}, (_, i) => {
+            const id = 100 + i;
+            const change = (field, decision) => ({ key: id + ":" + field.toLowerCase(), field, decision,
+                obsidian: "Из заметки", anki: "Из Anki", canChooseDirection: true });
+            return { id, path: "База/Слова.md", line: i + 2, endLine: i + 2, caption: "Слово " + i,
+                changes: i === 4 ? [change("Front", "obsidian"), change("Back", "anki")] :
+                    [change("Back", i % 2 ? "anki" : "obsidian")] };
+        });
+        rows.push({id: 300, path: "База/Укрепления.md", changes: [], issues: ["Нужны пробелы."]});
+        ui.openBidirectionalPreview(app, { scopeLabel: "Всё хранилище", profile: "Тест", scanned: 19, rows, canApply: true }, async () => {}, ru);
+        const tree = app.modal.contentEl;
+        const summary = tree.match(n => n.classList.contains("rudonium-audit-summary"));
+        assert.ok(summary.textContent.includes("К синхронизации: " + count + " записей"));
+        assert.match(summary.textContent, /В обе стороны: 1 · Проверить: 1/);
+        if (count === 5) assert.match(summary.textContent, /В Anki: 2 · В Obsidian: 2/);
+        assert.match(tree.textContent, /Front, Back/);
+        const ready = tree.match(n => n.classList.contains("rudonium-audit-groups"));
+        assert.equal(ready.children.length, count);
+        const detail = ready.children[0];
+        assert.equal(detail.open, false);
+        detail.open = true; detail.ontoggle();
+        assert.match(detail.textContent, /ID 100/);
+        assert.match(detail.textContent, /Из\s+заметки/);
+        assert.match(detail.textContent, /Из\s+Anki/);
+        detail.button("Пропустить").onclick();
+        assert.equal(ready.children.length, count - 1);
+        assert.ok(summary.textContent.includes(count === 5 ? "К синхронизации: 4 записи" : "К синхронизации: 9 записей"));
+        detail.button("Obsidian ← Anki").onclick();
+        assert.equal(ready.children.length, count);
+        assert.ok(ready.contains(detail) && detail.open);
+        assert.ok(summary.textContent.includes("К синхронизации: " + count + " записей"));
+    }
+});
+
+test("a protected preview never promises writes and shows destructive work separately", async () => {
+    const { "./bidirectional-ui": ui } = await loadModules();
+    const app = {};
+    const preview = { profile: "Test", scopeLabel: "Vault", scanned: 10, canApply: true,
+        rows: [{id: 9, path: "A.md", changes: [{key: "9:delete", field: "Delete Anki note", decision: "obsidian", obsidian:"A", anki:"B"}]}] };
+    ui.openBidirectionalPreview(app, preview);
+    assert.doesNotMatch(app.modal.contentEl.textContent, /To sync:/);
+    ui.openBidirectionalPreview(app, preview, async () => {});
+    assert.match(app.modal.contentEl.textContent, /Deletion: 1/);
+    assert.doesNotMatch(app.modal.contentEl.textContent, /To Anki: 1/);
+    preview.rows[0].impact = () => { throw Error("Invalid destination"); };
+    ui.openBidirectionalPreview(app, preview, async () => {});
+    assert.ok(app.modal.contentEl.button("Apply Sync").disabled);
+    assert.doesNotMatch(app.modal.contentEl.textContent, /To sync:/);
+    assert.match(app.modal.contentEl.textContent, /Invalid destination/);
 });
 
 test("one-way preview applies quiet separator repairs with selected notes and does not touch deselected siblings", async () => {
@@ -402,6 +519,40 @@ test("one-way preview applies quiet separator repairs with selected notes and do
     assert.deepEqual([...submitted.paths.get("Cards.md")], ["field:1", "spacing:1"]);
 });
 
+test("one-way preview exposes deletion impact, counts choices and requires individual approval", async () => {
+    class Review extends Modal { onClose() { this.releaseReview(); } }
+    const ui = (await loadModules(undefined, true, { ReviewModal: Review, renderReviewedCardImpact: parent => {
+        parent.createSpan({ text: "Confirm separately" });
+    } }))["./export-review-ui"];
+    const app = {};
+    const row = (path, operation) => ({ path, added: 0, updated: 0, moved: 0, deleted: operation.kind === "delete" ? 1 : 0,
+        operations: [{ values: [], ...operation }] });
+    const rows = [
+        row("A.md", { kind: "media", key: "media:1", requiresExplicitSelection: true, mediaAliasSources: ["asset"] }),
+        row("B.md", { kind: "delete", key: "delete:2", id: 2, cardImpact: { cardIds: [15] }, deletion: { local: "remove-block" } }),
+    ];
+    let result;
+    ui.openExportPreview(app, rows, value => { result = value; }, "Vault", english, undefined, undefined, "Profile");
+    const tree = app.modal.contentEl;
+    assert.match(tree.textContent, /Anki profile · Profile · Vault/);
+    assert.match(tree.textContent, /Files with changes: 2.*Selected operations: 0.*Proposed deletions: 1/);
+    assert.ok(tree.match(el => el.tag === "details" && el.textContent.includes("B.md")).open);
+    const block = tree.match(el => el.classList.contains("is-deletion"));
+    assert.match(block.textContent, /Remove the Markdown card block.*Confirm separately/);
+    const box = block.match(el => el.attributes.type === "checkbox");
+    const apply = tree.button("Export Changes");
+    assert.equal(box.checked, false);
+    assert.equal(apply.disabled, true);
+    apply.onclick();
+    assert.equal(result, undefined);
+    box.checked = true; box.onchange();
+    assert.match(tree.textContent, /Selected operations: 1/);
+    apply.onclick();
+    assert.deepEqual([...result.paths.get("B.md")], ["delete:2"]);
+    assert.equal(result.paths.get("A.md").size, 0);
+    assert.equal(result.mediaAliasSources.size, 0);
+});
+
 test("cancelling a skip preference save cannot replace a newer export notice or resume the previous scan", async () => {
     global.document = page;
     global.createFragment = () => page.createDocumentFragment();
@@ -415,7 +566,7 @@ test("cancelling a skip preference save cannot replace a newer export notice or 
         english, undefined, undefined, { persist: () => writing });
     const click = (notice, label) => notice.el.button(label).onclick({ stopPropagation() {} });
     arrowFor(notices.at(-1).el).onclick({ stopPropagation() {} });
-    const clicked = click(notices.at(-1), "Always skip errors of this type (Error code: 2)");
+    const clicked = click(notices.at(-1), "Always skip errors of this type");
     plugin.app.modal.contentEl.button("Yes").onclick();
     await new Promise(setImmediate);
     const second = review.showMissingAnkiCardNotice(plugin.app, [card(3, "missing-id")], english);
@@ -424,7 +575,7 @@ test("cancelling a skip preference save cannot replace a newer export notice or 
     await clicked;
     assert.equal(notices.at(-1), fresh, "a pending save for the first notice must never draw over the next scan");
     assert.equal(await first, false);
-    await click(fresh, "Skip this record");
+    await click(fresh, "Skip");
     assert.equal(await second, true);
 });
 
@@ -447,7 +598,7 @@ test("opening a report selects the current unsaved editor without a second copy 
     assert.equal(leaves.filter(leaf => leaf.view instanceof MarkdownView).length, 1);
 });
 
-test("Russian notices show seven error codes, an unnumbered conflict and three visible commands, including Anki-only ID copying", async t => {
+test("Russian issue prompts omit codes for all issue types while keeping the three actions, accessible detail and ID copying", async t => {
     global.createFragment = () => page.createDocumentFragment();
     const modules = await loadModules(undefined, true);
     const { showSyncIssueDecision } = modules["./export-review-ui"];
@@ -466,21 +617,19 @@ test("Russian notices show seven error codes, an unnumbered conflict and three v
         assert.ok(notices.at(-1).containerEl.classList.contains("rudonium-native-issue"));
         assert.ok(notices.at(-1).messageEl.classList.contains("rudonium-notice-message"));
         const badge = el.match(row => row.classList.contains("rudonium-issue-code"));
-        if (code === "bidi-collision") {
-            assert.equal(badge, undefined);
-            assert.ok(!el.textContent.includes("Код ошибки:"));
-        } else {
-            assert.equal(badge.textContent, "Код ошибки: " + index);
-            assert.equal(badge.attributes.title, undefined);
-            assert.ok(badge.attributes["aria-description"].length > 20);
-            assert.equal(badge.children[0].textContent, String(index));
-        }
+        assert.equal(badge, undefined);
+        assert.ok(!el.textContent.includes("Код ошибки:"));
+        assert.ok(!el.match(row => row.classList.contains("rudonium-location-label")));
+        const heading = el.match(row => row.classList.contains("rudonium-issue-heading"));
+        assert.ok(heading.attributes["aria-description"].length > 20);
+        assert.equal(el.button("Пропустить").attributes["aria-label"],"Пропустить эту запись");
+        assert.equal(el.button("Аудит").attributes["aria-label"],"Провести аудит");
         const names = ["Конфликт правок", "Запись только в Anki", "Запись только в Obsidian", "Дубликат первого поля",
             "Дубликат ID", "Нераспознанный формат или тип записи", "Не удалось прочитать данные записи Anki", "Непривязанный или повреждённый маркер ID"];
         assert.equal(el.match(node => node.classList.contains("rudonium-issue-heading")).children[0].textContent, names[index]);
         const review = ["Сравнить правки…", "Просмотреть запись Anki…", "Проверить связь карточки…", "Сравнить первые поля…",
             "Сравнить связи ID…", "Проверить формат карточки…", "Проверить запись в Anki…", "Проверить маркер ID…"];
-        for (const label of [review[index], "Провести аудит", "Пропустить эту запись", "▾"]) assert.ok(el.button(label));
+        for (const label of [review[index], "Аудит", "Пропустить", "▾"]) assert.ok(el.button(label));
         if (code === "anki-only") {
             await el.button("Скопировать ID").onclick({ stopPropagation() {} });
             assert.equal(copied, "1700000000001");
@@ -492,7 +641,7 @@ test("Russian notices show seven error codes, an unnumbered conflict and three v
         }
         const fixes = arrowFor(el, "Другие варианты исправления");
         const primary = ["Выбрать значение поля…", "Восстановить в Obsidian…", "Убрать связь с отсутствующей записью",
-            "Изменить первое поле…", "Выбрать владельца ID…", "Исправить формат карточки…", "Прочитать запись снова", "Убрать маркер ID"];
+            "Изменить первое поле…", "Выбрать владельца ID…", "Исправить формат", "Прочитать запись снова", "Убрать маркер ID"];
         await fixes.parent.button(primary[index]).onclick({ stopPropagation() {} });
         const secondary = fixes.parent.button(review[index]);
         assert.equal(secondary.attributes.role, "menuitem");
@@ -504,7 +653,7 @@ test("Russian notices show seven error codes, an unnumbered conflict and three v
         assert.deepEqual(calls, [true, false]);
         const arrow = arrowFor(el, "Другие варианты пропуска"), menu = arrow.parent.match(row => row.attributes.role === "menu");
         arrow.onkeydown({ key: "ArrowUp", preventDefault() {}, stopPropagation() {} });
-        const always = el.button(code === "bidi-collision" ? "Всегда пропускать спорные поля" : "Всегда пропускать ошибки данного типа (Код ошибки: " + index + ")");
+        const always = el.button(code === "bidi-collision" ? "Всегда пропускать спорные поля" : "Всегда пропускать такие ошибки");
         assert.equal(page.focused, el.button("Остановить синхронизацию"));
         menu.onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
         assert.equal(page.focused, arrow);
@@ -512,10 +661,10 @@ test("Russian notices show seven error codes, an unnumbered conflict and three v
         arrow.onclick({ stopPropagation() {} });
         const rejected = always.onclick({ stopPropagation() {} });
         assert.equal(page.focused.text, "Нет");
-        assert.ok(app.modal.contentEl.textContent.includes(code === "bidi-collision" ? "Настройки синхронизации → Конфликт правок" : "Ошибки синхронизации → " + names[index] + " (Код ошибки: " + index + ")"));
+        assert.ok(app.modal.contentEl.textContent.includes(code === "bidi-collision" ? "Синхронизация → Двусторонняя синхронизация → При конфликте правок" : "Синхронизация → Обработка ошибок → " + names[index] + " (Код ошибки: " + index + ")"));
         app.modal.contentEl.button("Нет").onclick();
         await rejected;
-        await el.button("Пропустить эту запись").onclick({ stopPropagation() {} });
+        await el.button("Пропустить").onclick({ stopPropagation() {} });
         assert.equal(await choice, "skip");
     }
 });
@@ -539,7 +688,7 @@ test("the split skip menu stays open for focus inside and closes without applyin
         assert.equal(arrow.attributes["aria-expanded"], "false");
         assert.equal(notice.hidden, undefined);
     }
-    await notice.el.button("Skip this record").onclick({ stopPropagation() {} });
+    await notice.el.button("Skip").onclick({ stopPropagation() {} });
     assert.equal(await decision, "skip");
 });
 
@@ -640,7 +789,7 @@ test("a paused audit owns the screen and resumes, rechecks, or stops only on the
                 assert.equal(signal.aborted, false);
                 return new Promise(resolve => { resolveAudit = resolve; });
             } });
-        const notice = notices.at(-1), button = notice.el.button("Run Audit");
+        const notice = notices.at(-1), button = notice.el.button("Audit");
         const click = () => button.onclick({stopPropagation() {}});
         const back = click(); assert.equal(notice.containerEl.hidden, true);
         resolveAudit("back"); await back;
@@ -660,12 +809,32 @@ test("one-record skip suppresses all queued problems for that note while another
     const seen = [];
     const result = review.showMissingAnkiCardNotice(makeHost().plugin.app, cards, english, undefined, undefined,
         { summary: false, onSkip: (card, scope) => seen.push([card.issue.id, scope]) });
-    await notices.at(-1).el.button("Skip this record").onclick({ stopPropagation() {} });
+    await notices.at(-1).el.button("Skip").onclick({ stopPropagation() {} });
     await new Promise(setImmediate);
     assert.deepEqual(seen, [[11, "record"], [11, "record"]]);
     assert.match(notices.at(-1).el.textContent, /Missing ID 12/);
-    await notices.at(-1).el.button("Skip this record").onclick({ stopPropagation() {} });
+    await notices.at(-1).el.button("Skip").onclick({ stopPropagation() {} });
     assert.equal(await result, true);
+});
+
+test("the issue close button stops the run, without skipping or invoking a repair", async () => {
+    global.createFragment = () => page.createDocumentFragment();
+    const { "./export-review-ui": review } = await loadModules(undefined, true);
+    const app = makeHost().plugin.app, queue = {};
+    const decision = review.showSyncIssueDecision(app, { path: "Term.md", issue: { code: "missing-id", line: 4, id: 12 } },
+        english, { repair: async () => assert.fail("unexpected repair") }, queue);
+    const stop = queue.notice.surface.match(el => el.classList.contains("rudonium-issue-stop"));
+    assert.equal(stop.icon, "x");
+    assert.equal(stop.attributes["aria-label"], "Stop sync");
+    const count = notices.length;
+    await stop.onclick({ stopPropagation() {} });
+    await stop.onclick({ stopPropagation() {} });
+    assert.equal(notices.length, count + 1);
+    assert.equal(notices.at(-1).duration, 4500);
+    assert.equal(notices.at(-1).el.match(el => el.classList.contains("rudonium-status-text")).textContent, "Sync cancelled.");
+    assert.equal(await decision, "cancel");
+    assert.equal(queue.notice.dismissed, true);
+    assert.equal(queue.skippedByUser, undefined);
 });
 
 test("skipping successive lines confirms the previous location in the same accessible issue notice", async () => {
@@ -677,32 +846,55 @@ test("skipping successive lines confirms the previous location in the same acces
     const click = (button) => button.onclick({ stopPropagation() {} });
     const status = () => queue.notice.surface.match(el => el.classList.contains("rudonium-skip-feedback"));
     const first = show("Словарь/Чувство и ощущение.md", 241);
-    const skip = queue.notice.surface.button("Пропустить эту запись");
+    const skip = queue.notice.surface.button("Пропустить");
     assert.ok(skip);
     page.activeElement = skip;
     await click(skip);
     assert.equal(await first, "skip");
     assert.equal(status().attributes.role, "status");
-    assert.equal(status().text, "Пропущена запись: Чувство и ощущение.md, строка 241.");
+    assert.match(status().textContent, /Пропущено: 1/);
+    assert.match(status().textContent, /Пропущена: Чувство и ощущение.md, строка 241/);
     page.activeElement = page.body;
     const second = show("Словарь/Чувство и ощущение.md", 254);
     assert.equal(status().attributes["aria-atomic"], "true");
-    assert.match(status().text, /строка 241\. Следующая: Чувство и ощущение\.md, строка 254\./);
+    assert.ok(status().parent.classList.contains("rudonium-skip-with-source"));
+    assert.ok(status().match(el => el.classList.contains("rudonium-sr-only")).textContent.includes("строка 241"));
+    assert.equal(status().parent.match(el => el.classList.contains("rudonium-location-path")).textContent, "Чувство и ощущение.md");
+    assert.match(status().textContent, /Тот же файл.*Пропущена: строка 241.*Сейчас: строка 254/);
     assert.ok(page.focused.classList.contains("rudonium-issue-header"));
     const sourceEditor = new Element("textarea");
     page.activeElement = sourceEditor;
     sourceEditor.focus();
-    await click(queue.notice.surface.button("Пропустить эту запись"));
+    await click(queue.notice.surface.button("Пропустить"));
     assert.equal(await second, "skip");
     const remote = show("", 1, "anki-only", 123);
-    assert.match(status().text, /строка 254\. Следующая: ID 123\./);
+    assert.match(status().textContent, /Пропущено: 2.*строка 254.*Сейчас: ID 123/);
     assert.equal(page.focused, sourceEditor);
-    await click(queue.notice.surface.button("Пропустить эту запись"));
+    await click(queue.notice.surface.button("Пропустить"));
     assert.equal(await remote, "skip");
-    assert.equal(status().text, "Пропущена запись: ID 123.");
+    assert.match(status().textContent, /Пропущено: 3.*Пропущена: ID 123/);
     assert.equal(notices.length, start + 1);
     queue.notice.hide();
     delete page.activeElement;
+});
+
+test("skip feedback distinguishes identically named files and records with the same line", async () => {
+    global.createFragment = () => page.createDocumentFragment();
+    const { "./export-review-ui": review } = await loadModules(undefined, true);
+    const app = makeHost().plugin.app, queue = {};
+    const show = (path, id) => review.showSyncIssueDecision(app, { path, issue: { code: "missing-id", line: 4, id } },
+        english, { repair: async () => "back" }, queue);
+    const skip = () => queue.notice.surface.button("Skip").onclick({ stopPropagation() {} });
+    const text = () => queue.notice.surface.match(el => el.classList.contains("rudonium-skip-feedback")).textContent;
+    const first = show("A/Term.md", 17);
+    await skip(); await first;
+    const otherFile = show("B/Term.md", 18);
+    assert.match(text(), /A\/Term\.md, line 4.*B\/Term\.md, line 4/);
+    await skip(); await otherFile;
+    const sameLine = show("B/Term.md", 19);
+    assert.match(text(), /Same file.*line 4 · ID 18.*line 4 · ID 19/);
+    await skip(); await sameLine;
+    queue.notice.hide();
 });
 
 test("two duplicate-ID location buttons open their own current Markdown lines", async () => {
@@ -727,7 +919,7 @@ test("two duplicate-ID location buttons open their own current Markdown lines", 
     }
     await new Promise(setImmediate);
     assert.deepEqual(selections.map(x => x.line), [1, 3]);
-    await el.button("Skip this record").onclick({ stopPropagation() {} });
+    await el.button("Skip").onclick({ stopPropagation() {} });
     assert.equal(await decision, "skip");
 });
 
@@ -765,6 +957,93 @@ test("export windows keep file commands with their targets and only dispatch an 
     preview.button("Cancel").onclick();
     preview.button("Export Changes")?.onclick();
     assert.equal(applied, 0);
+});
+
+test("a single pending file shows its reason, opens the exact source and retries just that file", async () => {
+    class Review extends Modal { onClose() { this.releaseReview(); } }
+    const { load } = require("./benchmark/migration-modules.cjs");
+    const { exportCardIssueText } = (await load(["card-export-diagnostics"], {}))["card-export-diagnostics"];
+    const opened = [], attempts = [], audits = [], app = {};
+    const ui = (await loadModules(undefined, true, { ReviewModal: Review, exportCardIssueText,
+        openAuditSource: async (_app, location) => opened.push(location) }))["./export-review-ui"];
+    const issue = { code: "unmatched-id", id: 1795150951806, line: 3, deck: "Anki::History",
+        message: "No card matched the Markdown near Anki ID 1795150951806. Check the card format or Custom Regexp with Sync Audit." };
+    const path = "Base/История/Крепостные укрепления.md";
+    const report = { finishedAt: new Date().toISOString(), scope: "Всё хранилище", outcome: "completed", ankiProfile: "Профиль 1",
+        total: 115, pending: 1, confirmed: 114, files: [{ path, deck: "Other", retryable: true, cardIssues: [issue], errors: [issue.message] }] };
+    const open = () => {
+        ui.openExportRunReport(app, report, paths => attempts.push([...paths]), (_, ru) => ru, deck => audits.push(deck));
+        return app.modal.contentEl;
+    };
+    const tree = open();
+    assert.match(tree.textContent, /Профиль 1 · Всё хранилище/);
+    assert.match(tree.textContent, /Требует проверки/);
+    assert.match(tree.textContent, /Файлов 115 · Подтверждено 114 · Осталось 1/);
+    assert.match(tree.textContent, /Формат карточки не распознан.*ID 1795150951806/);
+    assert.match(tree.textContent, /Подробности.*регулярное выражение/);
+    assert.doesNotMatch(tree.textContent, /Выбрать найденные|Снять выделение|Нужна проверка/);
+    assert.equal(tree.match(el => el.tag === "input"), undefined);
+    tree.button("Крепостные укрепления.md").onclick();
+    await new Promise(setImmediate);
+    tree.button("Открыть строку 3").onclick();
+    await new Promise(setImmediate);
+    assert.deepEqual(opened.map(({path, line, id}) => [path, line, id]), [[path, undefined, undefined], [path, 3, issue.id]]);
+    const closedRetry = tree.button("Повторить экспорт");
+    tree.button("Провести аудит").onclick();
+    assert.deepEqual(audits, [issue.deck]);
+    closedRetry.onclick();
+    assert.deepEqual(attempts, []);
+    const retry = open().button("Повторить экспорт");
+    retry.onclick(); retry.onclick();
+    assert.deepEqual(attempts, [[path]]);
+});
+
+test("report search finds a localized heading or ID, retains explicit selection and never retries a filtered file implicitly", async () => {
+    class Review extends Modal { onClose() { this.releaseReview(); } }
+    const ui = (await loadModules(undefined, true, { ReviewModal: Review }))["./export-review-ui"];
+    const app = {}, attempts = [];
+    const files = Array.from({ length: 41 }, (_, i) => ({ path: "Folder/" + i + ".md", retryable: true, errors: [],
+        cardIssues: [{ code: i === 40 ? "unrecognized-block" : "missing-id", line: 2, id: 700 + i, message: "problem" }] }));
+    ui.openExportRunReport(app, { scope: "Vault", finishedAt: new Date().toISOString(), outcome: "failed", ankiProfile: "Main",
+        total: 41, confirmed: 0, pending: 41, files }, paths => attempts.push([...paths]), (_, ru) => ru);
+    const body = app.modal.contentEl;
+    body.button("Показать ещё 1").onclick();
+    const search = body.match(el => el.attributes.type === "search");
+    const filter = value => { search.value = value; search.oninput(); };
+    filter("формат карточки");
+    assert.ok(body.match(el => el.classList.contains("rudonium-report-file")).open);
+    assert.ok(body.button("Повторить выбранные").disabled);
+    assert.equal(body.button("Повторить экспорт"), undefined);
+    body.button("Выбрать найденные").onclick();
+    filter("701");
+    assert.match(body.textContent, /Показано 1 из 41 · Выбрано 1/);
+    assert.equal(body.match(el => el.attributes.type === "checkbox").checked, false);
+    body.button("Повторить выбранные").onclick();
+    assert.deepEqual(attempts, [["Folder/40.md"]]);
+});
+
+test("a report never offers replay without a target profile or for files requiring recovery", async () => {
+    class Review extends Modal { onClose() { this.releaseReview(); } }
+    const ui = (await loadModules(undefined, true, { ReviewModal: Review }))["./export-review-ui"];
+    const app = {};
+    const file = (path, retryable) => ({ path, retryable, errors: ["Needs recovery"] });
+    const open = options => {
+        ui.openExportRunReport(app, { scope: "Vault", finishedAt: new Date().toISOString(), outcome: "completed",
+            total: 1, confirmed: 1, pending: 0, files: [], ...options }, () => assert.fail("unexpected retry"), english);
+        const el = app.modal.contentEl;
+        assert.equal(el.match(node => node.attributes.type === "checkbox" || node.text.startsWith("Retry ")), undefined);
+        return el;
+    };
+    assert.match(open({}).textContent, /Export completed/);
+    assert.match(open({pending: 1, files: [file("A.md", true)]}).textContent, /expected Anki profile/);
+    assert.match(open({ankiProfile: "Main", pending: 1, files: [file("A.md", false)]}).textContent, /Needs recovery/);
+    const blocked = open({outcome: "blocked-profile", ankiProfile: "Main", submittedRequests: 4, answeredRequests: 2,
+        pending: 2, files: [file("A.md", false), file("B.md", false)], warnings: ["Warning"], cardImpact: ["Impact"]});
+    assert.match(blocked.textContent, /Stopped by the Anki profile check/);
+    assert.match(blocked.textContent, /4 Anki write requests sent · 2 received a response/);
+    assert.match(blocked.textContent, /Impact.*Warning/);
+    assert.ok(blocked.match(node => node.attributes.type === "search"));
+    assert.equal(blocked.button("Select Matching Files"), undefined);
 });
 
 test("recovery shows the write scope and keeps one exit while cleanup is running", async () => {
@@ -818,6 +1097,9 @@ test("hiding standalone export keeps it running and Stop requests one batch boun
     assert.match(tree.textContent, /80 %/);
     assert.match(tree.textContent, /1 pending/);
     const bar = tree.match(el => el.tag === "progress");
+    const counters = tree.match(el => el.classList.contains("rudonium-progress-counts"));
+    assert.ok(tree.children.indexOf(bar) < tree.children.indexOf(counters));
+    assert.match(counters.textContent, /Confirmed 4 of 5 files.*1 pending/);
     assert.equal(bar.max, 5);
     assert.equal(bar.value, 4);
     assert.match(tree.textContent, /Stopping after the current batch/);
@@ -871,7 +1153,7 @@ test("17 manual skips survive native notice eviction; stop and unload do not ski
                 notice.hide();
                 assert.equal(app.modal, undefined);
                 const retained = page.body.match(el => el.classList.contains("rudonium-retained-issue"));
-                assert.ok(retained.button("Skip this record"));
+                assert.ok(retained.button("Skip"));
                 assert.equal(notice.messageEl.children.length, 0);
                 assert.match(retained.textContent, /Missing ID 105/);
                 for (let k = 0; k < 10; k++) notice.hide();
@@ -884,7 +1166,7 @@ test("17 manual skips survive native notice eviction; stop and unload do not ski
                 }
             }
             assert.match(notice.surface.textContent, new RegExp("Missing ID " + (100 + i)));
-            const button = notice.surface.button("Skip this record");
+            const button = notice.surface.button("Skip");
             if (lastButton) await lastButton.onclick({ stopPropagation() {} });
             await button.onclick({ stopPropagation() {} });
             lastButton = button;
@@ -925,7 +1207,7 @@ test("the bulk marker menu offers file and sync scopes in order and waits for ea
         if (code === "duplicate-id") {
             assert.equal(bulk, undefined);
             assert.equal(arrow.parent.button(syncLabel), undefined);
-            await el.button("Пропустить эту запись").onclick({stopPropagation() {}});
+            await el.button("Пропустить").onclick({stopPropagation() {}});
             assert.equal(await choice, "skip");
             continue;
         }
@@ -941,5 +1223,142 @@ test("the bulk marker menu offers file and sync scopes in order and waits for ea
         await saving;
         assert.equal(await choice, "fixed");
         assert.equal(writes, 1);
+    }
+});
+
+test("the compact format prompt retains the source and specific advice and acknowledges only an explicit close", async () => {
+    global.createFragment = () => page.createDocumentFragment();
+    const separatorAdvice = "The linked card no longer matches its rule. Restore the spaces around the field separator ::.";
+    const {load} = require("./benchmark/migration-modules.cjs");
+    const api = (await load(["card-export-diagnostics"], {}))["card-export-diagnostics"];
+    const review = (await loadModules(undefined, true, {formatPromptHint: api.formatPromptHint}))["./export-review-ui"];
+    const translated = message => api.exportCardIssueText({code:"unrecognized-block",message},(_en,ru)=>ru);
+    assert.equal(api.formatPromptHint({message:translated("Block card could not be parsed. Check its fields and closing marker.")}, english), "");
+    assert.match(api.formatPromptHint({message:translated(separatorAdvice)}, english), /spaces around the :: separator/);
+    const app = makeHost().plugin.app, ru = (_en, russian) => russian;
+    const prompt = issue => review.showSyncIssueDecision(app, {path:"База/Крепость.md", issue: {code:"unrecognized-block", line:2, ...issue}},
+        ru, { repair: async () => assert.fail("unexpected repair"), audit: () => assert.fail("unexpected audit") });
+    const first = prompt({message:"Block card could not be parsed. Check its fields and closing marker."});
+    const el = notices.at(-1).el;
+    assert.equal(el.match(node => node.classList.contains("rudonium-issue-heading")).textContent, "Формат карточки не распознан");
+    assert.equal(el.match(node => node.classList.contains("rudonium-issue-description")), undefined);
+    assert.equal(el.match(node => node.classList.contains("rudonium-location-path")).textContent, "База/Крепость.md");
+    assert.equal(el.match(node => node.classList.contains("rudonium-location-line")).textContent, "строка 2");
+    assert.ok(el.button("Исправить формат"));
+    const count = notices.length;
+    const close = node => node.match(e => e.classList.contains("rudonium-issue-stop")).onclick({stopPropagation() {}});
+    await close(el);
+    assert.equal(await first, "cancel");
+    assert.equal(notices.length, count+1);
+    assert.equal(notices.at(-1).el.match(n => n.classList.contains("rudonium-status-text")).textContent, "Синхронизация отменена.");
+    const second = prompt({message:separatorAdvice});
+    assert.match(notices.at(-1).el.textContent, /пробелы вокруг разделителя ::/);
+    const third = prompt({message:"Missing column",russianMessage:"Отсутствует столбец «Перевод»."});
+    assert.equal(await second, "cancel");
+    assert.match(notices.at(-1).el.textContent, /Отсутствует столбец «Перевод»/);
+    review.dismissMissingCardReview(app);
+    assert.equal(await third, "cancel");
+    assert.equal(notices.length, count+3, "replacing or dismissing prompts never shows a false cancellation");
+});
+
+test("the format notice opens the reviewed Markdown together with its own ID in the live editor", async () => {
+    global.createFragment = () => page.createDocumentFragment();
+    const { load } = require("./benchmark/migration-modules.cjs");
+    const { createHash } = require("node:crypto");
+    const real = await load(["card-export-diagnostics", "linked-bullets", "card-format-presets", "duplicate-markers", "anki-id-marker", "markdown-pipeline", "anki"], {
+        Md5: { hashStr: s => createHash("md5").update(s).digest("hex") },
+    }, {anki: "export function invoke() {}"});
+    const diagnostic = real["card-export-diagnostics"];
+    const id = 1795150951806, path = "Base/История/Крепостные укрепления.md";
+    const question = "- Каз1:: Сводчатые помещения внутри крепостных укреплений, защищённые от артиллерийского обстрела :: R";
+    let lines;
+    const selections = [];
+    const editor = {
+        getValue: () => lines.join("\n"), getLine: n => lines[n], lineCount: () => lines.length,
+        setSelection: (from, to) => selections.push([from.line, from.ch, to.line, to.ch]), scrollIntoView() {},
+    };
+    const api = (await loadModules(undefined, true, {
+        formatPromptHint: diagnostic.formatPromptHint, exportCardSourceDigest: diagnostic.exportCardSourceDigest,
+        findIdMarkers: real["duplicate-markers"].findIdMarkers,
+        openObsidianFile: async (_app, target, _origin, select) => { assert.equal(target, path); select(editor); },
+    }))["./export-review-ui"];
+    const app = makeHost().plugin.app;
+    for (const suffix of [" | 2026-12-03", ""]) for (const eol of ["\r\n", "\n"]) {
+        const marker = "<!--ID: " + id + suffix + "-->";
+        const original = ["# Крепостные укрепления", question, marker, "Соседняя строка"];
+        const [link] = await diagnostic.inspectLinkedSeparators(original.join(eol), {},
+            {Knowledge: real["card-format-presets"].knowledgeBulletExpression}, () => "Knowledge");
+        assert.ok(link);
+        const issue = link.issue;
+        assert.equal(diagnostic.isExportCardIssue(issue), true);
+        assert.equal(diagnostic.isExportCardIssue({...issue, markerLine: 0}), false);
+        assert.equal(issue.line, 2);
+        assert.equal(issue.markerLine, 3);
+        const wait = api.showSyncIssueDecision(app, {path, issue}, english, {repair: () => assert.fail()});
+        const el = notices.at(-1).el;
+        const button = el.match(node => node.classList.contains("rudonium-issue-location"));
+        assert.equal(el.match(node => node.classList.contains("rudonium-location-line")).textContent, "line 2");
+        const click = async content => {
+            lines = content;
+            selections.length = 0;
+            button.onclick({stopPropagation() {}});
+            await new Promise(setImmediate);
+            return [...selections];
+        };
+        assert.deepEqual(await click(original), [[1, 0, 2, marker.length]]);
+        assert.deepEqual(await click(["New heading", ...original]), [[2, 0, 3, marker.length]]);
+        assert.deepEqual(await click(original.concat("Another card", marker)), []);
+        assert.deepEqual(await click(["Heading", "Other question", marker]), []);
+        assert.deepEqual(await click(["Heading", question, "No ID"]), []);
+        assert.deepEqual(await click(["```markdown", question, marker, "```"]), []);
+        api.dismissMissingCardReview(app);
+        assert.equal(await wait, "cancel");
+    }
+});
+
+test("Russian repair feedback distinguishes stale review, Anki profile change and connection failure", async () => {
+    const { load } = require("./benchmark/migration-modules.cjs");
+    const { uiDiagnostic, russianUi, englishUi } = (await load(["interface-language"], {}))["interface-language"];
+    for (const [message, pattern] of [
+        ["A file, Anki record, or the sync state changed. Preview the sync again.", /предпросмотр заново/],
+        ["Cannot connect to Anki. Start desktop Anki.", /Нет связи с AnkiConnect/],
+        ["net::ERR_CONNECTION_REFUSED", /Нет связи с AnkiConnect/],
+        ["Expected Anki profile “One”, but Anki has “Другой” open. Switch profiles in Anki and try again.", /изменился профиль/],
+    ]) {
+        assert.match(uiDiagnostic(new Error(message), russianUi), pattern);
+        assert.equal(uiDiagnostic(message, englishUi), message);
+    }
+});
+
+test("Destructive prompts keep the alert and safe focus without a primary or solid red button", async () => {
+    const { plugin: { app } } = makeHost();
+    const { confirmDialog } = (await loadModules(undefined, true))["./dialog-confirmation"];
+    for (const [destructive, accept] of [[true, false], [true, true], [false, true]]) {
+        const response = confirmDialog(app, english, { title: "Check", message: "Check selected items",
+            accept: "Continue", cancel: "Cancel", destructive });
+        const root = app.modal.contentEl;
+        const yes = root.button("Continue");
+        const no = root.button("Cancel");
+        assert.equal(page.focused, no);
+        assert.equal(Boolean(root.match(n => n.attributes.role === "alert")), destructive);
+        assert.equal(yes.classList.contains("rudonium-caution-action"), destructive);
+        assert.equal(yes.classList.contains("mod-cta"), !destructive);
+        assert.equal(yes.classList.contains("mod-warning"), false);
+        (accept ? yes : no).onclick();
+        assert.equal(await response, accept);
+    }
+});
+
+test("Journal, image, rule and audit confirmation buttons share the same neutral theme", () => {
+    for (const name of ["dialog-confirmation-core", "export-operation-journal-ui", "sync-change-history-ui",
+        "rule-lifecycle", "local-image-optimization", "audit-repair-ui"]) {
+        const source = readFileSync(overlay.file(name + ".ts"), "utf8");
+        assert.ok(source.includes("rudonium-caution-action"), name);
+        assert.ok(!source.includes("mod-warning"), name);
+    }
+    const css = readFileSync(overlay.file("../styles.css"), "utf8");
+    assert.ok(!css.includes("#a4352d") && !css.includes("button.mod-warning"));
+    for (const state of ["", ":enabled:hover", ":enabled:active", ":disabled"]) {
+        assert.ok(css.includes("button:is(.rudonium-caution-action, .rudonium-form-remove, .rudonium-export-stop)" + state + " {"), state);
     }
 });

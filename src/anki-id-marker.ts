@@ -139,6 +139,22 @@ export function idDatePatch(row: string, id: number, date: string, offset = 0): 
         text: marker.digits + prefix + (slot ? tail.slice(0, slot.from) : '') }
 }
 
+/** A table date lives inside its confirmed ID cell. A literal pipe would split the row.
+ * Keep a previously recorded date, including an escaped Markdown pipe before a legacy date. */
+export function tableCellIdDatePatch(row: string, id: number, date: string, offset = 0): ReturnType<typeof idDatePatch> {
+    let patch: ReturnType<typeof idDatePatch>
+    let found = false
+    for (const match of row.matchAll(/<!--[ \t]*ID:[^<>\r\n]*?-->/gu)) {
+        const marker = parseAnkiIdMarker(match[0])
+        if (marker?.id !== id) continue
+        if (found || marker.date) return
+        found = true
+        const afterId = offset + match.index + marker.idTo
+        patch = { start: offset + match.index + marker.idFrom, end: afterId, text: marker.digits + ' ' + date }
+    }
+    return patch
+}
+
 /** Only the verified page property may receive a date in its YAML comment. */
 export function pageIdDatePatch(text: string, id: number, date: string) {
     if (!hasPageYamlIdText(text) || !mayHavePageTag(text)) return
@@ -159,7 +175,7 @@ export function pageIdDatePatch(text: string, id: number, date: string) {
 /** Marks come from the source index. Only the IDs allowed by the verified operation may be changed. */
 export function dateLinkedMarkers(text: string, markers: readonly { id: number; line: number }[],
     ids: ReadonlySet<number>, today: string, accept?: (id: number, line: number, before: string, after: string,
-        markerBefore: string, markerAfter: string) => boolean): string {
+        markerBefore: string, markerAfter: string) => boolean, tableIds?: ReadonlySet<number>): string {
     const changes = new Map<number, number>()
     for (const mark of markers) if (ids.has(mark.id)) changes.set(mark.line, mark.id)
     if (!changes.size) return text
@@ -169,7 +185,9 @@ export function dateLinkedMarkers(text: string, markers: readonly { id: number; 
     for (const row of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/gu)) {
         const id = changes.get(line++)
         if (id === undefined) continue
-        const patch = yaml?.line === line - 1 && yaml.id === id ? pageIdDatePatch(text, id, today) : idDatePatch(row[0].replace(/[\r\n]+$/u, ''), id, today, row.index)
+        const body = row[0].replace(/[\r\n]+$/u, '')
+        const patch = tableIds?.has(id) ? tableCellIdDatePatch(body, id, today, row.index) :
+            yaml?.line === line - 1 && yaml.id === id ? pageIdDatePatch(text, id, today) : idDatePatch(body, id, today, row.index)
         if (!patch) continue
         if (accept) {
             // A bare date (or an empty insertion in YAML) cannot identify a note.

@@ -30,10 +30,12 @@ export const detectObsidanki: MigrationAdapter = (path, text, context) => {
         'Проверьте встроенные карточки отдельно, чтобы сохранить их типы и содержимое страницы.')
     const invalid = () => review('Check the Obsidanki deck, front, tags and note ID, including any pending deletion.',
         'Проверьте колоду, вопрос, теги и ID Obsidanki, в том числе отметку на удаление.')
-    let data: Record<string, unknown>
-    try { data = parseYaml(parts.yaml.slice(parts.yaml.indexOf('\n') + 1, parts.yaml.lastIndexOf('\n---') + 1)) }
+    let parsed: unknown
+    try { parsed = parseYaml(parts.yaml.slice(parts.yaml.indexOf('\n') + 1, parts.yaml.lastIndexOf('\n---') + 1)) }
     catch { return invalid() }
-    if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.deck !== 'string') return invalid()
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return invalid()
+    const data = parsed as Record<string, unknown>
+    if (typeof data.deck !== 'string') return invalid()
     const deck = data.deck.trim().replace(/\//gu, '::')
     if (!deck || deck.split('::').some(level => !level || level !== level.trim()) || /[\p{Cc}]/u.test(deck)) return invalid()
     const rawId = data['anki-id']

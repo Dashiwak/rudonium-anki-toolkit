@@ -29,6 +29,8 @@ export type SyncChoices = Partial<Record<SyncChangeField, 'obsidian' | 'anki'>>
 export type SyncBacklinks = readonly [front: string | null, back: string | null]
 
 export interface PendingSync {
+    /** Content fingerprints of the selected embeds, never the bytes themselves. */
+    audioHashes?: Record<string, string>
     skipped?: SyncChangeField[]
     targetSourceSuffixes?: Record<string, string>
     obsidian: SyncValue
@@ -239,6 +241,9 @@ function isRecord(value: unknown): value is SyncRecord {
         (value.pending === undefined || (isObject(value.pending) && validSourceSuffixes(value.pending.sourceSuffixes) && validFieldList(value.pending.skipped) &&
             validSourceSuffixes(value.pending.targetSourceSuffixes) && isValue(value.pending.obsidian) &&
             isValue(value.pending.anki) && isValue(value.pending.target) &&
+            (value.pending.audioHashes === undefined || isObject(value.pending.audioHashes) &&
+                Object.entries(value.pending.audioHashes).every(([token, digest]) => token.startsWith('![') &&
+                    typeof digest === 'string' && /^[0-9a-f]{64}$/u.test(digest))) &&
             (value.pending.extraDirections === undefined || isObject(value.pending.extraDirections) &&
                 Object.entries(value.pending.extraDirections).every(([name, direction]) => isBidirectionalFieldName(name) &&
                     (direction === 'both' || direction === 'to-anki' || direction === 'to-obsidian'))) &&

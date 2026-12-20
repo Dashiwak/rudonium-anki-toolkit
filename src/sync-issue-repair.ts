@@ -11,6 +11,7 @@ import type { UiText } from './interface-language'
 import { uiDiagnostic, uiFor } from './interface-language'
 import { repairHighlightEditor, repairIdChunks } from './repair-editor-highlight'
 import { findBidirectionalBlocks } from './bidirectional-blocks'
+import type { SeparatorRepair } from './card-format-presets'
 import { parseAnkiIdMarker } from './anki-id-marker'
 import { readRepairDraft, repairNoteSnapshot, saveRepairDraft } from './sync-issue-repair-data'
 import type { RepairDraft, SyncIssueRepairRequest } from './sync-issue-repair-data'
@@ -111,20 +112,13 @@ class SyncIssueRepairModal extends ReviewModal {
         this.contentEl.classList.add('rudonium-repair-workspace')
         this.titleEl.classList.add('rudonium-repair-chrome')
         this.titleEl.empty()
-        const crumb = this.titleEl.createDiv({ cls: 'rudonium-repair-crumb' })
-        crumb.createSpan({ cls: 'rudonium-repair-brand', text: 'R', attr: { 'aria-hidden': 'true' } })
-        crumb.createEl('strong', { text: 'Rudonium' })
-        crumb.createSpan({ text: '/', attr: { 'aria-hidden': 'true' } })
-        const context = this.issue.origin === 'audit' ? this.t('Deck audit', 'Аудит колоды')
-            : this.issue.origin === 'export' ? this.t('Export', 'Экспорт') : this.t('Synchronization', 'Синхронизация')
-        crumb.createSpan({ text: context })
         renderIssueHeading(this.titleEl.createDiv({ cls: 'rudonium-repair-title' }), this.issue.kind, this.t)
         const conflict = this.issue.primary && this.issue.conflictChoice
         if (conflict) {
-            this.contentEl.createEl('h3', { text: conflict.field })
+            this.contentEl.createEl('h3', { text: conflict.field, cls: 'rudonium-repair-conflict' })
             const { left, right } = this.panes()
-            left.createEl('p', { text: conflict.obsidian, cls: 'rudonium-pre-wrap' })
-            right.createEl('p', { text: conflict.anki, cls: 'rudonium-pre-wrap' })
+            left.createEl('p', { text: conflict.obsidian || this.t('Empty field', 'Пустое поле'), cls: 'rudonium-pre-wrap' })
+            right.createEl('p', { text: conflict.anki || this.t('Empty field', 'Пустое поле'), cls: 'rudonium-pre-wrap' })
             const footer = this.footer()
             for (const side of ['obsidian', 'anki'] as const) {
                 if (conflict.allowedSide && side !== conflict.allowedSide) continue
@@ -167,6 +161,42 @@ class SyncIssueRepairModal extends ReviewModal {
         return button
     }
 
+    private spacingAction(pane: HTMLElement, tools: HTMLElement, editor: HTMLTextAreaElement,
+        spacing: SeparatorRepair, original: string): void {
+        const { t } = this
+        const fixed = spacing.after + original.slice(spacing.before.length)
+        const preview = pane.createDiv({ cls: 'rudonium-spacing-preview' })
+        preview.hidden = true
+        preview.createEl('strong', { text: t('Before', 'Было') })
+        preview.createEl('code', { text: spacing.before })
+        preview.createEl('strong', { text: t('After · added spaces are marked ␣', 'Станет · добавленные пробелы отмечены ␣') })
+        const after = preview.createEl('code')
+        let start = 0
+        for (const offset of spacing.offsets) {
+            after.createSpan({ text: spacing.before.slice(start, offset) })
+            after.createEl('mark', { text: '␣' })
+            start = offset
+        }
+        after.createSpan({ text: spacing.before.slice(start) })
+        const previous = editor.oninput
+        editor.oninput = function (event) {
+            previous?.call(this, event)
+            preview.hidden = !sameEditorText(editor.value, fixed)
+        }
+        this.smallAction(tools, 'space', t('Preview spacing fix', 'Показать исправление пробелов'), () => {
+            if (!sameEditorText(editor.value, original)) {
+                this.tell(t('Review your current Markdown edits before applying a suggestion.',
+                    'Перед применением подсказки проверьте текущие правки Markdown.'))
+                return
+            }
+            editor.value = fixed
+            editor.dispatchEvent(new Event('input'))
+            this.tell(t('Review the proposed Markdown and choose Save card format to apply it.',
+                'Проверьте предложенный Markdown и нажмите «Сохранить формат карточки» для подтверждения.'))
+            this.primary?.focus()
+        })
+    }
+
     private setBusy(busy: boolean): void {
         this.writing = busy
         for (const button of this.actions) button.disabled = busy
@@ -176,7 +206,9 @@ class SyncIssueRepairModal extends ReviewModal {
 
     private updatePrimary(): void {
         if (!this.primary) return
-        const changed = this.dirty() || !!this.draft?.appliedFiles.size || !!this.draft?.appliedNotes.size
+        const local = this.draft?.files.some(file => this.fileEdits(file))
+        const remote = this.draft?.notes.some(note => this.noteEdits(note))
+        const changed = local || remote || !!this.draft?.appliedFiles.size || !!this.draft?.appliedNotes.size
         const direct = this.directEdit
         const caption = repairActions[this.issue.kind]
         const removingBlocks = this.draft?.files.some(file => file.blocks.some(block => block.remove))
@@ -184,13 +216,19 @@ class SyncIssueRepairModal extends ReviewModal {
             : removingBlocks ? this.t('Remove marked blocks…', 'Удалить отмеченные блоки…') : this.t(caption[0], caption[1]))
         const instant = !!direct || this.issue.kind === 'ankiOnly' || this.issue.kind === 'ankiRead'
         this.primary.disabled = this.writing || (!instant && !changed)
-        if (this.primaryHint) this.primaryHint.hidden = instant || changed
+        if (this.primaryHint) {
+            const targets = [local && 'Obsidian', remote && 'Anki'].filter(Boolean).join(', ')
+            const hint = targets ? this.t(`Edited · ${targets}`, `Изменения · ${targets}`)
+                : this.t('Edit a field or choose an action for the block first.', 'Измените поле или выберите действие в блоке Obsidian.')
+            if (this.primaryHint.textContent !== hint) this.primaryHint.setText(hint)
+            this.primaryHint.hidden = !targets && (instant || changed)
+        }
     }
 
     private editor(parent: HTMLElement, title: string, initial: string, onValue?: (text: string) => void,
         highlight?: { id: number } | { name: string; side: 'obsidian' | 'anki' }): HTMLTextAreaElement {
         const label = parent.createEl('label', { cls: 'rudonium-repair-field' })
-        label.createSpan({ text: title })
+        const name = label.createSpan({ text: title })
         const input = label.createEl('textarea', { attr: { rows: this.editorRows(initial), spellcheck: 'false' } })
         input.value = initial
         let draw: (() => void) | undefined
@@ -220,9 +258,12 @@ class SyncIssueRepairModal extends ReviewModal {
             draw()
         }
         if (onValue) {
+            const badge = name.createEl('small', { text: this.t('Edited', 'Изменено'), cls: 'rudonium-audit-paused' })
+            badge.hidden = true
             input.oninput = () => {
                 input.rows = this.editorRows(input.value)
                 onValue(input.value)
+                badge.hidden = sameEditorText(input.value, initial)
                 this.updatePrimary()
                 draw?.()
             }
@@ -286,6 +327,9 @@ class SyncIssueRepairModal extends ReviewModal {
         this.contentEl.empty()
         const [en, ru] = hints[this.issue.kind]
         const intro = this.contentEl.createDiv({ cls: 'rudonium-repair-intro' })
+        this.metadata = intro.createDiv({ cls: 'rudonium-repair-meta' })
+        this.metadata.createSpan({ cls: 'rudonium-audit-verdict', text: this.issue.origin === 'audit' ? t('Deck audit', 'Аудит колоды')
+            : this.issue.origin === 'export' ? t('Export', 'Экспорт') : t('Synchronization', 'Синхронизация') })
         const conflictField = this.issue.kind === 'collision' && this.issue.fields?.length === 1 ? this.issue.fields[0] : undefined
         intro.createEl('p', { text: conflictField ? t(`“${conflictField}” changed in both copies since the last sync. Compare the values.`,
             `Поле «${conflictField}» изменилось в Obsidian и в Anki после последней синхронизации. Сравните значения.`) : t(en, ru) })
@@ -294,7 +338,6 @@ class SyncIssueRepairModal extends ReviewModal {
             details.createEl('summary', { text: t('Report details', 'Подробности проверки') })
             details.createEl('p', { text: this.issue.detail })
         }
-        this.metadata = intro.createDiv({ cls: 'rudonium-repair-meta' })
         this.status = this.contentEl.createDiv({ cls: 'rudonium-repair-status', attr: { role: 'status', 'aria-live': 'polite' } })
         this.tell(t('Reading current values…', 'Чтение текущих значений…'))
         const pending = this.footer()
@@ -479,12 +522,13 @@ class SyncIssueRepairModal extends ReviewModal {
                     if (offset >= 0) editor.setSelectionRange?.(offset, offset + value.length)
                 }
             }
+            if (block.spacing) this.spacingAction(pane, tools, editor, block.spacing, file.original.slice(block.start, block.end))
             if (canChooseOwner) {
                 ownerEditors.set(block, editor)
                 // Apply the choice to the original snapshot only. Do not overwrite any hand edits.
                 this.smallAction(tools, 'link', t('Keep ID on this card', 'Оставить ID у этой карточки'), () => {
                     if (ownerCandidates.some(item => item.block.remove || (!sameEditorText(item.block.value, item.original) &&
-                        !sameEditorText(item.block.value, item.unlinked!)))) {
+                        !sameEditorText(item.block.value, item.unlinked)))) {
                         this.tell(t('Save or discard your Markdown edits before choosing another owner.',
                             'Сохраните или отмените правки Markdown перед выбором владельца ID.'))
                         return
@@ -600,8 +644,7 @@ class SyncIssueRepairModal extends ReviewModal {
             : !incomplete && (needsNote ? verifiedNote : count > 0 || draft.notes.length > 0)
         const showPrimary = canSave && !(issue.kind === 'ankiOnly' && !issue.restore)
         if (showPrimary) {
-            this.primaryHint = this.contentEl.createEl('small', { text: t('Edit a field or choose an action for the block first.',
-                'Измените поле или выберите действие в блоке Obsidian.') })
+            this.primaryHint = this.contentEl.createEl('small', { cls: 'rudonium-repair-change-summary', attr: { role: 'status' } })
         }
         const buttons = this.footer()
         if (showPrimary) {

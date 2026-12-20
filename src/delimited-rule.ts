@@ -54,7 +54,19 @@ export function delimitedRule(count: number, separator: string, multiline = fals
     return prefix + Array(fields).fill(field).join(between) + suffix
 }
 
+// Reserved negative look-ahead signatures make these normal wizard expressions
+// distinguishable even if a user changes both separators. Never execute arbitrary input.
+export function studyPairPrefix(kind: 'basic' | 'reverse'): string {
+    return '^(?!\\x00' + kind + ')(?!@image |@cloze |[#>][ \\t]|\\d+[.)][ \\t])'
+}
+
 export function readDelimitedRule(expression: string): DelimitedFormat | undefined {
+    if (typeof expression === 'string' && expression.startsWith('^(?!\\x00')) {
+        for (const kind of ['basic', 'reverse'] as const) {
+            const prefix = studyPairPrefix(kind)
+            if (expression.startsWith(prefix)) { expression = expression.slice(prefix.length); break }
+        }
+    }
     if (typeof expression !== 'string' || expression.length > 65536) return
     if (expression === twoFieldBlock) return { count: 2, separator: ':', multiline: true }
     const multiline = expression.startsWith(blockStart + headerGuard)

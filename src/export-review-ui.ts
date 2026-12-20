@@ -12,11 +12,11 @@ import type { ExportDeckMove, ExportFieldPreview, OneWayFieldConflict } from './
 import { oneWayFieldChoice } from './export-plan'
 import { describeDeckRoute } from './deck-routes'
 import { openAuditAnkiNote, openAuditSource } from './sync-difference-ui'
-import { exportCardIssueText, exportCardSourceDigest, isDuplicateFirstFieldErrorMessage, localizeExportError } from './card-export-diagnostics'
+import { exportCardIssueText, exportCardSourceDigest, isDuplicateFirstFieldErrorMessage, localizeExportError, formatPromptHint } from './card-export-diagnostics'
 import type { ExportCardIssue } from './card-export-diagnostics'
 import { findIdMarkers } from './duplicate-markers'
 import type { DuplicateMarkerSyntax } from './duplicate-markers'
-import { conflictSettingLabel, issueCodeLabel, issuePrimaryLabel, issueReviewLabel, issueSettingLabel, exportIssueKind, exportRecordKey, skippedExportNotes, type SyncIssueKind } from './sync-outcome'
+import { issueTitle, issueExplanation, issuePrimaryLabel, issueReviewLabel, issueSettingLabel, exportIssueKind, exportRecordKey, skippedExportNotes, type SyncIssueKind } from './sync-outcome'
 import { englishUi, uiFor } from './interface-language'
 import type { UiText } from './interface-language'
 import { openObsidianFile, ReviewModal } from './obsidian-navigation'
@@ -25,9 +25,8 @@ import type MyPlugin from '../main'
 import { openSyncIssueRepair, type SyncIssueRepairResult } from './sync-issue-repair'
 import type { RepairLocation } from './sync-issue-repair-data'
 import { installModalLayout } from './modal-layout'
-import { renderIssueHeading } from './issue-badge'
 import { confirmDialog } from './dialog-confirmation'
-import { addStatusIcon, showStatusNotice } from './status-notice'
+import { addStatusIcon, showStatusNotice, updateNoticeStack, type StatusKind } from './status-notice'
 import { renderReviewedCardImpact } from './anki-card-impact-ui'
 import { describeExportRule } from './export-rules'
 import type { ExportRuleOutcome } from './export-rules'
@@ -151,6 +150,16 @@ function hasMissingAnkiId(issues: readonly ExportCardIssue[] | undefined): boole
     return issues?.some(issue => issue.code === 'missing-id') ?? false
 }
 
+function reportIssueTitle(issue: ExportCardIssue, t: UiText): string | undefined {
+    // An orphan ID can also be damaged or embedded in a table. Only a parser mismatch is a format issue.
+    if (issue.code === 'unrecognized-block' ||
+        issue.code === 'unmatched-id' && issue.message.startsWith('No card matched the Markdown near Anki ID')) {
+        return t('Unrecognized card format', 'Формат карточки не распознан')
+    }
+    const kind = exportIssueKind(issue)
+    return kind && issueTitle(kind, t)
+}
+
 export function isReportedDuplicateAddError(error: string): boolean {
     const match = /(?:^|: )Import action \d+ \/ multi\[\d+\] \/ addNote\[\d+\]: ([^\r\n]+)$/.exec(error)
     return match !== null && isDuplicateFirstFieldErrorMessage(match[1])
@@ -159,12 +168,20 @@ export function isReportedDuplicateAddError(error: string): boolean {
 async function openExportCardSource(app: App, path: string, issue: ExportCardIssue, t: UiText,
     syntax?: DuplicateMarkerSyntax, origin?: NavigationOrigin): Promise<void> {
     const { source, id } = issue
-    if (source?.digest && id === undefined) {
+    if (source?.digest && (id === undefined || issue.markerLine !== undefined)) {
         await openObsidianFile(app, path, origin, editor => {
-            const { line, endLine, startColumn, endColumn, digest } = source
+            const { startColumn, endColumn, digest } = source
             const changed = () => new Error(t('The card has moved or changed. Export again to refresh its location.',
                 'Карточка переместилась или изменилась. Повторите экспорт, чтобы обновить её расположение.'))
-            if (line > endLine || endLine > editor.lineCount() || startColumn > editor.getLine(line - 1).length ||
+            // Use one live buffer for both the marker and the reviewed block, even before autosave.
+            let shift = 0
+            if (id !== undefined && issue.markerLine !== undefined) {
+                const matches = findIdMarkers(editor.getValue(), syntax).filter(marker => marker.id === id)
+                if (matches.length !== 1 || issue.markerLine < source.line || issue.markerLine > source.endLine) throw changed()
+                shift = matches[0].line - issue.markerLine
+            }
+            const line = source.line + shift, endLine = source.endLine + shift
+            if (line < 1 || line > endLine || endLine > editor.lineCount() || startColumn > editor.getLine(line - 1).length ||
                 endColumn > editor.getLine(endLine - 1).length || line === endLine && startColumn > endColumn) throw changed()
             const lines = Array.from({ length: endLine - line + 1 }, (_value, index) => {
                 const row = line + index
@@ -198,7 +215,7 @@ async function openExportCardSource(app: App, path: string, issue: ExportCardIss
         return
     }
     if (!source || id === undefined) {
-        await openAuditSource(app, { path, line: issue.line, id }, origin, t, syntax)
+        await openAuditSource(app, { path, line: issue.line, markerLine: issue.markerLine, id }, origin, t, syntax)
         return
     }
     const file = app.vault.getAbstractFileByPath(path)
@@ -206,11 +223,12 @@ async function openExportCardSource(app: App, path: string, issue: ExportCardIss
         'Файл Markdown перемещён или отсутствует. Повторите проверку, чтобы найти его.'))
     const matches = findIdMarkers(await app.vault.read(file), syntax).filter(marker => marker.id === id)
     const marker = matches.length === 1 ? matches[0] : undefined
-    const lineShift = marker ? marker.line - issue.line : 0
+    const anchor = issue.markerLine ?? issue.line
+    const lineShift = marker ? marker.line - anchor : 0
     const columnShift = marker && source.markerColumn !== undefined ? marker.column - source.markerColumn : 0
     await openAuditSource(app, { path, id, line: source.line + lineShift, endLine: source.endLine + lineShift,
-        markerLine: issue.line + lineShift, startColumn: source.startColumn + (source.line === issue.line ? columnShift : 0),
-        endColumn: source.endColumn + (source.endLine === issue.line ? columnShift : 0) }, origin, t, syntax)
+        markerLine: anchor + lineShift, startColumn: source.startColumn + (source.line === anchor ? columnShift : 0),
+        endColumn: source.endColumn + (source.endLine === anchor ? columnShift : 0) }, origin, t, syntax)
 }
 
 class CardIssueNotice extends Notice {
@@ -261,18 +279,46 @@ class CardIssueNotice extends Notice {
 /** The same native notice displays the next decision, including across export batches. */
 export interface IssueNoticeQueue {
     notice?: CardIssueNotice
-    lastSkip?: string
+    lastSkip?: ReviewLocation
+    skippedByUser?: number
     restoreFocus?: boolean
 }
 
-function reviewLocation(card: ReportedCard, t: UiText): string {
-    if (!card.path || card.issue.code === 'anki-only') {
-        return card.issue.id === undefined ? t('Anki note', 'запись Anki') : 'ID ' + card.issue.id
+interface ReviewLocation { path: string; position: string; id?: number }
+
+function reviewLocation(card: ReportedCard, t: UiText): ReviewLocation {
+    const { issue } = card
+    if (!card.path || issue.code === 'anki-only') {
+        return { path: '', position: issue.id === undefined ? t('Anki note', 'запись Anki') : 'ID ' + issue.id, id: issue.id }
     }
-    const line = card.issue.source?.line ?? card.issue.line
-    const column = card.issue.source?.startColumn
-    const location = card.path.split('/').pop() + t(', line ', ', строка ') + line
-    return column ? location + t(', column ', ', столбец ') + (column + 1) : location
+    const line = issue.source?.line ?? issue.line
+    const column = issue.source?.startColumn
+    const position = t(`line ${line}`, `строка ${line}`) + (column ? t(`, column ${column + 1}`, `, столбец ${column + 1}`) : '')
+    return { path: card.path, position, id: issue.id }
+}
+
+function showSkipFeedback(el: HTMLElement, previous: ReviewLocation, next: ReviewLocation | undefined, count: number, t: UiText): void {
+    const heading = el.createDiv({ cls: 'rudonium-skip-heading' })
+    setIcon(heading.createSpan({ attr: { 'aria-hidden': 'true' } }), 'check')
+    heading.createEl('strong', { text: t(`Skipped: ${count}`, `Пропущено: ${count}`) })
+    const sameFile = Boolean(previous.path && previous.path === next?.path)
+    const name = (item: ReviewLocation) => item.path.split('/').pop() ?? ''
+    const equalNames = Boolean(next && name(previous) === name(next))
+    // Keep the full transition for assistive technology without repeating the source above the heading.
+    const row = el.createDiv({ cls: 'rudonium-sr-only' })
+    if (sameFile) row.createSpan({ text: t('Same file', 'Тот же файл') })
+    const part = (item: ReviewLocation, current: boolean) => {
+        const namePart = !sameFile && item.path ? (equalNames ? item.path : name(item)) + ', ' : ''
+        const distinguishId = item.id !== undefined && sameFile && next?.position === previous.position && previous.id !== next.id
+        const title = current ? t('Current', 'Сейчас') : t('Skipped', 'Пропущена')
+        row.createSpan({ cls: current ? 'rudonium-skip-current' : 'rudonium-skip-previous',
+            text: title + ': ' + namePart + item.position + (distinguishId ? ' · ID ' + item.id : '') })
+    }
+    part(previous, false)
+    if (next) {
+        row.createSpan({ text: '→', attr: { 'aria-hidden': 'true' } })
+        part(next, true)
+    }
 }
 
 const activeMissing = new WeakMap<App, () => void>()
@@ -286,6 +332,7 @@ interface NoticeLocation { path: string; line: number }
 let nextSkipMenu = 0
 
 function issueDescription(issue: ExportCardIssue, t: UiText): string {
+    if (issue.code === 'unrecognized-block') return formatPromptHint(issue, t)
     if (issue.code === 'anki-only') return t('No Markdown block for this note was found in the checked files.',
         'В проверенных файлах не найден блок Markdown для этой записи.')
     if (issue.code === 'duplicate-first-field' && issue.otherSource) return t(
@@ -304,7 +351,7 @@ function issueDescription(issue: ExportCardIssue, t: UiText): string {
 interface IssueMenuItem {
     label: string
     disabled?: boolean
-    activate(event: MouseEvent): void | Promise<void>
+    activate: (event: MouseEvent) => void | Promise<void>
 }
 
 function attachIssueMenu(split: HTMLElement, more: string, primary: boolean,
@@ -396,33 +443,51 @@ function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: Syn
     signal: AbortSignal, repair: (primary: boolean) => Promise<void>, repairMarkers: (onlyPath?: string) => Promise<void>, auditIssue: () => Promise<void>, finish: (choice: IssueDecision) => void,
     queue?: IssueNoticeQueue): CardIssueNotice {
     const { issue } = card
-    const code = issueCodeLabel(kind, t)
     const fragment = createFragment()
     const body = fragment.createDiv({ cls: 'rudonium-issue-notice' })
     const lastSkip = queue?.lastSkip
-    const feedback = lastSkip ? body.createDiv({ cls: 'rudonium-skip-feedback',
-        attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' } }) : undefined
-    const header = body.createDiv({ cls: 'rudonium-issue-header', attr: { role: 'heading', 'aria-level': '2', tabindex: '-1' } })
+    const header = body.createDiv({ cls: 'rudonium-issue-header', attr: { tabindex: '-1' } })
     addStatusIcon(header, kind === 'collision' ? 'info' : 'warning')
-    renderIssueHeading(header.createDiv(), kind, t)
-    body.createDiv({ cls: 'rudonium-issue-description', text: issueDescription(issue, t) })
-    if (options.detail && options.detail !== issue.message) body.createEl('small', { text: options.detail })
+    const heading = header.createDiv({ cls: 'rudonium-issue-heading',
+        attr: { role: 'heading', 'aria-level': '2', 'aria-description': issueExplanation(kind, t) } })
+    heading.createEl('strong', { text: issue.code === 'unrecognized-block'
+        ? t('Card format not recognized', 'Формат карточки не распознан') : issueTitle(kind, t) })
+    const stopLabel = t('Stop sync', 'Остановить синхронизацию')
+    const stop = header.createEl('button', { cls: 'rudonium-issue-stop',
+        attr: { type: 'button', 'aria-label': stopLabel, title: stopLabel } })
+    setIcon(stop, 'x')
+    const description = issueDescription(issue, t)
+    if (description) body.createDiv({ cls: 'rudonium-issue-description', text: description })
+    if (options.detail && options.detail !== issue.message && options.detail !== description) body.createEl('small', { text: options.detail })
     const places = body.createDiv({ cls: 'rudonium-issue-locations' })
 
+    const skipped = queue?.skippedByUser ?? 1
+    const sourceRow = () => {
+        if (!lastSkip) return places
+        const row = places.createDiv({ cls: 'rudonium-skip-with-source' })
+        const feedback = row.createDiv({ cls: 'rudonium-skip-feedback',
+            attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' } })
+        showSkipFeedback(feedback, lastSkip, reviewLocation(card, t), skipped, t)
+        return row
+    }
     const drawLocations = (locations: readonly NoticeLocation[]) => {
         places.empty()
+        const first = sourceRow()
         const seen = new Set<string>()
         for (const location of locations) {
             const key = JSON.stringify([location.path, location.line])
             if (!location.path || seen.has(key)) continue
             seen.add(key)
             const label = t(`${location.path} · line ${location.line}`, `${location.path} · строка ${location.line}`)
-            const button = places.createEl('button', { cls: 'rudonium-issue-location',
+            const parent = seen.size === 1 ? first : places
+            const button = parent.createEl('button', { cls: 'rudonium-issue-location',
                 attr: { type: 'button', 'aria-label': t('Open in Obsidian', 'Открыть в Obsidian') + ' · ' + label } })
             const icon = button.createSpan({ cls: 'rudonium-location-icon', attr: { 'aria-hidden': 'true' } })
             setIcon(icon, 'file-text')
-            button.createSpan({ cls: 'rudonium-location-label', text: t('File', 'Файл') })
-            button.createSpan({ cls: 'rudonium-location-path', text: location.path })
+            const compact = parent !== places
+            const basename = location.path.split('/').pop()
+            const ambiguous = locations.length > 1 || (lastSkip && lastSkip.path !== location.path && lastSkip.path.split('/').pop() === basename)
+            button.createSpan({ cls: 'rudonium-location-path', text: compact && !ambiguous && basename ? basename : location.path })
             button.createSpan({ cls: 'rudonium-location-line', text: t(`line ${location.line}`, `строка ${location.line}`) })
             setIcon(button.createSpan({ cls: 'rudonium-location-arrow', attr: { 'aria-hidden': 'true' } }), 'chevron-right')
             button.onclick = event => {
@@ -448,8 +513,8 @@ function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: Syn
     const status = body.createEl('small', { attr: { role: 'status', 'aria-live': 'polite' } })
     if (kind === 'ankiOnly' && issue.id !== undefined) {
         const id = String(issue.id)
-        const idRow = places.createDiv({ cls: 'rudonium-id-row' })
-        idRow.createEl('span', { text: t('Anki note ID', 'ID записи Anki') })
+        const idRow = sourceRow().createDiv({ cls: 'rudonium-id-row' })
+        idRow.createSpan({ text: t('Anki note ID', 'ID записи Anki') })
         idRow.createEl('code', { text: id })
         const copy = idRow.createEl('button', { text: t('Copy ID', 'Скопировать ID'), attr: { type: 'button' } })
         copy.onclick = async event => {
@@ -483,9 +548,7 @@ function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: Syn
     if (notice === previous) notice.replaceIssue(fragment)
     if (queue) queue.notice = notice
     notice.setCovered(false)
-    if (feedback && queue) {
-        const next = reviewLocation(card, t)
-        feedback.setText(t(`Skipped: ${lastSkip}. Next: ${next}.`, `Пропущена запись: ${lastSkip}. Следующая: ${next}.`))
+    if (lastSkip && queue) {
         const doc = header.ownerDocument
         if (queue.restoreFocus && (!doc.activeElement || doc.activeElement === doc.body)) header.focus({ preventScroll: true })
         queue.lastSkip = undefined
@@ -493,6 +556,7 @@ function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: Syn
     }
     let acting = false
     notice.containerEl?.classList.add('rudonium-native-notice', 'rudonium-native-issue')
+    updateNoticeStack(notice.containerEl)
     notice.messageEl?.classList.add('rudonium-notice-message')
     const invoke = (run: () => void | Promise<void>) => async (event: MouseEvent) => {
         event.stopPropagation()
@@ -505,6 +569,13 @@ function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: Syn
             else status.setText(message)
         } finally { acting = false }
     }
+    // A native dismiss may be temporary. This explicit action terminates the current run.
+    stop.onclick = invoke(() => {
+        finish('cancel')
+        const message = t('Sync cancelled.', 'Синхронизация отменена.')
+        if (options.onCancelByClose) options.onCancelByClose(message)
+        else showStatusNotice(message, t, 'info')
+    })
     const modalAction = (button: HTMLButtonElement, open: () => Promise<void>) => {
         button.onclick = invoke(async () => {
             try { await open() }
@@ -525,17 +596,19 @@ function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: Syn
             activate: invoke(() => repairMarkers()),
         }] : []),
     ])
-    const audit = actions.createEl('button', { text: t('Run Audit', 'Провести аудит'), attr: { type: 'button' } })
+    const audit = actions.createEl('button', { text: t('Audit', 'Аудит'),
+        attr: { type: 'button', 'aria-label': t('Run audit', 'Провести аудит') } })
     audit.disabled = !options.audit
     modalAction(audit, auditIssue)
     const split = actions.createDiv({ cls: 'rudonium-split-skip' })
-    split.createEl('button', { text: t('Skip this record', 'Пропустить эту запись'), attr: { type: 'button' } })
+    split.createEl('button', { text: t('Skip', 'Пропустить'),
+        attr: { type: 'button', 'aria-label': t('Skip this record', 'Пропустить эту запись') } })
         .onclick = invoke(() => finish('skip'))
     const more = t('More skip options', 'Другие варианты пропуска')
     const closeSkip = attachIssueMenu(split, more, false, blocked, [
-        { label: kind === 'collision' ? t('Skip conflicts for this run', 'Пропускать конфликты до конца запуска') : t(`Skip errors of this type (${code}) for this run`, `Пропускать ошибки данного типа (${code}) до конца запуска`),
+        { label: kind === 'collision' ? t('Skip conflicts for this run', 'Пропускать конфликты до конца запуска') : t('Skip errors of this type for this run', 'Пропускать такие ошибки до конца запуска'),
             activate: invoke(() => finish('skip-type')) },
-        { label: kind === 'collision' ? t('Always skip conflicting fields', 'Всегда пропускать спорные поля') : t(`Always skip errors of this type (${code})`, `Всегда пропускать ошибки данного типа (${code})`),
+        { label: kind === 'collision' ? t('Always skip conflicting fields', 'Всегда пропускать спорные поля') : t('Always skip errors of this type', 'Всегда пропускать такие ошибки'),
             disabled: !options.persist, activate: invoke(savePreference) },
         { label: t('Stop sync', 'Остановить синхронизацию'), activate: invoke(() => finish('cancel')) },
     ])
@@ -545,13 +618,15 @@ function renderDecisionNotice(app: App, card: ReportedCard, t: UiText, kind: Syn
         if (!options.persist) return
         notice.setCovered(true)
         const where = kind === 'collision'
-            ? t('Settings → Rudonium Anki Toolkit → Sync settings → ', 'Настройки → Rudonium Anki Toolkit → Настройки синхронизации → ') + conflictSettingLabel(t)
-            : t('Settings → Rudonium Anki Toolkit → Sync errors → ', 'Настройки → Rudonium Anki Toolkit → Ошибки синхронизации → ') + issueSettingLabel(kind, t)
-        const reversal = kind === 'collision' ? t('Choose “Ask on conflict” or “Apply the newer edit”.',
-            'Выберите «Спрашивать при конфликте» или «Применять более позднюю правку».') : t('Turn off the switch for ', 'Выключите переключатель «') + issueSettingLabel(kind, t) + t('.', '».')
+            ? t('Settings → Rudonium Anki Toolkit → Sync → Bidirectional sync → Conflicting edits',
+                'Настройки → Rudonium Anki Toolkit → Синхронизация → Двусторонняя синхронизация → При конфликте правок')
+            : t('Settings → Rudonium Anki Toolkit → Sync → Error handling → ',
+                'Настройки → Rudonium Anki Toolkit → Синхронизация → Обработка ошибок → ') + issueSettingLabel(kind, t)
+        const reversal = kind === 'collision' ? t('Choose “Ask” or “Apply the newer edit”.',
+            'Выберите «Спрашивать» или «Применять более позднюю правку».') : t('Turn off the switch for ', 'Выключите переключатель «') + issueSettingLabel(kind, t) + t('.', '».')
         try {
             const accepted = await confirmDialog(app, t, {
-                title: kind === 'collision' ? t('Always skip conflicting fields?', 'Всегда пропускать спорные поля?') : t(`Always skip this issue? (${code})`, `Всегда пропускать эту ошибку? (${code})`),
+                title: kind === 'collision' ? t('Always skip conflicting fields?', 'Всегда пропускать спорные поля?') : t('Always skip errors of this type?', 'Всегда пропускать такие ошибки?'),
                 message: t('Yes saves this rule for the current and future runs. You can change it later under ',
                     'При выборе «Да» правило сохранится для текущего и следующих запусков. Вернуть прежнее поведение можно здесь: ') + where + '. ' + reversal,
                 accept: t('Yes', 'Да'), cancel: t('No', 'Нет'), signal,
@@ -591,7 +666,7 @@ export function openExportIssueRepair(plugin: MyPlugin, card: ReportedCard, prof
     const { issue } = card
     const kind = exportIssueKind(issue)
     if (!kind) return Promise.resolve('cancel')
-    const sources: RepairLocation[] = card.path ? [{ path: card.path, ...issue.source, line: issue.source?.line ?? issue.line, markerLine: issue.id === undefined ? undefined : issue.line }] : []
+    const sources: RepairLocation[] = card.path ? [{ path: card.path, ...issue.source, line: issue.source?.line ?? issue.line, markerLine: issue.id === undefined ? undefined : issue.markerLine ?? issue.line }] : []
     if (issue.otherSource) sources.push({ path: issue.otherSource.path, line: issue.otherSource.line,
         markerLine: issue.otherSource.line })
     return openSyncIssueRepair(plugin, { origin: 'export', kind, primary, id: issue.id, profile, withWriteLock, onMarkerRemoved, signal, deck: issue.deck ?? card.deck, sources,
@@ -601,6 +676,8 @@ export function openExportIssueRepair(plugin: MyPlugin, card: ReportedCard, prof
 
 type IssueDecision = 'fixed' | 'skip' | 'skip-type' | 'always' | 'cancel'
 interface IssueActions {
+    /** A running sync shows this once, after it finishes its own cleanup. */
+    onCancelByClose?: (message: string) => void
     syntax?: DuplicateMarkerSyntax
     duplicateLocations?: () => Promise<readonly NoticeLocation[]>
     primaryLabel?: string
@@ -632,6 +709,7 @@ export function showSyncIssueDecision(app: App, card: ReportedCard, t: UiText,
             if (queue && decision === 'skip') {
                 queue.restoreFocus = notice.surface.contains(notice.surface.ownerDocument.activeElement)
                 queue.lastSkip = reviewLocation(card, t)
+                queue.skippedByUser = (queue.skippedByUser ?? 0) + 1
                 const fragment = createFragment()
                 const status = fragment.createDiv({ cls: 'rudonium-skip-feedback',
                     attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' } })
@@ -639,7 +717,7 @@ export function showSyncIssueDecision(app: App, card: ReportedCard, t: UiText,
                 notice.closeMenu = undefined
                 notice.replaceIssue(fragment)
                 notice.setCovered(false)
-                status.setText(t(`Skipped: ${queue.lastSkip}.`, `Пропущена запись: ${queue.lastSkip}.`))
+                showSkipFeedback(status, queue.lastSkip, undefined, queue.skippedByUser, t)
             } else if (queue && (decision === 'skip-type' || decision === 'always')) notice.setCovered(true)
             else notice.hide()
             resolve(decision)
@@ -688,6 +766,7 @@ export function showSyncIssueDecision(app: App, card: ReportedCard, t: UiText,
 export async function showMissingAnkiCardNotice(app: App, cards: readonly ReportedCard[], t: UiText,
     audit?: (deck?: string) => void, syntax?: DuplicateMarkerSyntax,
     options: { repair?: (card: ReportedCard, signal: AbortSignal, primary?: boolean) => Promise<SyncIssueRepairResult>;
+        onCancelByClose?: IssueActions['onCancelByClose'];
         repairMarkers?: IssueActions['repairMarkers'];
         pausedAudit?: (card: ReportedCard, signal: AbortSignal) => Promise<'continue' | 'stop' | 'back' | 'recheck'>;
         persist?: (kind: SyncIssueKind) => Promise<void>; detail?: string; summary?: boolean;
@@ -706,6 +785,7 @@ export async function showMissingAnkiCardNotice(app: App, cards: readonly Report
             const key = exportRecordKey(card)
             if (!skippedTypes.has(kind) && !skippedRecords.has(key)) {
                 const decision = await showSyncIssueDecision(app, card, t, {
+                    onCancelByClose: options.onCancelByClose,
                     repairMarkers: options.repairMarkers,
                     primaryLabel: options.repair ? undefined : t('Open in Obsidian', 'Открыть в Obsidian'),
                     repair: options.repair ? (signal, primary) => options.repair!(card, signal, primary) : async () => {
@@ -791,6 +871,16 @@ function showFieldStatus(parent: HTMLElement, notes: readonly ExportFieldPreview
     }, t)
 }
 
+function reviewHeadline(body: HTMLElement, state: StatusKind, title: string, count: string): HTMLElement {
+    body.classList.add('rudonium-audit-window')
+    const summary = body.createDiv({ cls: 'rudonium-audit-summary', attr: { role: 'status' } })
+    addStatusIcon(summary, state)
+    const overview = summary.createDiv({ cls: 'rudonium-audit-overview' })
+    const headline = overview.createDiv({ cls: 'rudonium-audit-headline' })
+    headline.createEl('strong', { text: title })
+    return headline.createSpan({ cls: 'rudonium-audit-meta', text: count })
+}
+
 type Review =
     { rows: readonly ExportPreviewRow[]; apply: (selected: ExportPreviewSelection) => void; scopeLabel?: string; ankiProfile?: string } |
     { skipped: readonly ReportedCard[] } |
@@ -802,7 +892,7 @@ class ExportReviewModal extends ReviewModal {
     private readonly review: Review
     private closed = false
     private navigating = false
-    private previewCommands?: HTMLElement
+    private reviewCommands?: HTMLElement
     private exit?: HTMLButtonElement
 
     constructor(app: App, review: Review, private readonly t: UiText, private readonly openAudit?: (deck?: string) => void,
@@ -819,7 +909,7 @@ class ExportReviewModal extends ReviewModal {
         else if ('skipped' in review) this.showSkipped(review.skipped)
         else if ('report' in review) this.showReport(review.report, review.retry)
         else this.showRecovery(review.recovery, review.recheck, review.actions)
-        const exit = this.previewCommands ?? this.footer()
+        const exit = this.reviewCommands ?? this.footer()
         exit.classList.add('rudonium-dialog-footer')
         const label = 'rows' in review ? this.t('Cancel', 'Отмена') : this.t('Close', 'Закрыть')
         this.exit = exit.createEl('button', { text: label, attr: { type: 'button', 'data-rudonium-close-action': 'true' } })
@@ -864,22 +954,34 @@ class ExportReviewModal extends ReviewModal {
     private showFileIssues(parent: HTMLElement, path: string, errors: readonly string[], issues: readonly ExportCardIssue[] = []): void {
         if (issues.length) {
             if (hasMissingAnkiId(issues)) {
-                parent.createEl('p', { cls: 'setting-item-description', text: this.t(
+                const help = parent.createEl('details')
+                help.createEl('summary', { text: this.t('How to restore the link', 'Как восстановить связь') })
+                help.createEl('p', { cls: 'setting-item-description', text: this.t(
                     'Check the open Anki profile. If the note was deleted, use Undo in Anki if available, or restore it from a backup made before the deletion. Then retry this file.',
                     'Проверьте открытый профиль Anki. Если запись удалена, отмените удаление в Anki, если это ещё возможно, или восстановите её из копии, сделанной до удаления. Затем повторите экспорт файла.') })
-                if (this.openAudit) parent.createEl('p', { cls: 'setting-item-description', text: this.t(
+                if (this.openAudit) help.createEl('p', { cls: 'setting-item-description', text: this.t(
                     'Retrying checks the same ID again. If you find the same note under a different ID, compare the fields before replacing the stale ID in the existing Obsidian block.',
                     'Повтор снова проверит тот же ID. Если в Anki найдётся та же запись с другим ID, сравните поля перед заменой старого ID в существующем блоке Obsidian.') })
             }
             const list = parent.createEl('ul', { attr: { 'aria-label': this.t('Card issues', 'Проблемы карточек') } })
             for (const issue of issues) {
                 const item = list.createEl('li')
-                const message = item.createEl('p', { text: exportCardIssueText(issue, this.t) })
-                message.classList.add('rudonium-export-review-message')
+                const message = exportCardIssueText(issue, this.t)
                 const duplicate = issue.code === 'duplicate-first-field'
                 const label = duplicate ? this.t('Show Note', 'Показать запись') : this.t(`Open line ${issue.line}`, `Открыть строку ${issue.line}`)
-                item.createEl('button', { text: label }).onclick = () => {
+                const line = item.createDiv({ cls: 'rudonium-report-issue' })
+                const heading = reportIssueTitle(issue, this.t)
+                if (heading) {
+                    line.createSpan({ text: heading })
+                    if (issue.id !== undefined) line.createSpan({ cls: 'rudonium-audit-meta', text: 'ID ' + issue.id })
+                } else line.createEl('p', { text: message, cls: 'rudonium-export-review-message' })
+                line.createEl('button', { text: label }).onclick = () => {
                     void this.openFile(path, issue.line, issue)
+                }
+                if (heading && message !== heading) {
+                    const details = item.createEl('details')
+                    details.createEl('summary', { text: this.t('Details', 'Подробности') })
+                    details.createEl('p', { text: message })
                 }
                 this.showDuplicateEvidence(item, issue)
             }
@@ -917,13 +1019,17 @@ class ExportReviewModal extends ReviewModal {
     private showSkipped(cards: readonly ReportedCard[]): void {
         const { t } = this
         this.titleEl.setText(t('Skipped Cards', 'Пропущенные карточки'))
-        this.contentEl.createEl('p', { text: t(
-            'These cards have a matching first field in Anki or in this export.',
-            'У этих карточек первое поле совпало с записью в Anki или с другой карточкой в этом экспорте.') })
-        showRows(this.contentEl, cards.length, (item, index) => {
+        this.contentEl.classList.add('rudonium-export-review')
+        reviewHeadline(this.contentEl, 'warning', t('Matching first fields', 'Совпало первое поле'),
+            t(`Skipped: ${cards.length}`, `Пропущено ${cards.length}`))
+        this.contentEl.createDiv({ cls: 'rudonium-audit-note', text: t(
+            'Compare each card with the matching note in Anki or in this export.',
+            'Сравните карточки с найденными записями в Anki или в этом экспорте.') })
+        showRows(this.contentEl.createDiv({ cls: 'rudonium-export-groups' }), cards.length, (item, index) => {
             const { path, issue, deck } = cards[index]
-            item.createEl('strong', { text: cardIssueLocation(path, issue, t) }).classList.add('rudonium-wrap-anywhere')
-            item.createEl('button', { text: t('Show Note', 'Показать запись') }).onclick = () => this.openFile(path, issue.line, issue)
+            const head = item.createDiv({ cls: 'rudonium-export-review-line' })
+            head.createEl('strong', { text: cardIssueLocation(path, issue, t) }).classList.add('rudonium-wrap-anywhere')
+            head.createEl('button', { text: t('Show Note', 'Показать запись') }).onclick = () => this.openFile(path, issue.line, issue)
             this.showDuplicateEvidence(item, issue)
             this.addAuditButton(item, issue.deck ?? deck)
         }, t)
@@ -932,7 +1038,10 @@ class ExportReviewModal extends ReviewModal {
     private showPreview(allRows: readonly ExportPreviewRow[], apply: (selected: ExportPreviewSelection) => void, scopeLabel?: string): void {
         const { t } = this
         this.titleEl.setText(t('Preview Anki Export', 'Предпросмотр экспорта в Anki'))
-        if (scopeLabel) this.contentEl.createEl('p', { text: t(`Sync scope · ${scopeLabel}`, `Область синхронизации · ${scopeLabel}`) })
+        this.contentEl.classList.add('rudonium-export-review', 'rudonium-report')
+        const profile = 'rows' in this.review && this.review.ankiProfile
+        const context = [profile && t('Anki profile · ', 'Профиль Anki · ') + profile, scopeLabel].filter(Boolean).join(' · ')
+        if (context) this.contentEl.createDiv({ cls: 'rudonium-audit-context', text: context })
         const repairs = allRows.filter(row => row.operations?.some(op => op.kind === 'spacing'))
         const rows = allRows.flatMap(row => {
             if (!row.operations?.some(op => op.kind === 'spacing')) return [row]
@@ -949,10 +1058,22 @@ class ExportReviewModal extends ReviewModal {
             .map(row => [row.path, new Set(row.operations?.filter(operation => !operation.cardImpact && !operation.requiresExplicitSelection)
                 .map(operation => operation.key))] as const))
         let operationCount = Array.from(planned.values()).reduce((total, keys) => total + keys.size, 0)
+        const deletions = rows.reduce((sum, row) => sum + (row.operations?.filter(op => op.kind === 'delete').length ?? 0), 0)
+        const attention = rows.filter(row => row.errors?.length || row.cardIssues?.length || row.fieldConflicts?.length).length
+        const headline = changed ? t(`Files with changes: ${changed}`, `Файлов с изменениями · ${changed}`) :
+            repairOnly ? t(`Format Markdown in ${repairs.length} file(s)`, `Файлов для форматирования Markdown · ${repairs.length}`) :
+                attention ? t('Needs review', 'Требует проверки') : t('No changes to export', 'Изменений для экспорта нет')
+        const counts = reviewHeadline(this.contentEl, attention || deletions ? 'warning' : changed || repairOnly ? 'info' : 'success', headline, '')
         let exportButton: HTMLButtonElement | undefined
         const updateButton = () => {
+            counts.setText([
+                (changed || fieldConflicts) && t(`Selected operations: ${operationCount + selected.size}`, `Выбрано операций ${operationCount + selected.size}`),
+                attention && t(`Files to review: ${attention}`, `Файлов для проверки ${attention}`),
+                deletions && t(`Proposed deletions: ${deletions}`, `Предложено удалений ${deletions}`),
+            ].filter(Boolean).join(' · '))
             if (exportButton) exportButton.disabled = !repairOnly && operationCount === 0 && selected.size === 0
         }
+        updateButton()
         const kinds = {
             field: t('Update field', 'Обновить поле'),
             tags: t('Update tags', 'Обновить теги'),
@@ -974,31 +1095,20 @@ class ExportReviewModal extends ReviewModal {
             'clear-command': t('Clear the deletion marker and keep the source and ID', 'Убрать метку удаления, сохранить текст и ID'),
             'clear-command-and-id': t('Clear the standalone command and ID', 'Убрать отдельную команду и её ID'),
         }
-        const summary = this.contentEl.createEl('p', {
-            text: changed ? t(`Planned changes in ${changed} ${changed === 1 ? 'file' : 'files'}. Anki will be checked again before export.`,
-                `Файлы с запланированными изменениями · ${changed}. Перед экспортом плагин повторно проверит Anki.`) :
-                fieldConflicts ? t('Review differing fields and select only the values to take from Obsidian.',
-                    'Сравните поля и отметьте значения, которые нужно перенести из Obsidian.') :
-                    repairOnly ? t(`Markdown formatting will be updated in ${repairs.length} file(s).`,
-                        `Будет обновлено форматирование Markdown. Файлов: ${repairs.length}.`) :
-                    errors ? t('Resolve the issues below and review the export again.',
-                        'Исправьте указанные проблемы и повторите предпросмотр.') : t('No changes to export.', 'Изменений для экспорта нет.'),
-            attr: { role: 'status' },
-        })
-        if (errors && !changed) summary.classList.add('rudonium-text-error')
-        if (errors && changed) {
-            this.contentEl.createEl('p', { text: t('Some files need attention. Review their messages below.',
-                'В некоторых файлах есть проблемы. Проверьте сообщения под этими файлами.') }).classList.add('rudonium-text-error')
-        }
+        if (changed) this.contentEl.createDiv({ cls: 'rudonium-audit-note', text: t(
+            'Anki will be checked again before export.', 'Перед экспортом плагин повторно проверит Anki.') })
+        if (fieldConflicts) this.contentEl.createDiv({ cls: 'rudonium-audit-note', text: t(
+            'Compare differing fields and select only the values to take from Obsidian.',
+            'Сравните поля и отметьте значения, которые нужно перенести из Obsidian.') })
+        if (errors && !changed) this.contentEl.createDiv({ cls: 'rudonium-audit-note', text: t(
+            'Resolve the issues below and review the export again.', 'Исправьте ошибки и повторите предпросмотр.') })
         if (rows.some(row => row.added)) {
-            this.contentEl.createEl('p', { text: t(
-                'When adding notes, Anki checks the first field against the entire open collection. Restore the original ID in Markdown if this card already exists.',
-                'При добавлении Anki проверяет первое поле по всей открытой коллекции. Если карточка уже существует, восстановите в Markdown ID оригинала.') })
+            this.contentEl.createDiv({ cls: 'rudonium-audit-note', text: t(
+                'Anki checks the first field across the collection. Restore the original ID in Markdown if the card already exists.',
+                'Anki проверяет первое поле по всей коллекции. Если карточка уже есть, восстановите её ID в Markdown.') })
         }
-        showRows(this.contentEl, rows.length, (item, index) => {
+        showRows(this.contentEl.createDiv({ cls: 'rudonium-export-groups' }), rows.length, (entry, index) => {
             const row = rows[index]
-            if (row.path) fileLabel(item, row.path, () => { void this.openFile(row.path) }, t)
-            for (const rule of row.exportRules ?? []) item.createEl('p', { text: describeExportRule(rule, t) })
             const changes = [
                 [row.added, t(`Add ${row.added}`, `Добавить ${row.added}`)],
                 [row.updated, t(`Update ${row.updated}`, `Обновить ${row.updated}`)],
@@ -1007,11 +1117,33 @@ class ExportReviewModal extends ReviewModal {
                 [row.media ?? 0, t(`Upload ${row.media ?? 0} media`, `Загрузить вложения (${row.media ?? 0})`)],
             ] as const
             const detail = changes.filter(([count]) => count > 0).map(([, label]) => label)
-            if (detail.length) item.createEl('p', { text: detail.join(' · ') })
             const operations = row.operations ?? []
+            const requiresChoice = operations.some(op => op.cardImpact || op.requiresExplicitSelection || op.kind === 'delete')
+            const needsReview = !!(row.errors?.length || row.cardIssues?.length || row.fieldConflicts?.length)
+            if (needsReview) detail.push(t('Needs review', 'Требует проверки'))
+            if (requiresChoice) detail.push(t('Check selection', 'Проверьте выбор'))
+            // Keep destructive operations and any required confirmations visible when several files are involved.
+            const group = rows.length > 1 && row.path ? entry.createEl('details', { cls: 'rudonium-report-file' }) : undefined
+            if (group) {
+                group.open = requiresChoice || needsReview
+                const header = group.createEl('summary')
+                header.createEl('strong', { text: row.path, cls: 'rudonium-report-path' })
+                if (detail.length) header.createSpan({ text: detail.join(' · '), cls: 'rudonium-audit-meta' })
+            }
+            const item = group ? group.createDiv({ cls: 'rudonium-export-file' }) : entry
+            if (group) item.createEl('button', { text: t('Open in Obsidian', 'Открыть в Obsidian'), cls: 'rudonium-report-source',
+                attr: { type: 'button', 'aria-label': t('Open in Obsidian · ', 'Открыть в Obsidian · ') + row.path } }).onclick =
+                () => { void this.openFile(row.path) }
+            else {
+                if (row.path) fileLabel(item, row.path, () => { void this.openFile(row.path) }, t)
+                if (detail.length) item.createDiv({ cls: 'rudonium-audit-note', text: detail.join(' · ') })
+            }
+            for (const rule of row.exportRules ?? []) item.createDiv({ cls: 'rudonium-audit-note', text: describeExportRule(rule, t) })
             const choices = planned.get(row.path)
             if (choices) showRows(item, operations.length, (operationEl, operationIndex) => {
                 const operation = operations[operationIndex]
+                operationEl.classList.add('rudonium-export-operation')
+                if (operation.kind === 'delete') operationEl.classList.add('is-deletion')
                 const numbers = operation.suspendSelection !== 'all' && operation.suspendSelection?.join(', ')
                 const action = numbers ? t(`Suspend card numbers ${numbers}`, `Приостановить карточки № ${numbers}`) : kinds[operation.kind]
                 const deletion = operation.deletion
@@ -1030,7 +1162,7 @@ class ExportReviewModal extends ReviewModal {
                     updateButton()
                 }
                 if (!operation.values.length && !operation.cardImpact && !operation.requiresExplicitSelection && !operation.line) return
-                const breakdown = operationEl.createEl('details')
+                const breakdown = operationEl.createEl('details', { cls: 'rudonium-export-values' })
                 breakdown.createEl('summary', { text: t('Review details', 'Посмотреть изменения') })
                 if (operation.cardImpact) {
                     renderReviewedCardImpact(operationEl, operation.cardImpact, t)
@@ -1092,7 +1224,7 @@ class ExportReviewModal extends ReviewModal {
                 const choice = oneWayFieldChoice(field)
                 const details = item.createEl('details')
                 details.createEl('summary', { text: `Anki ID ${field.id} · ${field.name} · ${t('Review differing values', 'Сравнить значения')}` })
-                    .classList.add('rudonium-text-error')
+                    .classList.add('rudonium-export-conflict')
                 details.createEl('p', { text: field.kind === 'untracked' ? t('No confirmed previous value is available.',
                     'Подтверждённое предыдущее значение недоступно.') :
                     t('Obsidian and Anki both changed this field.', 'Это поле изменилось и в Obsidian, и в Anki.') })
@@ -1115,7 +1247,7 @@ class ExportReviewModal extends ReviewModal {
             this.showFileIssues(item, row.path, row.errors ?? [], row.cardIssues)
             if (row.errors?.length || row.cardIssues?.length) this.addAuditButton(item, auditDeckForFile(row))
         }, t)
-        const footer = this.previewCommands = this.footer()
+        const footer = this.reviewCommands = this.footer()
         if (changed > 0 || fieldConflicts || repairOnly) {
             const label = t('Export Changes', 'Экспортировать изменения')
             exportButton = footer.createEl('button', { text: label, cls: 'mod-cta', attr: { type: 'button' } })
@@ -1141,71 +1273,92 @@ class ExportReviewModal extends ReviewModal {
     }
 
     private showReport(report: ExportRunReport, retry: (paths: ReadonlySet<string>) => void): void {
-        const { t } = this
+        const { t, contentEl: body } = this
         this.titleEl.setText(t('Last Anki Export', 'Отчёт о последнем экспорте'))
+        body.classList.add('rudonium-report')
         const date = new Date(report.finishedAt).toLocaleString(t('', 'ru') || undefined)
-        if (report.cardImpact?.length) {
-            const details = this.contentEl.createEl('details')
-            details.createEl('summary', { text: t('Verified study card changes', 'Проверенные изменения учебных карточек') })
-            showRows(details, report.cardImpact.length,
-                (item, index) => { item.setText(report.cardImpact![index]) }, t)
-        }
+        const profile = report.ankiProfile ? t('Anki profile · ', 'Профиль Anki · ') + report.ankiProfile : ''
+        body.createDiv({ cls: 'rudonium-audit-context', text: [profile, report.scope, date].filter(Boolean).join(' · ') })
+        const needsReview = !!(report.pending || report.files.length || report.messages?.length || report.warnings?.length)
         const outcomes = {
-            completed: t('Completed', 'Завершён'),
+            completed: needsReview ? t('Needs review', 'Требует проверки') : t('Export completed', 'Экспорт завершён'),
             stopped: t('Stopped before the next batch', 'Остановлен перед следующим пакетом'),
             failed: t('Finished with errors', 'Завершён с ошибками'),
             'blocked-profile': t('Stopped by the Anki profile check', 'Остановлен проверкой профиля Anki'),
         }
-        this.contentEl.createEl('p', { text: `${outcomes[report.outcome]} · ${date} · ${report.scope}` })
-        if (report.ankiProfile) this.contentEl.createEl('p', { text: t(`Target Anki profile: ${report.ankiProfile}`,
-            `Целевой профиль Anki · ${report.ankiProfile}`) })
-        if (report.recoveredCreations) this.contentEl.createEl('p', { text: t(`Recovered existing Anki IDs · ${report.recoveredCreations}`,
-            `Восстановлено существующих Anki ID · ${report.recoveredCreations}`) })
-        this.contentEl.createEl('p', { text: exportCounts(report, t), attr: { role: 'status' } })
+        reviewHeadline(body, report.outcome === 'failed' ? 'error' : report.outcome !== 'completed' || needsReview ? 'warning' : 'success',
+            outcomes[report.outcome], exportCounts(report, t))
+        if (report.recoveredCreations) body.createDiv({ cls: 'rudonium-audit-note', text: t(
+            `Recovered existing Anki IDs · ${report.recoveredCreations}`, `Восстановлено существующих Anki ID · ${report.recoveredCreations}`) })
         if (report.outcome === 'blocked-profile' && report.submittedRequests) {
-            this.contentEl.createEl('p', { text: t(
+            body.createDiv({ cls: 'rudonium-audit-note', text: t(
                 `${report.submittedRequests} Anki write requests sent · ${report.answeredRequests ?? 0} received a response`,
                 `Запросов на запись в Anki · ${report.submittedRequests}. Ответов · ${report.answeredRequests ?? 0}.`) })
         }
+        if (report.cardImpact?.length) {
+            const details = body.createEl('details', { cls: 'rudonium-audit-more' })
+            details.createEl('summary', { text: t('Verified study card changes', 'Проверенные изменения учебных карточек') })
+            showRows(details, report.cardImpact.length, (item, index) => { item.setText(report.cardImpact![index]) }, t)
+        }
         if (report.warnings?.length) {
-            const warnings = this.contentEl.createEl('details')
+            const warnings = body.createEl('details', { cls: 'rudonium-audit-more' })
             warnings.createEl('summary', { text: t(`Warnings · ${report.warnings.length}`, `Предупреждения · ${report.warnings.length}`) })
             const list = warnings.createEl('ul')
             for (const warning of report.warnings) list.createEl('li', { text: warning }).classList.add('rudonium-text-warning')
         }
-        showErrors(this.contentEl, report.messages ?? [], t)
+        showErrors(body, report.messages ?? [], t)
         if (!report.files.length) {
-            if (report.messages?.length) this.addAuditButton(this.contentEl)
+            if (report.messages?.length) this.addAuditButton(body)
             return
         }
-        const canRetry = (file: ExportReportFile) => Boolean(report.ankiProfile) && file.retryable
         if (!report.ankiProfile) {
-            this.contentEl.createEl('p', { text: t('Start a new scan after setting the expected Anki profile to retry this operation.',
+            body.createDiv({ cls: 'rudonium-audit-note', text: t('Start a new scan after setting the expected Anki profile to retry this operation.',
                 'Настройте ожидаемый профиль Anki и запустите новую проверку.') })
         }
 
-        const findLabel = t('Find a file or error', 'Найти файл или ошибку')
-        const label = this.contentEl.createEl('label', { text: findLabel + ' ' })
-        const search = label.createEl('input', { attr: { type: 'search', 'aria-label': findLabel } })
-        const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        const tools = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        tools.classList.add('rudonium-wrap-controls')
-        const select = tools.createEl('button', { text: t('Select Matching Files', 'Выбрать найденные файлы') })
-        const clear = tools.createEl('button', { text: t('Clear Selection', 'Снять выделение') })
-        const submit = tools.createEl('button', { text: t('Retry Selected Files', 'Повторить выбранные файлы'), attr: { type: 'button' } })
-        const list = this.contentEl.createDiv()
+        const canRetry = (file: ExportReportFile) => Boolean(report.ankiProfile) && file.retryable
+        const hasIssues = (file: ExportReportFile) => !!(file.errors.length || file.cardIssues?.length)
+        const submitPaths = (paths: ReadonlySet<string>) => {
+            if (this.closed || !paths.size) return
+            this.close()
+            retry(new Set(paths))
+        }
+        // Only pending files occur in this list. Filtering must not turn a bulk retry into a single-file command.
+        if (report.files.length === 1) {
+            const file = report.files[0]
+            const row = body.createDiv({ cls: 'rudonium-report-single' })
+            this.reportFile(row, file, true)
+            const footer = this.reviewCommands = this.footer()
+            if (hasIssues(file)) this.addAuditButton(footer, auditDeckForFile(file))
+            if (canRetry(file)) footer.createEl('button', { text: t('Retry export', 'Повторить экспорт'), cls: 'mod-cta',
+                attr: { type: 'button', title: file.path, 'aria-label': t('Retry export for ', 'Повторить экспорт файла ') + file.path },
+            }).onclick = () => submitPaths(new Set([file.path]))
+            return
+        }
+
+        const findLabel = t('Find a file, error or ID', 'Найти файл, ошибку или ID')
+        const search = body.createEl('input', { cls: 'rudonium-report-search', attr: { type: 'search', 'aria-label': findLabel, placeholder: findLabel } })
+        const toolbar = body.createDiv({ cls: 'rudonium-report-tools' })
+        const status = toolbar.createSpan({ cls: 'rudonium-audit-meta', attr: { role: 'status' } })
+        const allowSelection = report.files.some(canRetry)
+        const tools = allowSelection ? toolbar.createDiv({ cls: 'rudonium-audit-actions' }) : undefined
+        const select = tools?.createEl('button', { text: t('Select Matching Files', 'Выбрать найденные'), attr: { type: 'button' } })
+        const clear = tools?.createEl('button', { text: t('Clear Selection', 'Снять выделение'), attr: { type: 'button' } })
+        const submit = tools?.createEl('button', { text: t('Retry Selected Files', 'Повторить выбранные'), cls: 'mod-cta', attr: { type: 'button' } })
+        const list = body.createDiv({ cls: 'rudonium-report-files' })
         const selected = new Set<string>()
         const searchable = report.files.map(file => ({
             file,
-            text: [file.path, ...file.errors, ...(file.cardIssues?.map(issue => issue.message) ?? [])].join('\n').toLowerCase(),
+            text: [file.path, ...file.errors.flatMap(error => [error, localizeExportError(error, t)]),
+                ...(file.cardIssues?.flatMap(issue => [issue.message, issue.id, reportIssueTitle(issue, t), exportCardIssueText(issue, t)]) ?? [])]
+                .join('\n').toLowerCase(),
         }))
         let matches = report.files
-
         const update = () => {
-            status.setText(t(`${matches.length} of ${report.files.length} files shown · ${selected.size} selected`,
-                `Показано файлов · ${matches.length} из ${report.files.length}. Выбрано · ${selected.size}.`))
-            submit.disabled = clear.disabled = selected.size === 0
-            select.disabled = !matches.some(file => canRetry(file) && !selected.has(file.path))
+            status.setText(t(`${matches.length} of ${report.files.length} files shown`, `Показано ${matches.length} из ${report.files.length}`) +
+                (allowSelection ? t(` · ${selected.size} selected`, ` · Выбрано ${selected.size}`) : ''))
+            if (submit && clear) submit.disabled = clear.disabled = selected.size === 0
+            if (select) select.disabled = !matches.some(file => canRetry(file) && !selected.has(file.path))
         }
         const render = () => {
             list.empty()
@@ -1215,8 +1368,7 @@ class ExportReviewModal extends ReviewModal {
             showRows(list, matches.length, (row, index) => {
                 const file = matches[index]
                 if (canRetry(file)) {
-                    const label = row.createEl('label', { text: t('Retry this file ', 'Проверить этот файл повторно ') })
-                    const input = label.createEl('input', { attr: { type: 'checkbox', 'aria-label': t(`Retry ${file.path}`, `Повторить для ${file.path}`) } })
+                    const input = row.createEl('input', { attr: { type: 'checkbox', 'aria-label': t(`Retry ${file.path}`, `Повторить для ${file.path}`) } })
                     input.checked = selected.has(file.path)
                     input.onchange = () => {
                         if (input.checked) selected.add(file.path)
@@ -1224,47 +1376,76 @@ class ExportReviewModal extends ReviewModal {
                         update()
                     }
                 }
-                fileLabel(row, file.path, () => { void this.openFile(file.path) }, t)
-                this.showFileIssues(row, file.path, file.errors, file.cardIssues)
-                if (file.errors.length || file.cardIssues?.length) this.addAuditButton(row, auditDeckForFile(file))
+                const fileBody = this.reportFile(row, file, false, matches.length === 1)
+                if (hasIssues(file)) this.addAuditButton(fileBody, auditDeckForFile(file))
             }, t)
             update()
         }
         search.oninput = render
-        select.onclick = () => {
+        if (select) select.onclick = () => {
             for (const file of matches) if (canRetry(file)) selected.add(file.path)
             render()
         }
-        clear.onclick = () => { selected.clear(); render() }
-        submit.onclick = () => {
-            if (this.closed || !selected.size) return
-            this.close()
-            retry(new Set(selected))
-        }
+        if (clear) clear.onclick = () => { selected.clear(); render() }
+        if (submit) submit.onclick = () => submitPaths(selected)
         render()
+    }
+
+    private reportFile(row: HTMLElement, file: ExportReportFile, single: boolean, expand = false): HTMLElement {
+        const { t } = this
+        const split = file.path.lastIndexOf('/') + 1
+        const details = single ? undefined : row.createEl('details', { cls: 'rudonium-report-file' })
+        if (details) details.open = expand
+        const head = details ? details.createEl('summary') : row.createDiv({ cls: 'rudonium-report-heading' })
+        const caption = head.createSpan({ cls: 'rudonium-report-path' })
+        const open = t('Open in Obsidian', 'Открыть в Obsidian')
+        const fileName = file.path.slice(split)
+        const source = (parent: HTMLElement, text: string) => {
+            parent.createEl('button', { text, cls: 'rudonium-report-source', attr: { type: 'button', title: file.path,
+                'aria-label': open + ' · ' + file.path } }).onclick = () => { void this.openFile(file.path) }
+        }
+        if (single) source(caption, fileName)
+        else caption.createEl('strong', { text: fileName })
+        if (split) caption.createSpan({ cls: 'rudonium-audit-meta', text: file.path.slice(0, split) })
+        const body = (details ?? row).createDiv({ cls: 'rudonium-report-body' })
+        if (!single) {
+            head.createSpan({ cls: 'rudonium-audit-verdict', text: file.cardIssues?.length
+                ? t('Needs review', 'Нужна проверка') : t('Unconfirmed', 'Не подтверждён') })
+            source(body, open)
+        }
+        this.showFileIssues(body, file.path, file.errors, file.cardIssues)
+        return body
     }
 
     private showRecovery(rows: readonly ExportRecoveryRow[], recheck: (paths: ReadonlySet<string>, profile: string) => void,
         actions?: ExportRecoveryActions): void {
         const { t } = this
         this.titleEl.setText(t('Recover Pending Anki Exports', 'Восстановление незавершённых экспортов'))
-        this.contentEl.createEl('p', { text: rows.length ?
-            t('Recheck a source to recover verified Anki IDs. Compare any candidates with the Markdown before resolving a conflict.',
-                'Повторно проверьте исходный файл, чтобы восстановить подтверждённые Anki ID. При конфликте сравните найденные записи с Markdown.') :
-            t('No unfinished card creation was found.', 'Незавершённых созданий карточек нет.') })
+        this.contentEl.classList.add('rudonium-export-review')
+        const sharedProfile = rows[0]?.ankiProfile && rows.every(row => row.ankiProfile === rows[0].ankiProfile) ? rows[0].ankiProfile : undefined
+        if (sharedProfile) this.contentEl.createDiv({ cls: 'rudonium-audit-context', text: t('Anki profile · ', 'Профиль Anki · ') + sharedProfile })
+        const available = rows.filter(row => row.currentPath && row.ankiProfile).length
+        reviewHeadline(this.contentEl, rows.length || actions?.cleanupError ? 'warning' : 'success',
+            rows.length ? t(`Unfinished operations: ${rows.length}`, `Незавершённых операций · ${rows.length}`) :
+                t('No unfinished card creation was found.', 'Незавершённых созданий карточек нет.'),
+            rows.length ? t(`Available to recheck: ${available}`, `Можно перепроверить · ${available}`) : '')
+        if (rows.length) this.contentEl.createDiv({ cls: 'rudonium-audit-note', text: t(
+            'Compare the candidate notes with the Markdown before recovering their IDs.',
+            'Перед восстановлением ID сравните найденные записи с исходным текстом Markdown.') })
         let cleaning = false
         const recheckButtons: HTMLButtonElement[] = []
-        showRows(this.contentEl, rows.length, (item, index) => {
+        showRows(this.contentEl.createDiv({ cls: 'rudonium-export-groups' }), rows.length, (item, index) => {
             const row = rows[index]
             const profile = row.ankiProfile
             const path = row.currentPath
             if (path) {
                 fileLabel(item, path, () => { void this.openFile(path) }, t)
-                if (path !== row.path) item.createEl('p', { text: t(`Previous location · ${row.path}`, `Предыдущий путь · ${row.path}`) })
+                if (path !== row.path) item.createDiv({ cls: 'rudonium-audit-note', text: t(`Previous location · ${row.path}`, `Предыдущий путь · ${row.path}`) })
                 if (profile) {
-                    item.createEl('p', { text: t('Files to recheck: 1. Verified links will be recovered.',
-                        'Файлов для повторной проверки: 1. Подтверждённые связи будут восстановлены.') })
-                    const button = item.createEl('button', { text: t('Recheck and Recover', 'Перепроверить'), attr: { type: 'button' } })
+                    const actions = item.createDiv({ cls: 'rudonium-audit-actions rudonium-recheck' })
+                    actions.createSpan({ cls: 'rudonium-audit-meta', text: t('Files to recheck: 1. Verified links will be recovered.',
+                        'Проверка восстановит подтверждённые связи этого файла.') })
+                    const button = actions.createEl('button', { text: t('Recheck and Recover', 'Перепроверить'), attr: { type: 'button' } })
                     button.disabled = cleaning
                     recheckButtons.push(button)
                     button.onclick = () => {
@@ -1277,7 +1458,7 @@ class ExportReviewModal extends ReviewModal {
                 item.createEl('strong', { text: row.path }).classList.add('rudonium-wrap-anywhere')
                 item.createEl('p', { text: t('The current source could not be confirmed.', 'Не удалось подтвердить исходный файл.') })
             }
-            item.createEl('p', { text: row.ankiProfile ? t(`Anki profile: ${row.ankiProfile}`, `Профиль Anki · ${row.ankiProfile}`) :
+            if (!sharedProfile) item.createDiv({ cls: 'rudonium-audit-note', text: row.ankiProfile ? t(`Anki profile: ${row.ankiProfile}`, `Профиль Anki · ${row.ankiProfile}`) :
                 t('Anki profile could not be confirmed for this older operation.', 'Профиль Anki для этой операции не подтверждён.') })
             const ids = row.slots.filter((slot): slot is number => typeof slot === 'number' && Number.isSafeInteger(slot) && slot > 0)
             if (ids.length) this.showRecoveryIds(item, ids, profile, t('Confirmed Anki IDs', 'Подтверждённые Anki ID'))
@@ -1314,12 +1495,13 @@ class ExportReviewModal extends ReviewModal {
         if (!cleanup) return
         const scope = actions?.cleanupCount !== undefined ? t(`Profile: ${actions.cleanupProfile}. Recovery tags to check: ${actions.cleanupCount}.`,
             `Профиль: ${actions.cleanupProfile}. Тегов восстановления для проверки: ${actions.cleanupCount}.`) : ''
-        const status = this.contentEl.createEl('p', {
+        const cleanupPanel = this.contentEl.createDiv({ cls: 'rudonium-export-cleanup' })
+        const status = cleanupPanel.createDiv({
             text: [scope, t('Clean tags after the Anki IDs are saved in Obsidian.', 'Удалите служебные теги после сохранения Anki ID в Obsidian.')].filter(Boolean).join(' '),
             attr: { role: 'status' },
         })
         if (actions?.cleanupCount === 0) return
-        const button = this.contentEl.createEl('button', { text: t('Clean Recovery Tags', 'Очистить теги восстановления'), attr: { type: 'button' } })
+        const button = cleanupPanel.createEl('button', { text: t('Clean Recovery Tags', 'Очистить теги восстановления'), attr: { type: 'button' } })
         button.onclick = async () => {
             if (this.closed || cleaning || button.disabled) return
             cleaning = button.disabled = true
@@ -1410,7 +1592,7 @@ export function openExportRecovery(app: App, rows: readonly ExportRecoveryRow[],
 
 function exportCounts({ total, confirmed, pending }: Pick<ExportProgress, 'total' | 'confirmed' | 'pending'>, t: UiText): string {
     return t(`${total} files selected · ${confirmed} confirmed · ${pending} pending`,
-        `Выбрано файлов · ${total}. Подтверждено · ${confirmed}. Осталось · ${pending}.`)
+        `Файлов ${total} · Подтверждено ${confirmed} · Осталось ${pending}`)
 }
 
 const exportFilePlural = new Intl.PluralRules('ru')
@@ -1420,6 +1602,7 @@ class ExportProgressModal extends Modal {
     private readonly requestStop: () => void
     private stage?: HTMLElement
     private counts?: HTMLElement
+    private pending?: HTMLElement
     private percentage?: HTMLElement
     private bar?: HTMLProgressElement
     private stop?: HTMLButtonElement
@@ -1437,14 +1620,17 @@ class ExportProgressModal extends Modal {
         this.modalEl.classList.add('rudonium-export-progress')
         this.titleEl.setText(t('Export cards', 'Экспорт карточек'))
         const summary = this.contentEl.createDiv({ cls: 'rudonium-progress-summary' })
-        this.counts = summary.createEl('strong')
-        this.percentage = summary.createEl('span', { attr: { 'aria-hidden': 'true' } })
+        this.stage = summary.createEl('strong', { cls: 'rudonium-progress-stage', attr: { role: 'status' } })
+        this.percentage = summary.createSpan({ attr: { 'aria-hidden': 'true' } })
         this.bar = this.contentEl.createEl('progress', { cls: 'rudonium-progress-track', attr: { 'aria-label': t('Confirmed files', 'Подтверждённые файлы') } })
-        this.stage = this.contentEl.createEl('p', { cls: 'rudonium-progress-stage', attr: { role: 'status' } })
+        const counters = this.contentEl.createDiv({ cls: 'rudonium-progress-summary rudonium-progress-counts' })
+        this.counts = counters.createSpan()
+        this.pending = counters.createSpan()
         this.contentEl.createEl('p', { cls: 'rudonium-progress-hint', text: t('You can hide this window. Export will continue.', 'Можно скрыть окно. Экспорт продолжится.') })
         const footer = this.contentEl.createDiv({ cls: 'modal-button-container' })
         footer.classList.add('rudonium-wrap-controls')
-        this.stop = footer.createEl('button', { text: t('Stop After Current Batch', 'Остановить после текущего пакета') })
+        this.stop = footer.createEl('button', { text: t('Stop After Current Batch', 'Остановить после текущего пакета'),
+            cls: 'rudonium-export-stop', attr: { type: 'button' } })
         this.stop.onclick = () => {
             if (this.stopping) return
             this.stopping = true
@@ -1457,7 +1643,7 @@ class ExportProgressModal extends Modal {
     }
 
     onClose(): void {
-        this.stage = this.counts = this.percentage = this.bar = this.stop = undefined
+        this.stage = this.counts = this.pending = this.percentage = this.bar = this.stop = undefined
         this.contentEl.empty()
     }
 
@@ -1472,7 +1658,8 @@ class ExportProgressModal extends Modal {
         this.percentage?.setText(total > 0 ? Math.round(100 * confirmed / total) + ' %' : '')
         const current = this.stopping ? this.t('Stopping after the current batch is verified.',
             'Экспорт остановится после проверки текущего пакета.') : stage
-        this.stage?.setText([current, total > 0 ? this.t(`${pending} pending`, `Осталось: ${pending}`) : ''].filter(Boolean).join(' · '))
+        this.stage?.setText(current)
+        this.pending?.setText(total > 0 ? this.t(`${pending} pending`, `Осталось ${pending}`) : '')
         if (this.bar) {
             this.bar.setAttribute('aria-valuetext', caption)
             if (total > 0) {

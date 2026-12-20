@@ -227,7 +227,7 @@ test("the real two-way field mapper excludes composed Front/Back and keeps a sha
     const bidirectional = readFileSync(overlay.file("bidirectional-sync.ts"), "utf8") + "\nexport { readLocalCard }\n";
     const production = await load(["anki", "bidirectional-sync", "bidirectional-markdown", "card-format-presets"], {
         mergeTags: (...groups) => groups.flat(), normalizeSyncTags: tags => tags, portableCardExportRule: () => undefined,
-    }, { anki: "", "bidirectional-sync": bidirectional });
+    }, { anki: "export function invoke() { throw Error('Unexpected Anki call from field mapping test') }", "bidirectional-sync": bidirectional });
     const block = { id: 42, model: "Basic", front: "Question", back: "Answer", end: 0,
         explicitFields: new Map([["Front", {}], ["Back", {}], ["Source", {}]]), extra: { Source: "Chapter" } };
     const fields = { Front: "Question", Back: "Answer", Source: "Chapter" };

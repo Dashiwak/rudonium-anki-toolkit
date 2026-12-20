@@ -61,8 +61,8 @@ test("opening or repeating the read-only audit only suggests the check; the expl
     await settle();
     assert.equal(control("Проверить карточки без ID"), undefined);
     unlinked = 4;
-    assert.ok(control("Проверить повторно"), current().map(el => el.text).filter(Boolean).join(" | "));
-    control("Проверить повторно").onclick();
+    assert.ok(control("Проверить снова"), current().map(el => el.text).filter(Boolean).join(" | "));
+    control("Проверить снова").onclick();
     await settle();
     assert.equal(scans.length, 0, "Audit must not start a matching pass");
     assert.ok(control("Проверить карточки без ID"), current().map(el => el.text).join(" | "));
@@ -70,9 +70,12 @@ test("opening or repeating the read-only audit only suggests the check; the expl
     await settle();
     assert.deepEqual(scans, [{ deck: "Knowledge", profile: "Original", scopeSignature: "work-folder" }]);
     assert.equal(control("Восстановить выбранные ID").disabled, true);
+    const groups = current().filter(el => el.tag === "details" && ["Можно восстановить", "Нужна ручная проверка"].includes(el.children[0]?.children[0]?.text));
+    assert.deepEqual(groups.map(el => [el.children[0].children[1].text, el.open]), [["2", true], ["1", false]]);
     const boxes = current().filter(el => el.tag === "input");
     assert.equal(boxes.length, 2); assert.ok(boxes.every(box => !box.checked));
     boxes[1].checked = true; boxes[1].onchange();
+    assert.ok(current().some(el => el.text === "Выбрано 1 из 2"));
     assert.equal(control("Восстановить выбранные ID").disabled, false);
     control("Восстановить выбранные ID").onclick();
     await settle();
@@ -96,7 +99,7 @@ test("the export notice opens only the requested repair after rechecking its pro
         open() { modal = this; this.onOpen(); }
         close() { this.releaseReview(); }
     }
-    const host = { AbortController, ReviewModal, waitForFastScanIdle: async () => {}, installModalLayout() {},
+    const host = { AbortController, ReviewModal, setIcon() {}, waitForFastScanIdle: async () => {}, installModalLayout() {},
         uiFor: () => en => en, hasAuditAttachmentSources: () => false, auditCardRows: () => [], syncAuditDeckKey: x => x,
         auditPluginSync: async (_plugin, _progress, _signal, scope, signature, target) => {
             checks.push([scope.deck, signature, target.profile]);

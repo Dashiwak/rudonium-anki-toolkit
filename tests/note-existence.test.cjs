@@ -232,6 +232,7 @@ test('one unreadable Anki note can be skipped independently of Anki-only notes; 
     }, {}, {createFragment: () => {
         const elements = []
         const root = {elements, createEl(tag, props) { elements.push({tag, text: props?.text}); return root },
+            createSpan(props) { return this.createEl('span', props) },
             createDiv(props) { return this.createEl('div', props) }}
         return root
     }})
@@ -254,4 +255,23 @@ test('one unreadable Anki note can be skipped independently of Anki-only notes; 
     assert.equal(warnings.length, 1)
     assert.ok(warnings[0].elements.some(el => el.text?.startsWith('Sync stopped before writing.')))
     assert.ok(!warnings[0].elements.some(el => el.tag === 'button'))
+})
+
+test('closing the Anki-only prompt before a scan reports cancellation once and never skips the item', async () => {
+    const seen = []
+    const modules = await load(['sync-audit-ui'], {
+        ReviewModal: class {}, uiFor: () => english, syncScopeSignature: () => 'vault-profile',
+        requireExpectedAnkiProfile: async () => 'A',
+        readSyncSourceCandidates: async () => ({deck:'Deck', ankiOnly:[{id:2,metadataAvailable:true,markers:['vault-link']}],
+            ankiErrors:[],vaultInventoryComplete:true,ankiInventoryComplete:true}),
+        showSyncIssueDecision: async (_app, card, _t, actions) => {
+            assert.equal(card.issue.id,2)
+            actions.onCancelByClose('Sync cancelled.')
+            return 'cancel'
+        },
+        Notice: class { constructor(message) {seen.push(message)} },
+    })
+    const plugin = {app:{},settings:{Defaults:{Deck:'Deck'}}}
+    assert.equal(await modules['sync-audit-ui'].checkAnkiOnlyBeforeSync(plugin,false,()=>assert.fail('never skip')),false)
+    assert.deepEqual(seen,['Sync cancelled.'])
 })

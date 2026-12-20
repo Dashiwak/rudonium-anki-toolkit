@@ -140,7 +140,7 @@ class AuditRepairModal extends ReviewModal {
         const profile = this.result.ankiProfile
         const desc = profile && 'active' in profile ? t(`Deck ${this.result.deck} · Profile ${profile.active}`,
             `Колода «${this.result.deck}» · Профиль «${profile.active}»`) : this.result.deck
-        this.contentEl.createEl('p', { text: desc }).classList.add('rudonium-wrap-anywhere')
+        this.contentEl.createDiv({ text: desc, cls: ['rudonium-audit-context', 'rudonium-wrap-anywhere'] })
     }
 
     private buttons(parent: HTMLElement = this.contentEl): HTMLElement {
@@ -355,11 +355,12 @@ class AuditRepairModal extends ReviewModal {
 
     private detail(row: AuditRepairRow): void {
         const t = this.t
-        const details = this.contentEl.createEl('section')
-        const heading = details.createEl('h3', { text: `ID ${row.id}`, attr: { tabindex: '-1' } })
+        const details = this.contentEl.createEl('section', { cls: 'rudonium-match-detail' })
+        const identity = details.createDiv({ cls: 'rudonium-audit-line' })
+        const heading = identity.createEl('h3', { text: `ID ${row.id}`, attr: { tabindex: '-1' } })
         this.focusTargets.set('record', heading)
         this.focusTargets.set(`row-${row.id}`, this.focusTargets.get(`row-${row.id}`) ?? heading)
-        if (row.source) details.createEl('small', { text: location(row, t) }).classList.add('rudonium-wrap-anywhere')
+        if (row.source) identity.createEl('small', { text: location(row, t), cls: 'rudonium-audit-meta' }).classList.add('rudonium-wrap-anywhere')
         if (row.source?.wholePage) details.createEl('p', { text: t('This card uses the whole page. Edit its text in Obsidian.',
             'Карточка занимает всю страницу. Изменить её текст можно в Obsidian.') })
         if (row.issue) details.createEl('p', { text: row.issue, attr: { role: 'status' } }).classList.add('rudonium-wrap-anywhere')
@@ -387,6 +388,14 @@ class AuditRepairModal extends ReviewModal {
                 finally { ankiButton.disabled = false }
             }
         }
+        if (source || chosen) {
+            const pairs = details.createDiv({ cls: 'rudonium-audit-repair-pairs' })
+            if (source) this.fieldPanel(pairs, 'Obsidian', source.firstField, source.fields)
+            else this.emptyPanel(pairs, 'Obsidian')
+            if (chosen) this.fieldPanel(pairs, `Anki · ID ${chosen.id}`, chosen.firstField, chosen.fields)
+                .classList.add('rudonium-selected-match')
+            else this.emptyPanel(pairs, 'Anki')
+        }
         if (source && !row.issue) {
             const status = details.createEl('p', { attr: { role: 'status' } })
             status.classList.add('rudonium-audit-repair-status')
@@ -398,7 +407,7 @@ class AuditRepairModal extends ReviewModal {
         }
         if (row.candidates.length > 1 || row.candidates.length === 1 && (!chosen?.eligible || this.candidates.has(row.id))) {
             const name = t(`Anki note for ID ${row.id}`, `Запись Anki для ID ${row.id}`)
-            const label = details.createEl('label', { text: name })
+            const label = details.createEl('label', { text: name, cls: 'rudonium-review-selector' })
             const choice = label.createEl('select', { attr: { 'aria-label': name } })
             this.focusTargets.set('candidate', choice)
             choice.classList.add('rudonium-max-full-width')
@@ -418,14 +427,6 @@ class AuditRepairModal extends ReviewModal {
             details.createEl('p', { text: fields.length ? t(`Different fields · ${fields.join(', ')}`, `Различаются поля · ${fields.join(', ')}`)
                 : t('All compared fields match.', 'Все сравниваемые поля совпадают.') }).classList.add('rudonium-wrap-anywhere')
         }
-        if (source || chosen) {
-            const pairs = details.createDiv()
-            pairs.classList.add('rudonium-audit-repair-pairs')
-            if (source) this.fieldPanel(pairs, 'Obsidian', source.firstField, source.fields)
-            else this.emptyPanel(pairs, 'Obsidian')
-            if (chosen) this.fieldPanel(pairs, `Anki · ID ${chosen.id}`, chosen.firstField, chosen.fields)
-            else this.emptyPanel(pairs, 'Anki')
-        }
     }
 
     private emptyPanel(parent: HTMLElement, system: string): void {
@@ -434,7 +435,7 @@ class AuditRepairModal extends ReviewModal {
         pane.createEl('p', { text: this.t('No record selected.', 'Запись не выбрана.') })
     }
 
-    private fieldPanel(parent: HTMLElement, system: string, first: string, fields: Readonly<Record<string, string>>): void {
+    private fieldPanel(parent: HTMLElement, system: string, first: string, fields: Readonly<Record<string, string>>): HTMLElement {
         const t = this.t
         const pane = parent.createDiv()
         pane.classList.add('rudonium-audit-repair-pane')
@@ -449,6 +450,7 @@ class AuditRepairModal extends ReviewModal {
             const text = fieldText(value) || value
             list.createEl('dd', { text: text.length > 4000 ? `${text.slice(0, 4000)}…` : text })
         }
+        return pane
     }
 
     private actionFooter(rows: readonly AuditRepairRow[]): void {
@@ -518,7 +520,7 @@ class AuditRepairModal extends ReviewModal {
             }
         })
         const footer = this.buttons()
-        const button = footer.createEl('button', { text: t('Confirm Action', 'Подтвердить действие'), cls: action === 'replace-id' ? 'mod-cta' : 'mod-warning' })
+        const button = footer.createEl('button', { text: t('Confirm Action', 'Подтвердить действие'), cls: action === 'replace-id' ? 'mod-cta' : 'rudonium-caution-action' })
         button.onclick = () => { button.disabled = true; void this.apply(action, rows) }
         this.exitButton(t('Back to Records', 'Назад к записям'), footer).focus()
     }

@@ -10,13 +10,13 @@ import { pageYamlClaims } from './page-frontmatter'
 import { parseAnkiIdMarker } from './anki-id-marker'
 import { findIdMarkers } from './duplicate-markers'
 import { indexVaultIds } from './vault-id-index'
-import { explicitNotePattern } from './card-format-presets'
+import { explicitNotePattern, type SeparatorRepair } from './card-format-presets'
 import { escapeRegex } from './constants'
 import { parsePortableMarkdown } from './portable-parser'
 import { editorPreviewMetadata } from './card-preview-metadata'
 import { scanProfileFreeSettings } from './sync-profiles'
 import { settingToData } from './setting-to-data'
-import { exportCardSourceDigest, inspectLinkedSeparators, tableMarkerTokens } from './card-export-diagnostics'
+import { exportCardSourceDigest, inspectLinkedSeparators, suggestSeparatorSpacing, tableMarkerTokens } from './card-export-diagnostics'
 import { sameEditorText } from './markdown-pipeline'
 import { DuplicatePreflight } from './duplicate-preflight'
 import { invoke, updateNoteFields } from './anki'
@@ -59,6 +59,8 @@ export interface SyncIssueRepairRequest {
     restore?: (profile: string, onRestored: () => void, signal: AbortSignal, onDismissed: () => void, parent?: ReviewModal, edits?: AnkiRestoreEdits) => void
     onMarkerRemoved?: (path: string, id: number) => void
     checkScope?: () => void
+    /** Last synchronous check, only before an actual write (never after our own modify event). */
+    beforeWrite?: () => void
     withWriteLock?: (run: () => Promise<void>) => Promise<void>
 }
 
@@ -71,6 +73,7 @@ interface RepairBlock {
     wholeCard: boolean
     standaloneMarker?: boolean
     markerRemoval?: string
+    spacing?: SeparatorRepair
     remove?: boolean
 }
 
@@ -360,6 +363,32 @@ export async function readRepairDraft(plugin: MyPlugin, request: SyncIssueRepair
             (!request.fields?.length || request.fields.includes(name)))
         notes.push({ id, original, fields: new Map(fields) })
     }
+    if (parsedSettings && request.kind === 'format' && request.id !== undefined) {
+        const id = request.id
+        const model = snapshots.get(id)?.modelName
+        const expression = model && parsedSettings.custom_regexps?.[model]
+        if (expression) for (const file of files) {
+            const markers = findIdMarkers(file.original, syntax)
+            if (markers.filter(marker => marker.id === id).length !== 1) continue
+            for (const block of file.blocks) {
+                const firstLine = block.value.split(/\r?\n/u, 1)[0]
+                try {
+                    const spacing = await suggestSeparatorSpacing(firstLine, expression, {signal})
+                    if (!spacing) continue
+                    const proposed = file.original.slice(0, block.start) + spacing.after + file.original.slice(block.start + firstLine.length)
+                    const parsed = await parsePortableMarkdown(plugin.app, parsedSettings, file.file, proposed, markers.map(marker => marker.id), {
+                        preview: true, trackRanges: true, syntax, noteTypes: new Set(Object.keys(plugin.fields_dict)),
+                        metadata: editorPreviewMetadata(proposed, plugin.app.metadataCache.getCache(file.path)),
+                    })
+                    const linked = parsed.previewCandidates?.filter(card => card.identifier === id) ?? []
+                    if (linked.length === 1 && linked[0].note.modelName === model && linked[0].start === block.start) block.spacing = spacing
+                } catch (error) {
+                    if (signal?.aborted) throw error
+                    // A preview which cannot be verified must not replace the original manual repair workspace.
+                }
+            }
+        }
+    }
     const missing: number[] = request.kind === 'obsidianOnly' && request.id !== undefined ? [request.id] : []
     const unavailable: number[] = []
     const unverified: number[] = []
@@ -514,6 +543,7 @@ export async function saveRepairDraft(plugin: MyPlugin, request: SyncIssueRepair
         await guard()
         const result = await withAnkiWriteDeadline(plugin.app, () => {
             checkAbort()
+            request.beforeWrite?.()
             return invoke(current.action.action, current.action.params)
         }, 'Update Anki fields')
         await guard()
@@ -529,6 +559,7 @@ export async function saveRepairDraft(plugin: MyPlugin, request: SyncIssueRepair
             checkAbort()
             if (current !== before || item.file.path !== item.path || plugin.app.vault.getAbstractFileByPath(item.path) !== item.file) throw moved(plugin, item.path)
             verifyEditors(plugin, item.path, current)
+            request.beforeWrite?.()
             return after
         })
         draft.appliedFiles.set(item.path, after)

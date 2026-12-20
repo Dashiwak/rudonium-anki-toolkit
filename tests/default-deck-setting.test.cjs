@@ -35,12 +35,29 @@ async function settings({ offline = false, russian = false } = {}) {
             if (pinned && pinned !== host.profile) throw new AnkiProfileError('mismatch')
             return host.profile
         }, expectedAnkiProfile: () => undefined,
-        readSyncAuditDeckNames: async () => host.decks })
-    m['default-deck-setting'].installDefaultDeckSetting(new Element(), plugin)
+        readSyncAuditDeckNames: async () => host.readDecks ? host.readDecks() : host.decks })
+    const reload = m['default-deck-setting'].installDefaultDeckSetting(new Element(), plugin)
     await settle()
     const [list, refresh] = row.controlEl.children
-    return { list, refresh, status: row.descEl.children[0], plugin, host }
+    return { list, refresh, status: row.descEl.children[0], plugin, host, reload }
 }
+
+test('a late read of the previous profile cannot replace new deck choices or its connection status', async () => {
+    const { host, list, status, reload } = await settings()
+    let finish
+    host.readDecks = () => new Promise(resolve => { finish = resolve })
+    const stale = reload()
+    await settle()
+    host.profile = 'B'
+    host.readDecks = () => ['Languages', 'Former deck']
+    await reload()
+    finish(['Obsolete'])
+    await stale
+    assert.equal(list.disabled, false)
+    assert.equal(status.text, '')
+    assert.deepEqual(list.children.map(option => option.value), ['Former deck', 'Languages'])
+    assert.deepEqual(host.saves, [])
+})
 
 test('default deck keeps saved/offline values and then saves exact nested Anki deck names', async () => {
     const { list, refresh, status, plugin, host } = await settings({ offline: true, russian: true })

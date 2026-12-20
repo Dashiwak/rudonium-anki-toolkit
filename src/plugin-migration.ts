@@ -237,7 +237,7 @@ async function inspectMigration(context: MigrationContext): Promise<MigrationPla
         const manifest = await readJson(context, path.join(origin, 'manifest.json'))
         if (object(manifest) && manifest.id === sourceId) {
             if (typeof manifest.name === 'string' && manifest.name.trim() && manifest.name.length <= 100 &&
-                !/[\u0000-\u001f\u007f]/u.test(manifest.name)) sourceLabel = manifest.name.trim()
+                !Array.from(manifest.name).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) sourceLabel = manifest.name.trim()
             if (typeof manifest.version === 'string' && manifest.version.length <= 80 && pluginVersion.test(manifest.version)) sourceLabel += ' ' + manifest.version
         }
     } catch {
@@ -380,14 +380,16 @@ class MigrationModal extends Modal {
     private page = 0
 
     /** Replace the commands on each transition. Detached controls cannot restart an earlier step. */
-    private screen(title: string, message: string, kind: 'status' | 'alert' | 'success' = 'status') {
+    private screen(title: string, message: string, kind: 'status' | 'alert' | 'success' | 'resume' = 'status') {
         const { contentEl, titleEl } = this
         const current = ++this.page
         titleEl.setText(title)
         contentEl.empty()
-        const row = contentEl.createDiv({ cls: kind === 'success' ? 'rudonium-status-row' : undefined,
+        const row = contentEl.createDiv({ cls: kind === 'success' ? ['rudonium-status-row', 'rudonium-migration-summary'] : 'rudonium-migration-summary',
             attr: { role: kind === 'alert' ? 'alert' : 'status' } })
         if (kind === 'success') addStatusIcon(row, 'success')
+        if (kind === 'resume') row.createEl('strong', { cls: 'rudonium-resume-title', text: this.context.t(
+            'Migration paused. Verified files will be kept.', 'Перенос прерван. Проверенные файлы сохранятся.') })
         const status = row.createDiv({ text: message, cls: kind === 'alert' ? 'rudonium-text-error' : 'rudonium-status-text' })
         const footer = contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         const button = (label: string, run: () => void, primary = false, close = false) => {
@@ -421,7 +423,8 @@ class MigrationModal extends Modal {
             ? t(`Resume copying settings from ${source}?`, `Продолжить копирование настроек из плагина ${source}?`)
             : t(`Copy settings from ${source}?`, `Скопировать настройки из плагина ${source}?`),
         t(`Rudonium will use the card syntax, field mappings and sync data saved by ${source}. Existing cards will keep their Anki IDs.`,
-            `Rudonium сможет использовать синтаксис карточек, привязки полей и данные синхронизации, сохранённые в ${source}. У существующих карточек сохранятся ID Anki.`))
+            `Rudonium сможет использовать синтаксис карточек, привязки полей и данные синхронизации, сохранённые в ${source}. У существующих карточек сохранятся ID Anki.`),
+        plan.interrupted ? 'resume' : 'status')
         view.button(plan.interrupted ? t('Resume migration', 'Продолжить перенос') : t('Copy settings', 'Скопировать настройки'),
             () => { void this.applySettings(plan, true) }, true)
         if (!plan.interrupted) view.button(t('Start with defaults', 'Начать с настройками по умолчанию'), () => { void this.applySettings(plan, false) })
@@ -536,11 +539,11 @@ export async function pauseForMigration(plugin: Plugin, start: (migrationClosed?
         }
         const reopen = async () => { if (!modal?.busy) await refresh().catch(report) }
         const migrationRibbon = plugin.addRibbonIcon('arrow-right-left', context.t('Switch to Rudonium', 'Перейти на Rudonium'), reopen)
-        migrationRibbon.classList.add('rudonium-ribbon-action')
+        migrationRibbon.classList.add('rudonium-ribbon-action', 'rudonium-migration-ribbon')
         plugin.addCommand({ id: 'review-legacy-migration', name: context.t('Review migration', 'Проверить перенос настроек'),
             checkCallback: checking => {
                 if (context.isStopped() || started || modal?.busy) return false
-                if (!checking) reopen()
+                if (!checking) void reopen()
                 return true
             } })
         review(first)

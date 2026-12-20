@@ -6,6 +6,7 @@
  * Сверяет вложения исходных заметок с данными Anki в рамках аудита. Проверяйте принадлежность
  * выбранной колоде, когда одна ссылка на вложение встречается в нескольких местах.
  */
+import { isAudioFile } from './audio-utils'
 import { TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import * as AnkiConnect from './anki'
@@ -28,6 +29,7 @@ export interface AuditAttachmentIssue {
     name: string
     sources: readonly string[]
     locations?: readonly string[]
+    audioInAnki?: string
 }
 
 export interface AuditAttachmentReport {
@@ -53,6 +55,10 @@ export function attachmentDeckMembers(result: SyncAuditResult): ReadonlySet<numb
 
 export function rememberAuditAttachmentSources(result: SyncAuditResult, sources: readonly AuditAttachmentSource[]): void {
     if (sources.length) rememberedSources.set(result, sources)
+}
+
+export function auditHasAudio(result: SyncAuditResult): boolean {
+    return rememberedSources.get(result)?.some(source=>source.links.some(link=>isAudioFile(link))) ?? false
 }
 
 export function hasAuditAttachmentSources(result: SyncAuditResult): boolean {
@@ -146,6 +152,15 @@ export async function auditAttachmentPresence(app: App, result: SyncAuditResult,
                     : !copies.has(name) ? 'different-anki-name' : undefined
                 if (kind) issues.push({ kind, name, sources: [...notes], locations })
             }
+        }
+        for (const issue of issues) {
+            if (issue.kind !== 'missing-local' || !isAudioFile(issue.name)) continue
+            const source = attachments.find(candidate=>candidate.path===issue.sources[0])
+            const name = media.localMediaName(issue.name)
+            if (!source || !name) continue
+            const exact = aliasForLink(source, issue.name, name)
+            const copies = found.get(filenameKey(exact))
+            if (copies?.size === 1 && copies.has(exact)) issue.audioInAnki = exact
         }
         return { issues, profile, namesChecked: remote.size }
     } catch (error) {

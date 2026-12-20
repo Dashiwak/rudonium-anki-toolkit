@@ -18,7 +18,7 @@ Configure a format for an Anki note type in **Note type rules**. The first two c
 
 ## Standard regular expressions
 
-Open **Card format** and choose a template that matches your notes. Captures fill the Anki fields in their configured order. Knowledge requires a question and answer. If the note type has extra fields, the third takes `R`, the fourth takes the question language after `F=`, and the fifth takes the answer language after `B=`. You can omit any of those markers in Markdown. Both three-field templates require at least three Anki fields. Each tab-separated sample uses a literal Tab between fields.
+Select **Card format → Regular expression**. Pick a **Template** or choose **No template** to enter your own pattern. Captures fill the Anki fields in their configured order. Knowledge requires a question and answer. If the note type has extra fields, the third takes `R`, the fourth takes the question language after `F=`, and the fifth takes the answer language after `B=`. You can omit any of those markers in Markdown. Both three-field templates require at least three Anki fields. Each tab-separated sample uses a literal Tab between fields.
 
 **Knowledge · R, F=, B=**
 
@@ -101,7 +101,7 @@ After the first export, Rudonium writes a separate `ID: …` line under each que
 
 ## Build a rule from a separator
 
-In **Quick Start** or **Note type rules**, choose **Add note type** or **Edit** beside a configured type. In the footer, open **Regular expression wizard**, choose the number of fields, enter a literal separator and try one Markdown line. For example, a four-field vocabulary note can use a colon:
+In **Quick Start** or **Note type rules**, choose **Add rule → Card format → Regular expression** or **Edit** beside an existing regular-expression rule. In the footer, open **Regular expression wizard**, choose the number of fields, enter a literal separator and try one Markdown line. For example, a four-field vocabulary note can use a colon:
 
 ```markdown
 Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? : Khokhloma : Russian folk art : en_US
@@ -154,13 +154,13 @@ On a linked block the extra fields use these names to sync with Anki. [How chang
 
 ### Previously saved Knowledge rules
 
-Existing Knowledge rules from 0.16.7 continue to work. They open as **Custom regular expression** in the editor. The Anki model name and existing linked IDs are preserved. Write each card on its own line. Ordinary instruction text and examples in Markdown code are skipped. The new rule applies to files in the selected scope on the next export or sync.
+Existing Knowledge rules from 0.16.7 continue to work. They open as **Regular expression**, then **Template → No template** in the editor. The Anki model name and existing linked IDs are preserved. Write each card on its own line. Ordinary instruction text and examples in Markdown code are skipped. The new rule applies to files in the selected scope on the next export or sync.
 
 ```markdown
 - When did the Rax cable car open? :: In 1926.
 ```
 
-If the rule requires spaces around `::`, a linked line such as `- Question:: Answer :: R` with its ID on the next line produces format error 5. Choose **Correct card format…**, insert the missing space so the line reads `- Question :: Answer :: R`, and keep the ID line and date. The next check recognizes the record by its existing ID.
+If the rule requires spaces around `::`, a linked line such as `- Question:: Answer :: R` with its ID on the next line produces format error 5. Choose **Fix format**, insert the missing space so the line reads `- Question :: Answer :: R`, and keep the ID line and date. The next check recognizes the record by its existing ID.
 
 ### RemNote
 

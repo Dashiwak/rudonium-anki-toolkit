@@ -54,6 +54,8 @@ export interface SyncHistoryChange {
     noteId?: number
     profile?: string
     title?: string
+    firstField?: string
+    audioPath?: string
     fields?: readonly SyncHistoryField[]
     detail?: string
 }
@@ -67,7 +69,7 @@ export interface SyncHistoryRow extends SyncHistoryChange {
 }
 
 export function historyResult(row: SyncHistoryChange): 'success' | 'error' | 'skip' | 'unknown' | 'check' | 'conflict' {
-    if (row.issueKind === 'collision' && row.action === 'error') return 'conflict'
+    if (row.issueKind === 'collision' && (row.action === 'error' || row.action === 'skip')) return 'conflict'
     switch (row.action) {
         case 'error': case 'skip': case 'unknown': case 'check': return row.action
         default: return 'success'
@@ -116,7 +118,43 @@ function clip(value: string, limit: number): string {
     return prefix.replace(/[\uD800-\uDBFF]$/u, '') + '…'
 }
 
-function snapshot(change: SyncHistoryChange, at: string): SyncHistoryRow {
+/** A short, non-identifying display label. Never use this for lookup, deduplication
+ * or undo. Bound the raw input as well as the visible output for very large notes. */
+const firstFieldLimit = 100
+const Segmenter = (Intl as typeof Intl & {
+    Segmenter?: new () => { segment: (value: string) => Iterable<{ segment: string }> }
+}).Segmenter
+const segmenter = Segmenter ? new Segmenter() : undefined
+export function historyFirstField(value?: string): string | undefined {
+    if (!value || typeof value !== 'string') return undefined
+    // The raw budget can cut through a surrogate pair or a hidden comment.
+    const text = value.slice(0, 8192).replace(/[\uD800-\uDBFF]$/u, '')
+        .replace(/<!--[\s\S]*?(?:-->|$)|<[^<>]*>|!\[\[[^\]\n]+\]\]|\[sound:[^\]\n]*\]|!\[[^\]\n]*\]\([^()\n]+\)/giu, ' ')
+        .replace(/\[\[([^\[\]\n]*?)\]\]/gu, (_, target: string) => target.split('|').pop() ?? '')
+        .replace(/\[([^\[\]\n]+)\]\([^()\n]+\)/gu, '$1')
+        .replace(/\{\{c\d+::([^{}]*?)\}\}/giu, (_, body: string) => body.split('::', 1)[0])
+        .replace(/&(?:nbsp|amp|lt|gt|quot|apos|#39);/gu, code => ({
+            '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&#39;': "'",
+        })[code])
+        .replace(/(\*\*|__|`|~~)(.+?)\1/gu, '$2')
+        .replace(/[\s\u0000-\u001f\u007f]+/gu, ' ').trim()
+    if (!text) return undefined
+    if (text.length <= firstFieldLimit && value.length <= 8192) return text
+    const chars = Array.from(text)
+    if (chars.length <= firstFieldLimit && value.length <= 8192) return text
+    let prefix = ''
+    if (segmenter) {
+        let length = 0
+        for (const { segment } of segmenter.segment(text)) {
+            length += Array.from(segment).length
+            if (length >= firstFieldLimit) break
+            prefix += segment
+        }
+    } else prefix = chars.slice(0, firstFieldLimit - 1).join('')
+    return prefix.trimEnd() + '…'
+}
+
+function snapshot(change: SyncHistoryChange, at: string, saveFirst: boolean): SyncHistoryRow {
     const fields = change.fields?.slice(0, fieldLimit).map(({ name, before, after }) => ({
         name: clip(name, 256),
         before: before === undefined ? undefined : clip(before, 2048),
@@ -136,6 +174,8 @@ function snapshot(change: SyncHistoryChange, at: string): SyncHistoryRow {
         path: clip(change.path, 2048), noteId: Number.isSafeInteger(change.noteId) && change.noteId > 0 ? change.noteId : undefined,
         profile: change.profile && clip(change.profile, 256),
         title: change.title && clip(change.title, 256),
+        firstField: saveFirst ? historyFirstField(change.firstField) : undefined,
+        audioPath: change.audioPath && change.audioPath.length <= 2048 ? change.audioPath : undefined,
         detail: change.detail && clip(change.detail, 1024),
         fields, omittedFields: change.fields && change.fields.length > fieldLimit ? change.fields.length - fieldLimit : undefined,
     }
@@ -178,7 +218,7 @@ function validRow(raw: unknown): raw is SyncHistoryRow {
         optional(row.operationId) && (row.undo === undefined || validUndo(row.undo)) &&
         (row.undoState === undefined || row.undoState === 'pending' || row.undoState === 'done') &&
         (row.issueKind === undefined || Object.hasOwn(issueKinds, row.issueKind)) &&
-        optional(row.profile) && optional(row.title) && optional(row.detail) &&
+        optional(row.profile) && optional(row.title) && optional(row.firstField) && optional(row.audioPath) && optional(row.detail) &&
         (row.noteId === undefined || Number.isSafeInteger(row.noteId) && row.noteId > 0) &&
         (row.omittedFields === undefined || Number.isSafeInteger(row.omittedFields) && row.omittedFields > 0) &&
         (row.fields === undefined || Array.isArray(row.fields) && row.fields.length <= fieldLimit &&
@@ -214,7 +254,7 @@ function trim(rows: SyncHistoryRow[], limit: number): SyncHistoryRow[] {
     const summaries = selected.map(row => {
         const { fields, undo, omittedFields, ...core } = row
         return { ...core, title: core.title && clip(core.title, 100), path: clip(core.path, 256),
-            detail: undefined, compact: true }
+            detail: undefined, audioPath: undefined, compact: true }
     })
     const size = (row: SyncHistoryRow) => encoder.encode(JSON.stringify(row)).length + 1
     let available = Math.max(byteBudget, limit * 1024) - 128 - summaries.reduce((sum, row) => sum + size(row), 0)
@@ -287,7 +327,7 @@ export function recordSyncChanges(plugin: MyPlugin, changes: readonly SyncHistor
     if (!syncHistoryEnabled(plugin) || !changes.length) return Promise.resolve()
     const at = new Date().toISOString()
     const limit = historyRetention(plugin)
-    const rows = changes.slice(-limit).map(change => snapshot(change, at))
+    const rows = changes.slice(-limit).map(change => snapshot(change, at, plugin.settings.SYNC_HISTORY_SAVE_FIRST !== false))
     const pending = batches.get(plugin)
     if (pending) {
         pending.rows = pending.rows.slice(Math.max(0, pending.rows.length + rows.length - limit)).concat(rows)
@@ -328,9 +368,52 @@ function displayHistoryRow(row: SyncHistoryRow): SyncHistoryRow {
     return normalized === detail ? row : { ...row, detail: normalized }
 }
 
+// Display numbers are relative to the current list. Keep the receipt and original
+// position separately so a stale dialog cannot delete a newer entry by number.
+const seenRows = new WeakMap<SyncHistoryRow, { revision: number; index: number; original: SyncHistoryRow }>()
+
 export function readSyncChanges(plugin: MyPlugin): Promise<SyncHistoryRow[]> {
     batches.delete(plugin)
-    return inOrder(plugin, async () => (await load(plugin)).rows.slice(-historyRetention(plugin)).reverse().map(displayHistoryRow))
+    return inOrder(plugin, async () => {
+        const { rows, revision } = await load(plugin)
+        return rows.slice(-historyRetention(plugin)).reverse().map((original, offset) => {
+            const row = displayHistoryRow({ ...original })
+            seenRows.set(row, { revision, index: rows.length - 1 - offset, original })
+            return row
+        })
+    })
+}
+
+/** Only delete selected, unchanged journal entries. Legacy rows have no operation
+ * IDs, so a new revision invalidates their selection. No vault notes are changed. */
+export function deleteSyncChanges(plugin: MyPlugin, selection: readonly SyncHistoryRow[]): Promise<number> {
+    batches.delete(plugin)
+    const targets = new Set(selection)
+    return inOrder(plugin, async () => {
+        if (!targets.size) return 0
+        const previous = await load(plugin)
+        const start = Math.max(0, previous.rows.length - historyRetention(plugin))
+        const ids = new Map<string, number>()
+        previous.rows.forEach(({ operationId }, index) => {
+            if (operationId) ids.set(operationId, ids.has(operationId) ? -1 : index)
+        })
+        const indices = new Set<number>()
+        for (const target of targets) {
+            const ref = seenRows.get(target)
+            const id = ref?.original.operationId
+            const index = id ? ids.get(id) : ref?.revision === previous.revision ? ref.index : undefined
+            if (!ref || index === undefined || index < start || indices.has(index) ||
+                JSON.stringify(previous.rows[index]) !== JSON.stringify(ref.original)) {
+                throw new Error('History changed. Refresh the list. / Журнал изменился. Обновите список.')
+            }
+            indices.add(index)
+        }
+        const retained = previous.rows.filter((row, i) => i >= start && !indices.has(i))
+        const updated = await saveRows(plugin, previous, retained)
+        // Retire the other slot after committing, so recovery cannot resurrect removed rows.
+        await saveRows(plugin, updated, retained)
+        return indices.size
+    })
 }
 
 export function clearSyncChanges(plugin: MyPlugin): Promise<void> {

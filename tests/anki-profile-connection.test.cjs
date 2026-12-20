@@ -9,11 +9,14 @@ class Element {
         this.text = options.text ?? ''
         this.children = []
         this.value = options.value ?? ''
+        this.attrs = { ...options.attr }
+        this.isConnected = true
         const classes = new Set()
         this.classList = { add: (...names) => names.forEach(name => classes.add(name)), contains: name => classes.has(name),
             toggle: (name, state) => state ? classes.add(name) : classes.delete(name) }
     }
     createDiv(options) { return this.createEl('div', options) }
+    createSpan(options) { return this.createEl('span', options) }
     createEl(tag, options) {
         const el = new Element(tag, options)
         el.parent = this
@@ -22,6 +25,7 @@ class Element {
         return el
     }
     empty() { this.children = []; this.text = '' }
+    setAttribute(name, value) { this.attrs[name] = value }
     setText(text) { this.empty(); this.text = text }
     focus() { this.focused = true }
     nodes() { return [this, ...this.children.flatMap(el => el.nodes())] }
@@ -40,10 +44,18 @@ async function fixture(settings = {}, lang = 'en') {
         invoke: async (action, params) => { calls.push(action); return host.read(action, params) },
         withFastScanReadLock: (_plugin, action) => action(), savePluginDataInOrder: (_plugin, action) => action(),
         Setting: class {
-            constructor(parent) { this.descEl = parent.createDiv(); this.controlEl = parent.createDiv() }
-            setName() { return this }
+            constructor(parent) { this.settingEl = parent.createDiv(); this.descEl = this.settingEl.createDiv(); this.controlEl = this.settingEl.createDiv() }
+            setName(label) { this.settingEl.label = label; return this }
             setDesc() { return this }
+            addToggle(install) {
+                const toggleEl = this.controlEl.createEl('switch')
+                install({ toggleEl, setValue(value) { toggleEl.value = value; return this },
+                    setDisabled(value) { toggleEl.disabled = value; return this },
+                    onChange(action) { toggleEl.change = action; return this } })
+                return this
+            }
         },
+        setIcon(el, id) { el.icon = id },
         Modal, installModalLayout() {}, uiFor: () => (en, ru) => lang === 'ru' ? ru : en,
         uiDiagnostic: error => String(error),
     }
@@ -60,6 +72,70 @@ async function fixture(settings = {}, lang = 'en') {
     const text = () => [host.modal.titleEl.text, ...host.modal.contentEl.nodes().map(el => el.text)].join('\n')
     return { host, calls, check, openProblem, buttons, text, plugin, mods, AnkiProfileError: mods['anki-profile'].AnkiProfileError }
 }
+
+test('General has one live profile picker, a deck row, and a single pin control with explicit confirmation', async () => {
+    const { host, calls, mods, plugin, AnkiProfileError } = await fixture({ ACTIVE_SETUP_PROFILE: 'A', Defaults: { Deck: 'Original' } }, 'ru')
+    let active = 'A', connected = 0, refreshes = 0, report
+    const saved = []
+    plugin.saveData = async data => saved.push(structuredClone(data))
+    host.read = (name, args) => {
+        if (name === 'getProfiles') return ['A', 'B']
+        if (name === 'getActiveProfile') return active
+        if (name === 'deckNames') return ['Default']
+        if (name === 'loadProfile') { active = args.name; return true }
+        assert.fail(name)
+    }
+    const pane = new Element()
+    mods['anki-profile-ui'].installAnkiProfileSettings(pane, plugin, {
+        connected: () => connected++,
+        mountDeck: onStatus => {
+            report = onStatus
+            pane.createDiv().label = 'Колода по умолчанию'
+            return async () => { refreshes++; report(active) }
+        },
+    })
+    await new Promise(setImmediate)
+    report(active)
+    assert.deepEqual(pane.children.map(n => n.label), ['Профиль Anki', 'Колода по умолчанию', 'Закрепить профиль за хранилищем'])
+    const find = tag => pane.nodes().filter(el => el.tag === tag)
+    assert.equal(find('select').length, 1)
+    const [chooser] = find('select'), [refresh, confirm] = find('button'), [pin] = find('switch')
+    assert.equal(chooser.value, 'A')
+    assert.equal(refresh.icon, 'refresh-cw')
+    assert.equal(refresh.attrs['aria-label'], 'Обновить список профилей Anki')
+    assert.equal(confirm.hidden, true)
+    assert.equal(pin.value, false)
+    assert.equal(saved.length, 0)
+    refresh.onclick()
+    await new Promise(setImmediate)
+    assert.equal(refreshes, 1)
+    assert.equal(calls.filter(name => name === 'getProfiles').length, 2)
+    await pin.change(true)
+    assert.equal(pin.value, true)
+    assert.equal(plugin.settings.EXPECTED_ANKI_PROFILE, undefined)
+    assert.equal(confirm.hidden, false)
+    plugin.settings.EXPECTED_ANKI_PROFILE = 'A'
+    report(active)
+    assert.equal(confirm.hidden, true)
+    report(undefined, new AnkiProfileError('mismatch', 'A', 'B'))
+    assert.equal(confirm.hidden, false)
+    assert.ok(pane.nodes().some(el => /Профиль хранилища · A\nОткрыт в Anki · B/.test(el.text)))
+    chooser.value = 'B'
+    const pending = chooser.onchange()
+    assert.equal(pin.disabled, true)
+    await pending
+    assert.equal(connected, 1)
+    assert.equal(plugin.settings.EXPECTED_ANKI_PROFILE, 'B')
+    assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE, 'A')
+    assert.equal(plugin.settings.Defaults.Deck, 'Original')
+    assert.equal(calls.filter(name => name === 'loadProfile').length, 1)
+    assert.equal(pin.disabled, false)
+    plugin.saveData = async () => { throw Error('Storage unavailable') }
+    await pin.change(false)
+    assert.equal(pin.value, true)
+    assert.equal(plugin.settings.REQUIRE_ANKI_PROFILE, true)
+    assert.ok(pane.nodes().some(el => el.text.includes('Storage unavailable')))
+})
 
 test('offline has priority in automatic, bound and unconfigured modes; each check makes just one read', async () => {
     for (const settings of [{}, { REQUIRE_ANKI_PROFILE: true, EXPECTED_ANKI_PROFILE: 'Main' }, { REQUIRE_ANKI_PROFILE: true }]) {
@@ -353,4 +429,62 @@ test('refresh clears an offline status and ignores a late failed list request', 
     assert.deepEqual(select.children.map(option => option.value), ['', 'Zeta', 'Beta'])
     assert.equal(offline.text, '')
     host.modal.close()
+})
+
+test('switches before upstream review never bind imported rules to the previously open collection', async () => {
+    for (const { locked, history } of [{}, { history:true }, { locked:true, history:true }]) {
+        const { host, plugin, mods } = await fixture({ UPSTREAM_REVIEW_PENDING:true,
+            ...(history ? {} : { QUICK_START_STATUS:'pending' }),
+            ...(locked ? { REQUIRE_ANKI_PROFILE:true, EXPECTED_ANKI_PROFILE:'A' } : {}),
+            CUSTOM_REGEXPS:{ EnDic26:'^(.+?) => (.+)$', Basic:'' }, Defaults:{Deck:'Imported'} })
+        plugin.file_hashes = history ? { 'existing.md':'abc' } : {}
+        plugin.added_media = history ? ['pronunciation.mp3'] : []
+        let active = 'A'
+        host.read = (action, params) => {
+            if (action === 'getActiveProfile') return active
+            if (action === 'loadProfile') { active = params.name; return true }
+            if (action === 'deckNames') return ['Default']
+            assert.fail(action)
+        }
+        const writes = []
+        plugin.saveData = async data => writes.push(structuredClone(data))
+        const connect = mods['anki-profile-ui'].connectAnkiProfileSelection
+        await assert.rejects(connect(plugin, 'First', undefined, true), {reason:'changed'})
+        assert.equal(active, 'A')
+        for (const name of ['Vocabulary', 'Second']) {
+            await connect(plugin, name)
+            assert.equal(active, name)
+            assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE, undefined)
+            assert.equal(plugin.settings.UPSTREAM_REVIEW_PENDING, true)
+            assert.deepEqual(plugin.settings.CUSTOM_REGEXPS, { EnDic26:'^(.+?) => (.+)$', Basic:'' })
+            assert.equal(plugin.settings.Defaults.Deck, 'Imported')
+            if (locked) {
+                assert.equal(writes.at(-1).settings.EXPECTED_ANKI_PROFILE, name)
+                assert.equal(writes.at(-1).settings.ACTIVE_SETUP_PROFILE, undefined)
+            } else assert.equal(writes.length,0)
+        }
+    }
+})
+
+test('ordinary pre-Quick-Start vault still retains the outgoing owner on an explicit profile change', async () => {
+    const { host, plugin, mods } = await fixture({ CUSTOM_REGEXPS:{ Vocabulary:'^(.+?) :: (.+)$' }, Defaults:{Deck:'Words'} })
+    plugin.file_hashes = { 'existing.md':'abc' }
+    let active = 'Languages'
+    host.read = (action, params) => {
+        if (action === 'getActiveProfile') return active
+        if (action === 'loadProfile') { active = params.name; return true }
+        if (action === 'deckNames') return ['Default']
+        assert.fail(action)
+    }
+    const writes = []
+    plugin.saveData = async data => writes.push(structuredClone(data))
+    const connect = mods['anki-profile-ui'].connectAnkiProfileSelection
+    await connect(plugin, 'Second')
+    await connect(plugin, 'Third')
+    assert.equal(active, 'Third')
+    assert.equal(writes.length,1)
+    assert.equal(writes[0].settings.ACTIVE_SETUP_PROFILE, 'Languages')
+    assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,'Languages')
+    assert.equal(plugin.settings.Defaults.Deck,'Words')
+    assert.deepEqual(plugin.settings.CUSTOM_REGEXPS,{ Vocabulary:'^(.+?) :: (.+)$' })
 })

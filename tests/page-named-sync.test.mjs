@@ -164,6 +164,38 @@ test('a matching rendered wiki link allows a sibling edit in two-way sync; a cha
     assert.match(JSON.stringify((await preview()).preview.rows), /editable plain text/)
 })
 
+test('the Context preview follows the selected page title and matches the actual Anki write', async t => {
+    const { preview, fields, file, edit, writes, id } = await pageHost(t)
+    await (await preview()).apply(new Map())
+    fields.Question.value = 'Question from Anki'
+    fields.Example.value = 'Another example'
+    const incoming = await preview()
+    const row = incoming.preview.rows[0]
+    const choose = side => new Map([[id + ':front', side]])
+    assert.deepEqual(row.impact(choose('obsidian')).generated, [])
+    const skip = choose('skip')
+    assert.deepEqual(row.impact(skip).generated, [])
+    assert.equal(row.impact(skip).anki, false)
+    assert.equal(row.impact(skip).obsidian, true)
+    await incoming.apply(skip)
+    assert.deepEqual(writes, [])
+    assert.match(file.text, /# Q one/)
+    assert.match(file.text, /Another example/)
+
+    edit(file.text.replace('# Q one', '# Local question'))
+    const conflict = await preview()
+    const next = conflict.preview.rows[0]
+    assert.equal(next.impact(choose('obsidian')).generated[0].obsidian, file.path + ' > Local question')
+    const accept = choose('anki')
+    const [context] = next.impact(accept).generated
+    assert.equal(context.field, 'Context')
+    assert.equal(context.obsidian, file.path + ' > Question from Anki')
+    assert.equal(context.anki, file.path + ' > Q one')
+    await conflict.apply(accept)
+    assert.deepEqual(writes, [{Context: context.obsidian}])
+    assert.deepEqual((await preview()).preview.rows, [])
+})
+
 test('two-way page preview and recovery preserve named fields, source metadata and the sole tag', async t => {
     const { preview, fields, file, interruptWrite, edit, writes, authored, tail } = await pageHost(t)
     assert.match(await (await preview()).apply(new Map()), /Updated 1 note in (?:Anki|Obsidian)\./)

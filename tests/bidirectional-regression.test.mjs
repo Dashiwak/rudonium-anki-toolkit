@@ -34,11 +34,21 @@ async function previewHarness() {
         setText(text) { this.text = text }
         createEl(_tag, options = {}) {
             const child = new Element(options.text)
-            this.children.push(child)
+            this.append(child)
             return child
+        }
+        append(child) {
+            if (child.parent) child.parent.children = child.parent.children.filter(el => el !== child)
+            this.children.push(child)
+            child.parent = this
+        }
+        remove() {
+            if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this)
+            this.parent = undefined
         }
         setAttribute(name, value) { this[name] = value }
         createDiv(options) { return this.createEl('div',options) }
+        createSpan(options) { return this.createEl('span', options) }
         empty() { this.children = [] }
         find(text) { return (text instanceof RegExp ? text.test(this.text ?? '') : this.text === text) ? this : this.children.map(child => child.find(text)).find(Boolean) }
     }
@@ -50,7 +60,8 @@ async function previewHarness() {
         open() { dialogs.push(this); this.onOpen() }
         close() { this.closes = (this.closes ?? 0) + 1; this.onClose() }
     }
-    const api = { Modal, Notice: class { constructor(message) { notices.push(message) } }, installModalLayout() {}, renderFieldComparison() {} }
+    const api = { Modal, Notice: class { constructor(message) { notices.push(message) } }, installModalLayout() {},
+        renderFieldComparison(parent, before, after) { parent.createSpan({text: before}); parent.createSpan({text: after}) } }
     const { 'bidirectional-ui': ui } = await load(['bidirectional-ui', 'interface-language'], api)
     const app = {}
     const preview = {scopeLabel:'Vault',profile:'Default',scanned:1,rows:[],canApply:true}
@@ -87,6 +98,33 @@ test('the preview closes once after a completed apply; partial writes and failur
     }
 })
 
+test('changing a title refreshes the generated Context in the summary and the expanded comparison', async () => {
+    const { ui, app, preview, dialogs } = await previewHarness()
+    const title = {key:'17:front',field:'Question',obsidian:'Local',anki:'Remote',decision:'conflict',canChooseDirection:true}
+    const source = value => ({key:'17:source:Context',field:'Context',obsidian:'Card > ' + value,anki:'Card > Old',decision:'obsidian'})
+    const example = {key:'17:extra:Example',field:'Example',obsidian:'One',anki:'Two',decision:'anki'}
+    const row = {id:17,path:'Card.md',changes:[title,source('Local'),example],impact(choices) {
+        const side = choices.get(title.key)
+        const generated = side === 'skip' ? [] : [source(side === 'anki' ? 'Remote' : 'Local')]
+        return {anki:generated.length > 0, obsidian:true, text:true, pause:false, deletion:false, generated}
+    }}
+    ui.openBidirectionalPreview(app, {...preview,rows:[row]}, async () => {})
+    const root = dialogs.at(-1).contentEl
+    const incoming = root.find('Obsidian ← Anki')
+    assert.ok(!root.find(/^Card > /), 'no generated write until the conflict is resolved')
+    incoming.onclick()
+    assert.ok(root.find('Question, Example, Context'))
+    assert.ok(root.find('Card > Remote'))
+    assert.ok(!root.find('Card > Local'))
+    root.find('Skip').onclick()
+    assert.ok(root.find('Example'))
+    assert.ok(!root.find(/Context|^Card > /))
+    root.find('Obsidian → Anki').onclick()
+    assert.ok(root.find('Card > Local'))
+    assert.ok(!root.find('Card > Remote'))
+    assert.equal(root.find('Obsidian ← Anki'), incoming, 'direction controls keep their identity')
+})
+
 test('manual preview keeps explicit Skip distinct from an unresolved conflict and restores direction on reopening', async () => {
     const { ui, app, preview, dialogs } = await previewHarness()
     const key = '17:front'
@@ -110,7 +148,8 @@ test('manual preview keeps explicit Skip distinct from an unresolved conflict an
         find('Obsidian ← Anki').onclick()
         find('Skip').onclick()
         assert.equal(find('Skip')['aria-pressed'], 'true')
-        assert.ok(find(/To Anki: 0 · To Obsidian: 0.*Unresolved conflicts: 0 · Skipped: 1/))
+        assert.ok(find('Skipped: 1'))
+        assert.equal(find(/To Anki: 0|To Obsidian: 0|Unresolved conflicts: 0/), undefined)
         assert.equal(find('Apply Sync').disabled, false)
         find('Apply Sync').onclick()
         await new Promise(resolve => setImmediate(resolve))

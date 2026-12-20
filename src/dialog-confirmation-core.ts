@@ -22,10 +22,11 @@ export function openDialogConfirmation(app: App, t: UiText, options: Confirmatio
             onOpen(): void {
                 decorate(this, t)
                 this.titleEl.setText(options.title)
-                this.contentEl.createEl('p', { text: options.message, cls: 'rudonium-pre-wrap' })
+                this.contentEl.createEl('p', { text: options.message, cls: ['rudonium-pre-wrap', 'rudonium-confirm-message'],
+                    attr: options.destructive ? { role: 'alert' } : undefined })
                 const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
                 const yes = footer.createEl('button', { text: options.accept, attr: { type: 'button' },
-                    cls: options.destructive ? 'mod-warning' : 'mod-cta' })
+                    cls: options.destructive ? 'rudonium-caution-action' : 'mod-cta' })
                 yes.onclick = () => { this.accepted = !options.signal?.aborted; this.close() }
                 const no = footer.createEl('button', { text: options.cancel,
                     attr: { type: 'button', 'data-rudonium-close-action': 'true' } })

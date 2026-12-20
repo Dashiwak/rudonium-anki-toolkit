@@ -12,6 +12,7 @@ import { ankiIdNumberTokens } from './anki-id-marker'
 import type { Editor, TFile } from 'obsidian'
 import type MyPlugin from '../main'
 import { AnkiProfileError, expectedAnkiProfile, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'
+import { editorSounds, supplyAudioEmbeds } from './audio-editor'
 import { editorPreviewMetadata } from './card-preview-metadata'
 import { buildBasicCardVariants, readCardTemplateVariants } from './card-preview-render'
 import type { CardPreviewField, CardPreviewVariant } from './card-preview-render'
@@ -44,6 +45,7 @@ export interface CardPreviewResult {
     deckReason: string
     id?: number
     variants: readonly CardPreviewVariant[]
+    audioLinks?: readonly string[]
     previewNotice?: string
     cautions?: readonly string[]
 }
@@ -115,6 +117,11 @@ export async function buildCardPreview(plugin: MyPlugin, file: TFile, text: stri
     const data = await settingToData(app, scanProfileFreeSettings(settings), fieldsDictionary, [])
     const savedMetadata = app.metadataCache.getCache(source)
     const metadata = rebuildMetadata || !savedMetadata ? editorPreviewMetadata(text, savedMetadata) : savedMetadata
+    if (rebuildMetadata || !savedMetadata) {
+        const from = offset ? text.lastIndexOf('\n',offset-1)+1 : 0
+        const lf = text.indexOf('\n',offset)
+        supplyAudioEmbeds(metadata,text,from,text.slice(from,lf<0 ? text.length : lf))
+    }
     const parsed = await parsePortableMarkdown(app, data, file, text, ids,
         { audit: true, preview: true, models: linkedModels, bullets, metadata, syntax: settings.Syntax })
     const selected = cardAtOffset(parsed, text, offset)
@@ -124,7 +131,8 @@ export async function buildCardPreview(plugin: MyPlugin, file: TFile, text: stri
     let id: number | undefined
     let start: number
     let tags: readonly string[] = []
-    const fallbackBullet = bullet && !linkedModels.has(bullet.id) ? bullet : undefined
+    const declaredRange = parsed.markerRuleRanges?.find(([from, to]) => from <= offset && offset <= to)
+    const fallbackBullet = !declaredRange && bullet && !linkedModels.has(bullet.id) ? bullet : undefined
     if (fallbackBullet) {
         const sourceFields = { Front: fallbackBullet.front, Back: fallbackBullet.back, ...fallbackBullet.metadata }
         fields = Object.entries(sourceFields).flatMap(([name, value]) => typeof value === 'string'
@@ -144,6 +152,9 @@ export async function buildCardPreview(plugin: MyPlugin, file: TFile, text: stri
         start = selected.start
         tags = note.tags
     } else {
+        const problem = declaredRange && parsed.markerRuleIssues?.find(issue =>
+            declaredRange[0] <= issue.start && issue.start <= declaredRange[1] && issue.start <= offset && offset <= issue.end)
+        if (problem) throw new Error(t(problem.message, problem.russianMessage))
         throw new Error(t('No Anki card at the cursor. Place it within the card text or its ID line and check the card format.',
             'Карточка Anki под курсором не найдена. Поставьте курсор в текст карточки или на строку с ID и проверьте формат.'))
     }
@@ -182,15 +193,26 @@ export async function buildCardPreview(plugin: MyPlugin, file: TFile, text: stri
         }
     }
     if (connectionProblem) cautions.push(connectionProblem)
-    if (fields.some(({ html }) => /<(?:img|audio|video)\b|\[sound:/i.test(html))) {
-        cautions.push(t('Attachments and audio are shown as references in this static preview.',
-            'В статическом предпросмотре вложения и аудио показаны как ссылки.'))
+    const audioLinks:string[]=[]
+    if (fields.some(({html})=>/\[sound:/i.test(html))) {
+        const end=(fallbackBullet ?? selected)?.end ?? start
+        const names=new Set<string>()
+        for (const embed of metadata.embeds ?? []) {
+            const i=embed.position?.start?.offset, j=embed.position?.end?.offset
+            if (i>=start && j<=end && j>i && text.slice(i,j)===embed.original &&
+                editorSounds(embed.original).length===1) names.add(embed.link)
+        }
+        audioLinks.push(...names)
+    }
+    if (fields.some(({html})=>/<(?:img|audio|video)\b/i.test(html))) {
+        cautions.push(t('Media embedded in HTML is shown as a reference.',
+            'Вложения из HTML показаны как ссылки.'))
     }
     const target = selected && !fallbackBullet && verifiedProfile ? {
         path: source, text, offset, id, model: modelName, deck, profile: verifiedProfile, configuration,
     } : undefined
     return { source, target, line: text.slice(0, start).split(/\r\n?|\n/).length, unsaved, fields,
-        modelName, deck, deckReason: describeDeckRoute(route, t), id, variants, previewNotice, cautions }
+        modelName, deck, audioLinks, deckReason: describeDeckRoute(route, t), id, variants, previewNotice, cautions }
 }
 
 export async function previewCurrentCard(plugin: MyPlugin, editor: Editor, file: TFile, savedText?: string, clickedOffset?: number,
@@ -238,12 +260,4 @@ export function registerCardPreview(plugin: MyPlugin): void {
             }
         },
     })
-    plugin.registerEvent(plugin.app.workspace.on('editor-menu', (menu, editor, view) => {
-        const file = view.file
-        if (file?.extension.toLowerCase() !== 'md') return
-        const t = uiFor(plugin.settings)
-        menu.addItem(item => item.setTitle(t('Preview Anki Card', 'Предпросмотр карточки Anki')).setIcon('eye').onClick(() => {
-            void previewCurrentCard(plugin, editor, file, 'data' in view && typeof view.data === 'string' ? view.data : undefined)
-        }))
-    }))
 }

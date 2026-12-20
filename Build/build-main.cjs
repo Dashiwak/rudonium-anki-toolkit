@@ -274,7 +274,7 @@ async function build() {
             "anki-preview-export",
             "anki-preview-current-card",
             "anki-sync-audit-default-deck",
-            "anki-sync-audit-choose-deck",
+            "COMMAND_PALETTE_MODE",
             "fast-scan-index.json",
             "pending-new-notes.json",
             "bidirectional-sync.json",

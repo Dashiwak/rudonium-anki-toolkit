@@ -4,6 +4,8 @@
  * многострочные выражения могут претендовать на одну и ту же карточку.
  */
 import { cardSeparatorVisible, hasCardFieldSeparators } from './id-marker-literals'
+import { currentCardExpression, isHeadingFormat, isKnowledgeRule, selectableCardFormats } from './card-format-presets'
+import { readStudyRow, studyRule } from './study-rules'
 import { readDelimitedRule } from './delimited-rule'
 import { presetStartGuard } from './card-export-diagnostics'
 import { findMarkdownSyntaxSpans } from './markdown-pipeline'
@@ -78,26 +80,48 @@ export function multilineOwnership(text: string, expressions: Record<string, str
 export function checkWizardRowModels(text: string, rules: Record<string, string>,
     matches: (model: string, expression: string) => readonly RegExpMatchArray[],
     excluded: () => (from: number, to: number) => boolean): void {
-    const generated = Object.entries(rules).filter(([, expr]) => {
-        const format = readDelimitedRule(expr)
-        return format && !format.multiline
-    })
-    if (generated.length < 2) return
+    const entries = Object.entries(rules).filter(([, pattern]) => pattern && !isHeadingFormat(pattern) &&
+        !readDelimitedRule(pattern)?.multiline)
+    if (entries.length < 2) return
     const blocked = excluded()
-    const owners = new Map<number, string>()
     const visible = cardSeparatorVisible(text)
-    for (const [model, expression] of generated) {
-        const separator = readDelimitedRule(expression)!.separator
+    // The worker has already bounded runtime and output size. Never rerun arbitrary
+    // expressions to guess their separator or give priority to the first model.
+    const ranges: Array<{ start: number; end: number; model: string }> = []
+    const pair = entries.some(([, expression]) => {
+        const rule = studyRule(expression)
+        return rule && (rule.kind === 'basic' || rule.kind === 'reverse') && ['::', ':::'].includes(rule.separator)
+    })
+    for (const [model, expression] of entries) {
+        const layout = readDelimitedRule(expression)
+        const preset = selectableCardFormats.find(p => p.expression === currentCardExpression(expression))
+        const separator = layout?.separator ?? (preset?.id === 'remnote' || isKnowledgeRule(expression)
+            ? '::' : preset?.template?.separators[0])
+        const study = studyRule(expression)
         for (const match of matches(model, expression)) {
             const start = match.index
-            if (start === undefined || blocked(start, start + match[0].length)) continue
-            if (!hasCardFieldSeparators(match, separator, visible)) continue
-            const other = owners.get(start)
-            if (other !== undefined && other !== model) {
+            if (start === undefined || !match[0] || blocked(start, start + match[0].length)) continue
+            if (separator && !hasCardFieldSeparators(match, separator, visible)) continue
+            if (!separator && !study && expression.includes('::') && !hasCardFieldSeparators(match, '::', visible, true)) continue
+            const row = match[0].replace(/\r$/u, '')
+            if (pair && !/^(?:[-+*#>][ \t]|\d+[.)][ \t]|@cloze |@image )/u.test(row) && !/[\r\n]/u.test(row) &&
+                /[ \t]::[ \t]/u.test(row) && /[ \t]:::[ \t]/u.test(row)) {
                 const line = 1 + (text.slice(0, start).match(/\n/g)?.length ?? 0)
-                throw new Error(`Two Anki models match line ${line}: ${other}, ${model}. Change one delimiter. / Строка ${line} соответствует двум типам Anki: ${other}, ${model}. Измените один из разделителей.`)
+                throw new Error('Ambiguous or invalid card data. / В строке ' + line + ' одновременно указаны «::» и «:::». Оставьте один разделитель.')
             }
-            owners.set(start, model)
+            if (study && (!visible(start, row.slice(0, 1)) || !readStudyRow(study, row))) continue
+            ranges.push({ start, end: start + row.length, model })
         }
+    }
+    ranges.sort((a,b) => a.start - b.start || b.end - a.end)
+    let previous: typeof ranges[number] | undefined
+    for (const range of ranges) {
+        if (previous && previous.end > range.start && previous.model !== range.model) {
+            const line = 1 + (text.slice(0, range.start).match(/\n/g)?.length ?? 0)
+            throw new Error('Two Anki models match line ' + line + ': ' + previous.model + ', ' + range.model +
+                '. Change one delimiter. / Строка ' + line + ' соответствует типам «' + previous.model + '» и «' +
+                range.model + '». Уточните разделитель или выражение.')
+        }
+        if (!previous || previous.end < range.end) previous = range
     }
 }

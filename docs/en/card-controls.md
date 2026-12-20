@@ -124,11 +124,11 @@ A directive such as `TARGET DECK: Knowledge::Vienna` selects the destination for
 
 ## Date and text after an ID
 
-On a separate marker line, the number after `ID:` links the block to Anki. If date stamping was enabled in an earlier release, a confirmed `ID: 1795000000001 ★ checked` becomes `ID: 1795000000001 | 2026-11-20 ★ checked` (example date). New vaults write the ID alone by default. Upgrading preserves the previous choice and existing dates. Separate any annotation beginning with a digit from the ID with a space. Digits attached directly extend the ID.
+On a separate marker line, the number after `ID:` links the block to Anki. Enable **Defaults → Add Date to Anki IDs** to include the local date. For example, a confirmed `ID: 1795000000001 ★ checked` becomes `ID: 1795000000001 | 2026-11-20 ★ checked` (example date). New vaults write the ID alone by default. Upgrading preserves the previous choice and existing dates. Separate any annotation beginning with a digit from the ID with a space. Digits attached directly extend the ID.
 
 ### Undo a sync change
 
-Open **Settings → Sync settings → Sync change history → Open history**. Turn on recording before the sync you want to track. Set **Recent operations to keep** to a whole number from 1 to 10,000. The default is 1,000. A smaller limit removes the oldest entries. Older large operations can retain just a summary.
+Open **Settings → Sync → Logs and reports → Change history → Open history**. Turn on recording before the sync you want to track. Set **Recent operations to keep** to a whole number from 1 to 10,000. The default is 1,000. A smaller limit removes the oldest entries. Older large operations can retain just a summary.
 
 Find the operation by note ID or file, expand it, compare **Before** and **After**, and choose **Undo change**. Open the Anki profile named in the row. Rudonium checks that the saved change is still present. Undo restores the recorded fields or tags in Anki, or the verified Markdown text in Obsidian. Changes to other cards stay in place. The next sync follows your usual settings.
 

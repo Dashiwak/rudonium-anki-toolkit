@@ -32,13 +32,10 @@ export function repairIdChunks(value: string, id: number, syntax?: DuplicateMark
 export function repairHighlightEditor(field: HTMLElement, input: HTMLTextAreaElement): (chunks: readonly RepairHighlightChunk[]) => void {
     const doc = input.ownerDocument
     if (!doc?.createDocumentFragment) return () => {}
-    const wrapper = doc.createElement('span')
-    wrapper.className = 'rudonium-repair-editbox'
-    const mirror = doc.createElement('span')
-    mirror.className = 'rudonium-repair-highlight'
-    mirror.setAttribute('aria-hidden', 'true')
+    const wrapper = field.createSpan({ cls: 'rudonium-repair-editbox' })
+    const mirror = wrapper.createSpan({ cls: 'rudonium-repair-highlight', attr: { 'aria-hidden': 'true' } })
     field.insertBefore(wrapper, input)
-    wrapper.append(mirror, input)
+    wrapper.append(input)
     const scroll = () => {
         mirror.scrollTop = input.scrollTop
         mirror.scrollLeft = input.scrollLeft
@@ -47,18 +44,14 @@ export function repairHighlightEditor(field: HTMLElement, input: HTMLTextAreaEle
     return chunks => {
         const hasHighlight = chunks.some(chunk => chunk.marked && chunk.text.length > 0)
         mirror.hidden = !hasHighlight
-        const content = doc.createDocumentFragment()
+        mirror.empty()
         if (hasHighlight) {
             for (const chunk of chunks) {
                 if (!chunk.text) continue
-                if (chunk.marked) {
-                    const mark = doc.createElement('mark')
-                    mark.textContent = chunk.text
-                    content.append(mark)
-                } else content.append(doc.createTextNode(chunk.text))
+                if (chunk.marked) mirror.createEl('mark', { text: chunk.text })
+                else mirror.append(doc.createTextNode(chunk.text))
             }
         }
-        mirror.replaceChildren(content)
         scroll()
     }
 }

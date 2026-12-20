@@ -40,7 +40,7 @@ const primaryActions = {
     obsidianOnly: ['Unlink missing note', 'Убрать связь с отсутствующей записью'],
     duplicateFirstField: ['Edit first field…', 'Изменить первое поле…'],
     duplicateId: ['Choose ID owner…', 'Выбрать владельца ID…'],
-    format: ['Correct card format…', 'Исправить формат карточки…'],
+    format: ['Fix format', 'Исправить формат'],
     ankiRead: ['Read note again', 'Прочитать запись снова'],
     marker: ['Remove ID marker', 'Убрать маркер ID'],
 } as const
@@ -252,6 +252,14 @@ export function checkedCount(count: number, unit: keyof typeof checkedUnits, t: 
     const [noun, singular] = checkedUnits[unit]
     const verb = form(count, [singular, 'Проверены', 'Проверено'])
     return t('Checked ' + en(count, unit) + '.', verb + ' ' + counted(count, noun) + '.')
+}
+
+export function notesToReview(count: number, t: UiText): string {
+    return t('Review ' + en(count, 'note'), 'Нужно проверить ' + counted(count, note))
+}
+
+export function notesToSync(count: number, t: UiText): string {
+    return t('To sync: ' + en(count, 'note'), 'К синхронизации: ' + counted(count, note))
 }
 
 export function deferredNotes(count: number, t: UiText): string {

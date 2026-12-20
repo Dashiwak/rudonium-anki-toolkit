@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.17.6 · Исправление формата и настройки / Format repair and settings
+
+- Ссылка из уведомления открывает карточку вместе с ID и датой на следующей строке. Перед сохранением исправления плагин повторно проверяет связь, если за это время изменился другой файл.
+- Обновлены настройки и значки форматов. У правил с маркером появились переключатели и значение по умолчанию. У кнопок удаления и замены теперь нейтральный фон.
+- Open the entire card from a warning and repair its spacing after unrelated vault changes. The settings update includes format icons, a default marker and neutral confirmation buttons.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.17.6.md)
+
+## 0.17.5 · Аудио, журнал и перенос правил / Audio, sync log and rule migration
+
+- Аудио можно вставить в вопрос, ответ или отдельное поле. Проверьте вложения в предпросмотре и аудите. При удалении ссылки файл сохранится.
+- В журнале появились фильтры по счётчикам и столбцам, начало первого поля и удаление выбранных строк. При переходе с Obsidian_to_Anki прежние правила защищены от замены стандартными.
+- Review audio in both directions. Filter the sync log, check the first field and clear selected rows. Quick Start keeps existing rules and highlights mappings that need review.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.17.5.md)
+
+## 0.17.4 · Четыре правила и проверка конфликтов / Four starter rules and conflict checks
+
+- «Быстрый старт» распознаёт обычные и обратные карточки, пропуски и маски на изображениях. Правила можно менять в «Карточках». Добавлено общее окно создания и редактирования карточек.
+- Перед сохранением и синхронизацией проверяются совпадения разделителей, повторные привязки типа записи и неоднозначные строки. В двустороннем режиме сохраняются ID и проверяются изменения полей и геометрии масок.
+- Quick Start detects four note types. Create and edit cards in one dialog. Review separator conflicts and repeated model assignments before syncing. Linked cards retain IDs across text and mask updates.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.17.4.md)
+
+## 0.17.3 · Предпросмотр синхронизации и окна плагина / Sync preview and dialogs
+
+- Перед применением видны записи, изменяемые поля и направления обмена. Режим и область синхронизации собраны на одной вкладке. В отчёте и журналах стало проще найти конкретный файл и причину ошибки.
+- Правый клик по R открывает меню. Обновлены выбор профиля, список правил и редактор форматов с маркером.
+- Review affected notes, fields and directions before applying changes. Sync controls share one tab. Reports and logs surface file names and issues. Right-click R to open its menu. Profile, rule and marker editing have been updated.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.17.3.md)
+
+## 0.17.2 · Настройки, команды и аудит / Settings, commands and audit
+
+- Пять вкладок настроек с общим поиском, единый редактор правил и компактный «Быстрый старт». Аудит открывается сразу для текущей колоды. Выберите команды для палитры и откройте быстрые действия правой кнопкой на значке R.
+- Search across five settings tabs, configure formats in a single rule editor and review the current deck directly. Choose which commands to register and right-click the R icon to reach common actions.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.17.2.md)
+
+## 0.17.1 · Правила Markdown / Markdown rules
+
+- Таблицы и блоки с маркерами можно сопоставлять с полями одного типа Anki. В быстром старте правила сгруппированы по типу записи.
+- Configure multiple named table and text block formats for the same Anki note type. Quick Start groups the rules by note type.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.17.1.md)
+
 ## 0.17.0 · Проверка формата карточек и исправление маркеров / Card format checks and ID marker repairs
 
 - Ошибки синхронизации получили коды 1–7. Для конфликтов правок действует отдельное правило. Обновлены проверка связанных карточек, удаление маркеров в отдельном файле, результат синхронизации и поиск в настройках.

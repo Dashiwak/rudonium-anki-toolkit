@@ -290,6 +290,7 @@ class LocalImageModal extends Modal {
         this.titleEl.setText(t('Optimize Images in Obsidian', 'Оптимизация изображений в Obsidian'))
         this.modalEl.classList.add('rudonium-modal-52rem')
         installModalLayout(this, t)
+        this.contentEl.classList.add('rudonium-maintenance')
         this.picker()
     }
 
@@ -382,15 +383,15 @@ class LocalImageModal extends Modal {
     private showPreview(preview: Preview): void {
         const { t } = this
         this.contentEl.empty()
-        this.contentEl.createEl('p', { text: preview.label })
-        this.contentEl.createEl('p', { text: checkedCount(preview.total, 'image', t) + ' ' + t(`${preview.rows.length} can be optimized.`, `Можно уменьшить: ${preview.rows.length}.`) })
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: preview.label })
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-summary', text: checkedCount(preview.total, 'image', t) + ' ' + t(`${preview.rows.length} can be optimized.`, `Можно уменьшить: ${preview.rows.length}.`) })
         this.showIssues(preview.issues)
-        const controls = this.contentEl.createDiv()
+        const controls = this.contentEl.createDiv({ cls: 'rudonium-maint-tools' })
         const selectAll = controls.createEl('button', { text: t('Select All', 'Выбрать все') })
         const clear = controls.createEl('button', { text: t('Clear Selection', 'Снять выделение') })
         selectAll.classList.add('rudonium-local-image-optimization-select-all')
         controls.hidden = !preview.rows.length
-        const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
+        const status = controls.createSpan({ cls: 'rudonium-maint-info', attr: { role: 'status' } })
         const list = this.contentEl.createDiv()
         list.classList.add('rudonium-image-results')
         const more = this.contentEl.createEl('button', { text: t('Show More Images', 'Показать ещё изображения') })
@@ -460,10 +461,16 @@ class LocalImageModal extends Modal {
         const previousHidden = review.map(element => element.hidden)
         for (const element of review) element.hidden = true
         const confirm = this.contentEl.createDiv()
-        confirm.createEl('h3', { text: t(`Replace ${selected.length} original ${selected.length === 1 ? 'image' : 'images'}?`, `Заменить оригиналы? Выбрано изображений: ${selected.length}.`) })
+        const before = selected.reduce((size, row) => size + row.before, 0)
+        const after = selected.reduce((size, row) => size + row.after, 0)
+        confirm.createEl('h3', { text: t('Replace original images?', 'Заменить исходные изображения?') })
+        const summary = confirm.createDiv({ cls: 'rudonium-maint-summary' })
+        summary.createSpan({ text: t(`Selected · ${selected.length}`, `Выбрано · ${selected.length}`) })
+        summary.createSpan({ text: formatBytes(before) + ' → ' + formatBytes(after) })
+        summary.createSpan({ text: t('Estimated savings · ', 'Ожидаемая экономия · ') + formatBytes(before - after) })
         confirm.createEl('p', { text: t('Obsidian will keep the existing paths. The backup folder will be created beside the vault.', 'Исходные пути сохранятся. Папка резервных копий будет создана рядом с хранилищем.') })
         const footer = storageFooter(confirm)
-        footer.createEl('button', { text: t('Back Up and Replace', 'Создать копии и заменить'), cls: 'mod-warning' }).onclick = () => { void this.apply(preview, selected) }
+        footer.createEl('button', { text: t('Back Up and Replace', 'Создать копии и заменить'), cls: 'rudonium-caution-action' }).onclick = () => { void this.apply(preview, selected) }
         this.safeAction = () => {
             confirm.remove()
             review.forEach((element, index) => { element.hidden = previousHidden[index] })
@@ -512,7 +519,7 @@ class LocalImageModal extends Modal {
         if (!issues.length) return
         const details = this.contentEl.createEl('details')
         details.createEl('summary', { text: t(`Could not process ${issues.length} ${issues.length === 1 ? 'image' : 'images'}`, `Не удалось обработать изображения: ${issues.length}`) })
-        const list = details.createEl('ul')
+        const list = details.createEl('ul', { cls: 'rudonium-maint-data' })
         const more = details.createEl('button', { text: t('Show More Issues', 'Показать ещё ошибки') })
         let shown = 0
         const append = () => {

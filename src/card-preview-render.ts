@@ -181,8 +181,8 @@ function resolvedField(expression: string, fields: ReadonlyMap<string, string>, 
             html = '<details><summary>' + escapeText(t('Show hint', 'Показать подсказку')) + '</summary>' + html + '</details>'
         }
         else if (/^(?:tts(?:\s|$)|tts-voices$|type$)/i.test(filter)) {
-            cautions.add(t('Typing and audio controls are only available in Anki.',
-                'Ввод ответа и воспроизведение звука доступны в Anki.'))
+            cautions.add(t('Typing and text-to-speech are only available in Anki.',
+                'Ввод ответа и синтез речи доступны в Anki.'))
             return ''
         } else if (filter !== 'hint' && filter !== 'cloze') {
             cautions.add(t('Some Anki template filters are shown as plain field values.',
@@ -252,9 +252,9 @@ export async function readCardTemplateVariants(modelName: string, fields: readon
                 cautions.add(unsupportedTemplate)
                 continue
             }
-            if (/<script\b|\[sound:|\b(?:onclick|onload)\s*=/i.test(front + back)) {
-                cautions.add(t('Audio and template scripts are not run in preview.',
-                    'В предпросмотре звук и скрипты шаблона отключены.'))
+            if (/<script\b|\b(?:onclick|onload)\s*=/i.test(front + back)) {
+                cautions.add(t('Template scripts are not run in preview.',
+                    'Скрипты шаблона в предпросмотре отключены.'))
             }
             if (visibleValue(front)) variants.push({
                 name: number === undefined ? name : t(`Cloze ${number}`, `Пропуск ${number}`),

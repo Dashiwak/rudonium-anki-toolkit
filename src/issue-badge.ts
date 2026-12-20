@@ -5,7 +5,7 @@ export { issueCode }
 
 export function renderIssueCode(parent: HTMLElement, code: number | undefined, t: UiText): HTMLElement | undefined {
     if (code === undefined) return
-    const badge = parent.createEl('span', { cls: 'rudonium-issue-code', text: t('Error code: ', 'Код ошибки: ') })
+    const badge = parent.createSpan({ cls: 'rudonium-issue-code', text: t('Error code: ', 'Код ошибки: ') })
     badge.createEl('b', { cls: 'rudonium-issue-number', text: String(code) })
     const kind = (Object.keys(issueKinds) as SyncIssueKind[]).find(candidate => issueCode(candidate) === code)
     if (kind) badge.setAttribute('aria-description', issueExplanation(kind, t))

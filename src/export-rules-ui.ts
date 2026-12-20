@@ -36,7 +36,7 @@ class ExportRulesModal extends Modal {
     }
 
     onOpen(): void {
-        this.modalEl.classList.add('rudonium-modal-58rem')
+        this.modalEl.classList.add('rudonium-modal-58rem', 'rudonium-export-rule-window')
         installModalLayout(this, uiFor(this.plugin.settings))
         this.render()
     }
@@ -55,21 +55,26 @@ class ExportRulesModal extends Modal {
         this.contentEl.empty()
     }
 
-    private render(): void {
+    private render(activeIndex?: number): void {
         const t = uiFor(this.plugin.settings)
         this.titleEl.setText(t(`Export Rules · ${this.profile.name}`, `Правила экспорта · ${this.profile.name}`))
         this.contentEl.empty()
-        this.contentEl.createEl('p', { text: t(
+        const help = this.contentEl.createEl('details', { cls: 'rudonium-form-help' })
+        help.createEl('summary', { text: t('How rules work', 'Как работают правила') })
+        help.createEl('p', { text: t(
             'Rules are checked from top to bottom for each parsed card. All specified conditions must match.',
             'Правила проверяются сверху вниз для каждой распознанной карточки. Должны совпасть все заданные условия.') })
-        this.contentEl.createEl('p', { text: t(
+        help.createEl('p', { text: t(
             'A deck written in the note takes priority. Existing Anki records keep their type; rules can only update matching records.',
             'Колода, указанная в заметке, имеет приоритет. Тип уже связанной записи сохраняется. Правило может обновить запись при совпадении типа.') })
-        if (this.invalid) this.contentEl.createEl('p', { text: t(
+        if (this.invalid) this.contentEl.createEl('p', { cls: 'rudonium-form-warning', attr: { role: 'alert' }, text: t(
             'The stored rules could not be read. You can replace them by saving this list.',
             'Сохранённые правила не удалось прочитать. Можно заменить их, сохранив этот список.') })
         const list = this.contentEl.createEl('fieldset', { cls: 'rudonium-rule-form' })
-        for (let index = 0; index < this.rules.length; index++) this.renderRule(list, this.rules[index], index, t)
+        const expand = this.rules.map((rule, index) => this.renderRule(list, rule, index, t))
+        if (activeIndex !== undefined) expand[activeIndex]?.()
+        else if (expand.length === 1) expand[0](false)
+        if (!expand.length && !this.invalid) list.createEl('p', { cls: 'rudonium-form-context', text: t('No rules yet', 'Правил пока нет') })
         const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
         const add = this.contentEl.createEl('button', { text: t('Add Rule', 'Добавить правило') })
         const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
@@ -80,7 +85,7 @@ class ExportRulesModal extends Modal {
         add.onclick = () => {
             if (this.busy || this.rules.length >= 64) return
             this.rules.push({ id: crypto.randomUUID(), name: '', fields: [], tags: [] })
-            this.render()
+            this.render(this.rules.length - 1)
         }
         save.onclick = async () => {
             if (this.busy) return
@@ -88,6 +93,7 @@ class ExportRulesModal extends Modal {
             if (!rules) {
                 status.setText(t('Check each rule name and action. Every mapped target must be unique and have a valid source.',
                     'Проверьте название и действие каждого правила. Для каждого поля назначения нужен один допустимый источник.'))
+                expand[this.rules.findIndex(rule => !validateExportRules([rule]))]?.()
                 return
             }
             const invalid = rules.find(rule => rule.model && !Object.prototype.hasOwnProperty.call(this.plugin.fields_dict, rule.model) ||
@@ -95,6 +101,7 @@ class ExportRulesModal extends Modal {
             if (invalid) {
                 status.setText(t(`Check the model and target fields of “${invalid.name}”.`,
                     `Проверьте модель и поля назначения правила «${invalid.name}».`))
+                expand[rules.indexOf(invalid)]()
                 return
             }
             this.busy = true
@@ -117,12 +124,22 @@ class ExportRulesModal extends Modal {
         }
     }
 
-    private renderRule(parent: HTMLElement, rule: ExportRule, index: number, t: UiText): void {
-        const section = parent.createEl('section')
-        section.createEl('h3', { text: t(`Rule ${index + 1}`, `Правило ${index + 1}`) })
+    private renderRule(parent: HTMLElement, rule: ExportRule, index: number, t: UiText): (focus?: boolean) => void {
+        const panel = parent.createEl('details', { cls: 'rudonium-form-panel' })
+        const summary = panel.createEl('summary')
+        const title = summary.createEl('strong')
+        const condition = summary.createEl('span')
+        const describe = () => {
+            title.setText(rule.name || t('New rule', 'Новое правило'))
+            const filters = [rule.folder, rule.heading && '# ' + rule.heading,
+                rule.property && rule.property.key + ' = ' + rule.property.value].filter(Boolean)
+            condition.setText(filters.join(' · ') || t('All cards in this profile', 'Все карточки профиля'))
+        }
+        describe()
+        const section = panel.createEl('section')
         const text = (name: string, current: string | undefined, change: (value: string) => void, placeholder = '') => {
             new Setting(section).setName(name).addText(input => input.setPlaceholder(placeholder).setValue(current ?? '')
-                .onChange(value => { if (!this.busy) change(value.trim()) }))
+                .onChange(value => { if (!this.busy) { change(value.trim()); describe() } }))
         }
         text(t('Rule name', 'Название правила'), rule.name, value => { rule.name = value })
         text(t('Folder path', 'Путь папки'), rule.folder, value => { rule.folder = value || undefined }, 'Knowledge/Places')
@@ -143,7 +160,7 @@ class ExportRulesModal extends Modal {
         text(t('Additional tags', 'Дополнительные теги'), rule.tags.join(' '),
             value => { rule.tags = value.split(/\s+/u).filter(Boolean).map(tag => tag.replace(/^#/, '').replace(/\//g, '::')) },
             'dictionary de')
-        for (const field of rule.fields) this.renderField(section, rule, field, t)
+        for (const field of rule.fields) this.renderField(section, rule, field, t, index)
         const controls = section.createDiv({ cls: 'modal-button-container' })
         controls.classList.add('rudonium-wrap-controls')
         const addField = controls.createEl('button', { text: t('Map Field', 'Сопоставить поле') })
@@ -151,14 +168,14 @@ class ExportRulesModal extends Modal {
         addField.onclick = () => {
             if (this.busy || rule.fields.length >= 64) return
             rule.fields.push({ target: '', source: 'field', value: '' })
-            this.render()
+            this.render(index)
         }
         const move = (distance: number) => {
             if (this.busy || index + distance < 0 || index + distance >= this.rules.length) return
             const adjacent = index + distance
             this.rules[index] = this.rules[adjacent]
             this.rules[adjacent] = rule
-            this.render()
+            this.render(adjacent)
         }
         const up = controls.createEl('button', { text: t('Move Up', 'Выше') })
         up.disabled = index === 0
@@ -166,11 +183,16 @@ class ExportRulesModal extends Modal {
         const down = controls.createEl('button', { text: t('Move Down', 'Ниже') })
         down.disabled = index === this.rules.length - 1
         down.onclick = () => move(1)
-        const remove = controls.createEl('button', { text: t('Remove Rule', 'Удалить правило') })
-        remove.onclick = () => { if (!this.busy) { this.rules.splice(index, 1); this.render() } }
+        const remove = controls.createEl('button', { cls: 'rudonium-form-remove', text: t('Remove Rule', 'Удалить правило') })
+        remove.onclick = () => {
+            if (this.busy) return
+            this.rules.splice(index, 1)
+            this.render(Math.min(index, this.rules.length - 1))
+        }
+        return (focus = true) => { panel.open = true; if (focus) summary.focus() }
     }
 
-    private renderField(parent: HTMLElement, rule: ExportRule, field: ExportRuleField, t: UiText): void {
+    private renderField(parent: HTMLElement, rule: ExportRule, field: ExportRuleField, t: UiText, index: number): void {
         const sourceTitle: Record<ExportRuleFieldSource, string> = {
             field: t('Parsed field', 'Поле карточки'),
             property: t('YAML property', 'Свойство YAML'),
@@ -200,7 +222,7 @@ class ExportRulesModal extends Modal {
             .addButton(button => button.setButtonText(t('Remove', 'Убрать')).onClick(() => {
                 if (this.busy) return
                 rule.fields = rule.fields.filter(item => item !== field)
-                this.render()
+                this.render(index)
             }))
     }
 }

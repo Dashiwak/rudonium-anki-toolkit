@@ -95,3 +95,22 @@ test('unreadable Anki notes use available audit source lines without duplicating
     assert.deepEqual(Array.from(map.get(55), row => [row.path, row.line, row.markerLine]),
         [['One.md', 12, 14], ['Two.md', 77, 77]])
 })
+
+test('full audit checks new rows against Anki in bounded batches and reports an incomplete response', async () => {
+    const api = await cards()
+    const result = snapshot()
+    const budget = { count: 0, bytes: 100000 }
+    const group = {path:'Examples.md', count:27}
+    result.unlinked.push(group)
+    for (let i = 0; i < group.count; i++) api.addAuditUnlinkedCard(group, i + 1, 'Word',
+        {deckName:'Deck', modelName:'Deutsch', fields:{Word:'Wort ' + i}}, budget)
+    const batches = []
+    const complete = await api.auditNewFirstFields(result, async notes => {
+        batches.push(notes.length)
+        return notes.map(note => note.fields.Word === 'Wort 26' ? {canAdd:false, error:'duplicate'} : {canAdd:true})
+    }, async () => true)
+    assert.equal(complete, true)
+    assert.deepEqual(batches, [25, 2])
+    assert.equal(api.auditFirstFieldDuplicates(result)[0].line, 27)
+    assert.equal(await api.auditNewFirstFields({...result}, async () => [], async () => true), false)
+})

@@ -72,29 +72,30 @@ export function addRegexpWizard(container: HTMLElement, app: App, t: UiText, fie
                 }
                 render()
             }))
-        let layoutControl: DropdownComponent, countControl: DropdownComponent
-        new Setting(body).setName(t('Answer layout', 'Формат ответа')).addDropdown(control => {
-            layoutControl = control
-            control.addOption('line', t('Single line', 'Одна строка'))
-                .addOption('block', t('Multiple paragraphs', 'Несколько абзацев'))
-                .setValue(multiline ? 'block' : 'line').onChange(value => { multiline = value === 'block'; updateExample() })
-        })
-        new Setting(body).setName(t('Number of fields', 'Количество полей')).addDropdown(control => {
-            countControl = control
-            for (let n = 2; n <= fields.length; n++) control.addOption(String(n), String(n))
-            control.setValue(String(count)).onChange(value => { count = Number(value); updateExample() })
-        })
-        let separatorInput: HTMLInputElement
-        const separatorRow = new Setting(body).setName(t('Field separator', 'Разделитель полей'))
-            .addText(control => { separatorInput = control.inputEl; control.setValue(separator).onChange(value => { separator = value; updateExample() }) })
         const sampleRow = new Setting(body.createDiv({ cls: 'rudonium-wizard-sample' })).setName(t('Sample Markdown line', 'Пример строки Markdown'))
         let sampleInput: HTMLTextAreaElement
         sampleRow.addTextArea(control => {
             sampleInput = control.inputEl
             control.setValue(sample).onChange(value => { sampleEdited = true; sample = value; render() })
         })
-        const preview = body.createDiv({ attr: { 'aria-live': 'polite' } })
-        const details = body.createEl('details')
+        const manual = body.createDiv({ cls: 'rudonium-wizard-manual' })
+        let layoutControl: DropdownComponent, countControl: DropdownComponent
+        new Setting(manual).setName(t('Answer layout', 'Формат ответа')).addDropdown(control => {
+            layoutControl = control
+            control.addOption('line', t('Single line', 'Одна строка'))
+                .addOption('block', t('Multiple paragraphs', 'Несколько абзацев'))
+                .setValue(multiline ? 'block' : 'line').onChange(value => { multiline = value === 'block'; updateExample() })
+        })
+        new Setting(manual).setName(t('Number of fields', 'Количество полей')).addDropdown(control => {
+            countControl = control
+            for (let n = 2; n <= fields.length; n++) control.addOption(String(n), String(n))
+            control.setValue(String(count)).onChange(value => { count = Number(value); updateExample() })
+        })
+        let separatorInput: HTMLInputElement
+        const separatorRow = new Setting(manual).setName(t('Field separator', 'Разделитель полей'))
+            .addText(control => { separatorInput = control.inputEl; control.setValue(separator).onChange(value => { separator = value; updateExample() }) })
+        const preview = body.createDiv({ cls: 'rudonium-wizard-result', attr: { 'aria-live': 'polite' } })
+        const details = body.createEl('details', { cls: 'rudonium-form-help' })
         const expressionLabel = t('Generated regular expression', 'Получившееся регулярное выражение')
         details.createEl('summary', { text: expressionLabel })
         const code = details.createEl('textarea', { cls: 'rudonium-wizard-expression', attr: { 'aria-label': expressionLabel } })
@@ -151,6 +152,7 @@ export function addRegexpWizard(container: HTMLElement, app: App, t: UiText, fie
                             'Введите карточку, например «- Вопрос :: Ответ», или полный блок :::anki.')
                 }
             }
+            manual.hidden = automatic
             layoutControl.setDisabled(automatic)
             countControl.setDisabled(automatic)
             separatorInput.disabled = automatic || (multiline && count === 2)

@@ -1,5 +1,7 @@
 # Rudonium Anki Toolkit · Documentation / Документация
 
+[Wiki · Справочник по задачам](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/Home.md) · [Первая карточка](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/01-start.md) · [Аудио](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/04-audio.md) · [Журнал синхронизации](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/05-journal.md)
+
 | English | Русский |
 | --- | --- |
 | [Quick start and installation](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/quick-start.md) | [Быстрый старт и установка](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/ru/quick-start.md) |

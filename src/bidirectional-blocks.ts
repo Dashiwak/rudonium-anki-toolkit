@@ -27,7 +27,7 @@ export interface ExplicitFieldSpan {
     value: string
     spaceWhenFilled: boolean
     spaceBeforeHashtagsWhenFilled?: boolean
-    /** Original bytes when the page-selection tag sits inside the editable text. */
+    /** Original text before stripping a page tag or normalizing study syntax. */
     pageSource?: string
 }
 
@@ -40,6 +40,10 @@ export interface BidirectionalBlock {
     /** Start of the local-only notes on a dedicated card page. */
     answerBoundary?: number
     fieldPair?: readonly [string, string]
+    /** Confirmed profile-specific name of a managed Image Occlusion attachment in Anki. */
+    studyImageAlias?: string
+    /** Both starter pair rules reserve :: and ::: to disambiguate their source. */
+    studyPair?: boolean
     /** Line start before trailing Tags, suspension, ID, or END in an explicit block. */
     namedFieldInsertAt?: number
     blockSyntax?: DuplicateMarkerSyntax

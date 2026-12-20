@@ -117,9 +117,11 @@ test('history viewer filters modes, directions and IDs, renders field content as
         empty() { for (const child of this.nodes.flatMap(node => node.descendants())) child.isConnected = false; this.nodes = [] }
         setText(text) { this.text = text }
         focus() { focused = this }
+        click() { if (this.onclick) this.onclick() }
         setAttribute(name, value) { this.attrs[name] = value }
         createEl(tag, opts) { const child = new El(tag, opts); child.parent = this; this.nodes.push(child); return child }
         createDiv(opts) { return this.createEl('div', opts) }
+        createSpan(opts) { return this.createEl('span', opts) }
         descendants() { return [this, ...this.nodes.flatMap(child => child.descendants())] }
     }
     const stack = []
@@ -132,7 +134,7 @@ test('history viewer filters modes, directions and IDs, renders field content as
     const { plugin } = host()
     plugin.settings.SYNC_CHANGE_HISTORY = true
     const modules = await load(['sync-change-history', 'sync-change-history-ui', 'issue-badge', 'sync-history-undo', 'dialog-confirmation', 'dialog-confirmation-core'], {
-        uiFor: () => (_en, ru) => ru, installModalLayout() {}, Modal,
+        uiFor: () => (_en, ru) => ru, uiDiagnostic: error => error.message, installModalLayout() {}, Modal,
     })
     const history = modules['sync-change-history']
     await history.recordSyncChanges(plugin, [change(11), change(12, { mode: 'two-way', direction: 'to-obsidian', action: 'skip', issueKind: 'marker' })])
@@ -142,7 +144,14 @@ test('history viewer filters modes, directions and IDs, renders field content as
     const all = () => dialog.contentEl.descendants()
     const find = (tag, text) => all().find(node => node.tag === tag && node.text === text)
     const count = () => all().filter(node => node.attrs['aria-controls']).length
-    assert.deepEqual(all().filter(node => node.tag === 'th').map(node => node.text), ['Время', 'Результат', 'Файл'])
+    assert.equal(find('button', 'Все').nodes[0].text, '2')
+    assert.equal(find('button', 'Успешно').nodes[0].text, '1')
+    assert.equal(find('button', 'Пропущено').nodes[0].text, '1')
+    assert.ok(find('span', 'Показано 2 из 2'))
+    assert.equal(all().filter(node => node.tag === 'tbody').length, 2)
+    assert.equal(all().filter(node => node.tag === 'time').length, 2)
+    assert.ok(find('span', 'Успешно'))
+    assert.ok(find('span', 'Пропущено'))
     const toggle = all().find(node => node.attrs['aria-controls'])
     const panel = all().find(node => node.attrs.id === toggle.attrs['aria-controls'])
     assert.equal(panel.hidden, true)
@@ -156,20 +165,25 @@ test('history viewer filters modes, directions and IDs, renders field content as
     assert.ok(find('pre', '<img src=x>'))
     assert.ok(find('pre', '(Пусто)'))
     const search = all().find(node => node.attrs.type === 'search')
-    assert.equal(search.parent.parent.parent.tag, 'details')
-    assert.equal(search.parent.parent.parent.open, false)
+    assert.equal(search.parent.parent.parent, dialog.contentEl)
     const retention = all().find(node => node.attrs.type === 'number')
     assert.equal(retention.parent.parent.tag, 'fieldset')
     assert.notEqual(retention.parent.parent, search.parent.parent)
     const [outcome, issue, mode, direction] = all().filter(node => node.tag === 'select')
-    assert.equal(find('button', 'Обновить').parent, outcome.parent.parent)
+    assert.equal(find('button', 'Обновить').parent, search.parent.parent)
     assert.equal(outcome.parent.parent, issue.parent.parent)
+    assert.equal(issue.parent.parent.parent.tag, 'details')
+    assert.equal(issue.parent.parent.parent.open, false)
+    assert.equal(issue.parent.parent, direction.parent.parent)
     outcome.value = 'problems'; outcome.onchange()
     assert.equal(count(), 1)
     assert.equal(find('b', '7').parent, find('span', 'Код ошибки: '))
     assert.ok(all().some(node => node.tag === 'strong' && node.text.includes('Непривязанный или повреждённый маркер ID (Код ошибки: 7)')))
     issue.value = 'duplicateId'; issue.onchange()
     assert.equal(count(), 0)
+    assert.ok(find('summary', 'Дополнительные фильтры · 2'))
+    assert.ok(find('span', 'Показано 0 из 0'))
+    assert.ok(find('div', 'Подходящих операций нет.'))
     issue.value = ''; outcome.value = 'success'; outcome.onchange()
     assert.equal(count(), 1)
     outcome.value = ''; mode.value = 'two-way'; mode.onchange()
@@ -218,6 +232,85 @@ test('history viewer filters modes, directions and IDs, renders field content as
     assert.equal(find('button', 'Закрыть').disabled, false)
     assert.equal(focused, find('button', 'Обновить'))
     assert.equal((await history.readSyncChanges(plugin)).length, 0)
+    // The title toggle, counters and column dialogs must filter the same records.
+    plugin.saveAllData = async () => {}
+    await history.recordSyncChanges(plugin, [
+        change(101, { firstField: 'A'.repeat(200) }), change(102, { firstField:'tower',action:'error' }),
+        change(103, { firstField:'bridge',issueKind:'collision',action:'skip' }),
+        change(104, { firstField:'river',action:'skip',path:'Other.md' }),
+        change(105, { firstField:'house',action:'unknown',path:'Other.md' }),
+    ])
+    await find('button','Обновить').onclick()
+    await tick()
+    find('button','Сбросить').onclick()
+    const first = viewer.titleEl.descendants().find(node=>node.attrs.type==='checkbox')
+    first.checked=true
+    await first.onchange()
+    assert.equal(plugin.settings.SYNC_HISTORY_SHOW_FIRST,true)
+    assert.equal(count(),5)
+    assert.equal(find('strong','A'.repeat(99)+'…').attrs.title,'A'.repeat(99)+'…')
+    const status = ['Успешно','Ошибки','Конфликты','Пропущено','Без подтверждения']
+    for(let mask=0;mask<32;mask++){
+        find('button','Все').onclick()
+        status.forEach((s,i)=>{if(mask & (1<<i))find('button',s).onclick()})
+        assert.equal(count(),mask?status.filter((_,i)=>mask & (1<<i)).length:5)
+    }
+    find('button','Все').onclick()
+    find('button','Операция и файл ⌄').onclick()
+    const file = all().find(node => node.attrs['aria-label']==='История/Крепости.md')
+    file.checked=true
+    file.onchange()
+    find('button','Применить').onclick()
+    assert.equal(count(),3)
+    find('button','Ошибки').onclick()
+    find('button','Конфликты').onclick()
+    assert.equal(count(),2)
+    assert.equal(find('button','Все').nodes[0].text,'3')
+    assert.equal(find('button','Пропущено').nodes[0].text,'0')
+    const pick = all().find(node=>node.attrs['aria-label']==='Выбрать видимые строки')
+    pick.checked=true
+    pick.onchange()
+    find('button','Ошибки').onclick()
+    assert.equal(count(),1)
+    const deleting = find('button','Удалить из журнала').onclick()
+    find('button','Удалить записи').onclick()
+    await deleting
+    assert.deepEqual(Array.from(await history.readSyncChanges(plugin),row=>row.noteId),[105,104,102,101])
+    find('button','Сбросить').onclick()
+    assert.equal(count(),4)
+    find('button','Время ↓').onclick()
+    const oldest=all().find(node=>node.tag==='select')
+    oldest.value='old'
+    oldest.onchange()
+    find('button','Применить').onclick()
+    assert.equal(all().find(node=>node.attrs['aria-controls']).text,'История/Крепости.md')
+    first.checked=false
+    await first.onchange()
+    assert.equal(find('strong','A'.repeat(99)+'…'),undefined)
+
+    // A disk error before or after committing a selected deletion must not leave
+    // stale checkboxes or a stale count for the next operation.
+    const write = adapter.write
+    for (const failAt of [1, 2]) {
+        let writes = 0
+        adapter.write = async (path, data) => {
+            if (++writes === failAt) throw new Error('simulated disk error')
+            return write(path, data)
+        }
+        const selected = all().find(node => node.attrs['aria-label'] === 'Выбрать строку 1')
+        selected.checked = true
+        selected.onchange()
+        const pendingDelete = find('button', 'Удалить из журнала').onclick()
+        find('button', 'Удалить записи').onclick()
+        await pendingDelete
+        adapter.write = write
+        assert.equal(writes, failAt)
+        assert.equal(count(), failAt === 1 ? 4 : 3)
+        assert.equal(count(), (await history.readSyncChanges(plugin)).length)
+        assert.ok(find('p', 'simulated disk error'))
+        assert.equal(find('button', 'Закрыть').disabled, false)
+        assert.ok(all().filter(node => node.attrs['aria-label']?.startsWith('Выбрать строку ')).every(node => !node.checked))
+    }
 })
 
 test('choosing a new retention takes effect immediately, independently of history recording, including after restart', async () => {
@@ -482,3 +575,86 @@ test('0.16.5 history uses current labels and semantic filters without rewriting 
     }
     assert.equal(files.get(path), receipt)
 })
+
+// Journal labels are summaries. Never infer them from an edited field, an old
+// title or the filename of a media transfer.
+test('first-field excerpts stay within 100 Unicode code points and leave the undo payload intact', async () => {
+    const api = (await ready)['sync-change-history']
+    const {plugin} = host()
+    plugin.settings.SYNC_CHANGE_HISTORY = true
+    const lengths = [0, 1, 25, 99, 100, 101, 200, 500, 2048, 10000]
+    const inputs = lengths.flatMap(n => ['A', 'я', '海', '😀'].map(c => c.repeat(n)))
+    for (const before of inputs) {
+        const label = api.historyFirstField(before)
+        const chars = Array.from(before)
+        assert.equal(label, !before ? undefined : chars.length > 100 ? chars.slice(0, 99).join('') + '…' : before)
+    }
+    assert.equal(api.historyFirstField('ж'.repeat(98) + '👩‍💻'.repeat(60)), 'ж'.repeat(98) + '…')
+    assert.equal(api.historyFirstField('a'.repeat(98) + 'e\u0301'.repeat(70)), 'a'.repeat(98) + '…')
+    assert.equal(api.historyFirstField('<!--' + 'a'.repeat(8184) + '-->😀😀'), undefined)
+    assert.equal(api.historyFirstField('Word<!--' + 'secret'.repeat(2000) + '-->'), 'Word…')
+    assert.equal(api.historyFirstField('<b>Зимний</b>\n   [[замок|дворец]] &amp; **сад** [sound:W.mp3]'), 'Зимний дворец & сад')
+    assert.equal(api.historyFirstField('  ![[Media/test.mp3]]  '), undefined)
+    assert.equal(api.historyFirstField('{{c1::Haus::дом}} [Quelle](source.md)'), 'Haus Quelle')
+    const after = 'Б'.repeat(200)
+    await api.recordSyncChanges(plugin, [
+        change(4, { firstField: after, fields: [{name:'Front',before:'old',after}], undo: {kind:'fields',model:'Basic'} }),
+        change(5, { title:'Front.jpg', action:'media' }), change(6, { title:'legacy title' }),
+    ])
+    const [legacy, media, row] = await api.readSyncChanges({...plugin})
+    assert.equal(legacy.firstField, undefined)
+    assert.equal(media.firstField, undefined)
+    assert.equal(row.firstField, 'Б'.repeat(99) + '…')
+    assert.equal(row.fields[0].after, after)
+    assert.equal(row.undo.kind, 'fields')
+    plugin.settings.SYNC_HISTORY_SAVE_FIRST = false
+    await api.recordSyncChanges(plugin, [change(7, { firstField:'Private' })])
+    const rows = await api.readSyncChanges(plugin)
+    assert.equal(rows[0].firstField, undefined)
+    assert.equal(rows.at(-1).firstField, row.firstField)
+})
+
+test('selected history deletion survives a concurrent append, both slots, duplicate labels, stale selection and legacy records', async () => {
+    const api = (await ready)['sync-change-history']
+    const {plugin,files} = host()
+    plugin.settings.SYNC_CHANGE_HISTORY = true
+    await api.recordSyncChanges(plugin, [1,2,3].map(id=>change(id,{firstField:'same'})))
+    const rows = await api.readSyncChanges(plugin)
+    const append = api.recordSyncChanges(plugin,[change(4)])
+    const deleting = api.deleteSyncChanges(plugin,[rows[0],rows[2]])
+    await append
+    assert.equal(await deleting,2)
+    assert.deepEqual(Array.from(await api.readSyncChanges({...plugin}), r=>r.noteId),[4,2])
+    for(const slot of files.values())assert.deepEqual(JSON.parse(slot).rows.map(r=>r.noteId),[2,4])
+    await assert.rejects(api.deleteSyncChanges(plugin,[rows[0]]),/History changed/)
+    await api.clearSyncChanges(plugin)
+    files.set('.my-config/plugins/plugin/sync-change-history.json.1', JSON.stringify({
+        version:1,revision:1,rows:[change(9,{at:'2026-03-01T10:00:00Z'})]
+    }))
+    const old = await api.readSyncChanges(plugin)
+    await api.recordSyncChanges(plugin,[change(10)])
+    await assert.rejects(api.deleteSyncChanges(plugin,old),/History changed/)
+    const current = await api.readSyncChanges(plugin)
+    assert.equal(await api.deleteSyncChanges(plugin,[current[1]]),1)
+    assert.deepEqual(Array.from(await api.readSyncChanges(plugin),r=>r.noteId),[10])
+})
+
+test('two-way first field follows the model field order and the actual observed write', async () => {
+    const modules = await load(['bidirectional-change-history', 'sync-change-history'], {})
+    const {plugin} = host()
+    plugin.settings.SYNC_CHANGE_HISTORY = true
+    plugin.fields_dict = {Basic:['Front','Back']}
+    const log = new modules['bidirectional-change-history'].BidirectionalChanges(plugin, 'User')
+    const note = value => ({modelName:'Basic',fields:{Back:{value:'Never this'},Front:{value}},tags:[]})
+    await log.remoteWrite([{id:1,path:'Cards.md',title:'Draft',before:note('Before'),request:{
+        action:'updateNoteFields',params:{note:{id:1,fields:{Front:'<i>Confirmed</i>'}}}
+    }}],async()=>{},async()=>new Map([[1,note('<i>Confirmed</i>')]]),()=>false)
+    log.add({path:'Cards.md',title:'Haus.mp3',audioPath:'Audio/Haus.mp3',firstField:'Haus',direction:'to-obsidian',action:'media'})
+    await log.flush()
+    const [sound,edit] = await modules['sync-change-history'].readSyncChanges(plugin)
+    assert.equal(edit.firstField,'Confirmed')
+    assert.equal(sound.firstField,'Haus')
+    assert.equal(sound.title,'Haus.mp3')
+    assert.equal(sound.audioPath,'Audio/Haus.mp3')
+})
+

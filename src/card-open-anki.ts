@@ -114,11 +114,5 @@ export function registerOpenCardInAnki(plugin: MyPlugin): void {
             if (view.file?.extension.toLowerCase() === 'md') void openCurrentCardInAnki(plugin, editor, view.file)
         },
     })
-    plugin.registerEvent(plugin.app.workspace.on('editor-menu', (menu, editor, view) => {
-        const file = view.file
-        if (file?.extension.toLowerCase() !== 'md') return
-        menu.addItem(item => item.setTitle(uiFor(plugin.settings)('Open Card in Anki', 'Открыть карточку в Anki'))
-            .setIcon('external-link').onClick(() => { void openCurrentCardInAnki(plugin, editor, file) }))
-    }))
     plugin.register(() => { opens.get(plugin)?.abort(); opens.delete(plugin) })
 }

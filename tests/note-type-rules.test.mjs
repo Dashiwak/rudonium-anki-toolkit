@@ -8,7 +8,10 @@ import { test } from 'node:test'
 const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 const load = name => stripTypeScriptTypes(readFileSync(overlay.file(name + '.ts'), 'utf8'), { mode: 'transform' })
 const presets = moduleUrl(load('card-format-presets'))
-const rules = moduleUrl(load('note-type-rules').replace("'./card-format-presets'", JSON.stringify(presets)))
+const delimited = moduleUrl(load('delimited-rule'))
+const patch = s => s.replace("'./delimited-rule'", JSON.stringify(delimited))
+const study = moduleUrl(patch(load('study-rules')).replace("'./mask-codec'", JSON.stringify(moduleUrl(load('mask-codec')))))
+const rules = moduleUrl(patch(load('note-type-rules')).replace("'./study-rules'", JSON.stringify(study)).replace("'./card-format-presets'", JSON.stringify(presets)))
 const { selectableCardFormats, knowledgeBulletExpression, pageCardExpression } = await import(presets)
 const { configuredModels, presetId, readRule, ruleProblem, withRule } = await import(rules)
 const t = en => en

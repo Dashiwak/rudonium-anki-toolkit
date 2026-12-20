@@ -37,7 +37,7 @@ export class SkippedRunBuilder {
             ? JSON.stringify(['source', source.path, source.line, startColumn])
             : JSON.stringify(['id', source.id])
         let rows = this.byKind.get(kind)
-        if (!rows) this.byKind.set(kind, rows = new Map())
+        if (!rows) this.byKind.set(kind, rows = new Map<string, SkippedRunRecord>())
         const previous = rows.get(key)
         // Prefer a concrete source over an ID-only inventory entry for the same note.
         if (!previous || !previous.path && source.path || previous.path === source.path && !previous.line && source.line) {

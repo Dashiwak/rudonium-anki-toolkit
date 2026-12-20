@@ -255,10 +255,13 @@ test('selecting a cursor line in the full file viewer preserves the draft and up
     editor.value = block + ' draft change'
     editor.oninput()
     button('Open Current File').onclick()
+    assert.equal(state.modal.titleEl.text, 'Внешний вид.md')
+    assert.ok(find('Dictionary/'))
     const full = find('Destination file contents')
     full.selectionStart = full.selectionEnd = full.value.indexOf('row 11') + 3
     full.onkeyup()
     assert.ok(find('Cursor · line 11'))
+    assert.ok(state.modal.contentEl.children.at(-1).children.includes(find('Cursor · line 11')))
     button('Use This Line').onclick()
     assert.equal(element('input').value, '11')
     assert.equal(element('textarea').value, editor.value)

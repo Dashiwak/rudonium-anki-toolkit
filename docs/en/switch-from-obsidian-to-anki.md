@@ -10,22 +10,24 @@ If you already study cards written with Obsidian_to_Anki, you can keep their Mar
 4. When the transfer finishes, choose **Done**. To create a vault backup separately, open **Archives, Backup and Transfer** in Settings.
 5. Open the Anki profile you used before and leave AnkiConnect running. One-way export keeps your previous settings. Bidirectional sync, automatic backups and the change log start off. If you had scheduled exports, the old **Auto-scan interval (minutes)** still applies. Set it to `0` if you want to check a card manually before the next scheduled export.
 
-After the transfer, the ![Anki ribbon icon](../../Images/anki-ribbon-sync.png) button in the left ribbon runs **Rudonium — Sync vault with Anki** for the imported folder scope. Use the single-card preview below to check your first linked block.
+After the transfer, the **R** button in the left ribbon runs **Rudonium — Sync vault with Anki** for the imported folder scope. Use the single-card preview below to check your first linked block.
 
 If Rudonium already has saved settings, it keeps that configuration. You can compare the values below with your old setup and adjust individual rules.
 
 ## Check one note type
 
-In Rudonium’s settings, open **Note type rules**. If you added, removed or changed fields in Anki, keep Anki running and click **Refresh note types**. Find the type you used and click **Edit**.
+In Rudonium’s settings, open **Cards → Markdown rules**. If you added, removed or changed fields in Anki, keep Anki running and click **Refresh note types**. Find the type you used and click **Edit**.
 
 | What you used in Obsidian_to_Anki | What to check in Rudonium |
 | --- | --- |
-| A custom regular expression | **Card format** shows the matching preset or **Custom regular expression**. Check the expression and the order of the Anki fields. |
+| A custom regular expression | **Card format** shows the matching preset or **Regular expression**, then **Template → No template**. Check the expression and the order of the Anki fields. |
 | A block with no regular expression | Under **Syntax Settings**, check **Begin Note** and **End Note**. The block format shows your saved markers, including custom markers such as `!--` and `!---`. |
 | A link to the source note | **File link field** should show the Anki field you selected, for example `File`. **Defaults → Add File Link** controls whether Rudonium writes that link. |
 | A source path and heading | **Context field** should show the field you selected, for example `Context`. **Defaults → Add Context** controls whether Rudonium appends the path and heading. |
 
-Obsidian_to_Anki offered the first Anki field as a default destination. Rudonium lists an imported type when it has a regular expression or a file link **or** context mapping to a field other than the first. For example, if only `EnDic26` used dedicated `File` and `Context` fields and all other types kept their defaults, you should see one imported rule. Explicit blocks still work for other note types named in your Markdown. You can add a rule later if you want to customize one.
+An empty regular expression can represent an existing block format, including START / END. Check the original markers and field order before assigning any new format. If the **Needs matching** section appears in Quick Start, choose **Match…** beside the affected rule and expand **Original rule**. Select the corresponding Anki type. If the old file or context field is missing, choose a replacement or explicitly select **No field**. Click **Match**, then **Save Setup**. If the choice is uncertain, select **Keep disabled** until you can check the original note.
+
+Select **Add Rudonium default rules** only if you want to add more formats. Review available note types and separators. If Knowledge already owns `::`, keep its existing rule. Do not assign the same separator to Basic. [Migration checklist in Russian](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/07-migration.md)
 
 ## Check a linked block before exporting
 

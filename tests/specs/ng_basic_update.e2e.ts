@@ -99,6 +99,7 @@ describe(test_name_fmt, () => {
     it('fits issue commands on one row when possible and wraps them within a narrow window', async () => {
         const css = fs.readFileSync(path.resolve('styles.css'), 'utf8')
         for (const labels of [
+            ['Исправить формат', 'Аудит', 'Пропустить'],
             ['Убрать связь с отсутствующей записью', 'Провести аудит', 'Пропустить эту запись'],
             ['Remove the link to the missing note', 'Run Audit', 'Skip this record'],
         ]) {
@@ -116,7 +117,7 @@ describe(test_name_fmt, () => {
                         style.textContent = '.notice-container {position:fixed;right:10px;width:340px}' + stylesheet
                         doc.head.append(style)
                         const container = doc.createElement('div')
-                        container.className = 'notice-container'
+                        container.className = 'notice-container rudonium-notice-stack rudonium-wide-notice-stack'
                         doc.body.append(container)
                         container.innerHTML = '<div class="notice rudonium-native-notice rudonium-native-issue">' +
                             '<div class="rudonium-notice-message"><div class="rudonium-issue-notice">' +
@@ -137,13 +138,127 @@ describe(test_name_fmt, () => {
                         const rows = new Set(Array.from(row.children, el => Math.round(el.getBoundingClientRect().top)))
                         const outside = Array.from(container.querySelectorAll('button'), el => el.getBoundingClientRect())
                             .some(rect => rect.left < 0 || rect.right > viewport || rect.width <= 0)
-                        return { rows: rows.size, outside }
+                        const primary = row.querySelector('button')!
+                        const clipped = primary.scrollWidth > primary.clientWidth + 1 || primary.scrollHeight > primary.clientHeight + 1
+                        return { rows: rows.size, outside, clipped }
                     } finally { frame.remove() }
                 }, css, width, labels)
                 assert(!layout.outside, 'all commands stay inside the viewport')
+                assert(!layout.clipped, 'the entire primary button label stays visible')
                 assert(width === 1000 ? layout.rows === 1 : layout.rows > 1, 'responsive command wrapping')
             }
         }
+    })
+
+    it('aligns the settings columns in the ribbon dialog and native settings pane', async () => {
+        const css = fs.readFileSync(path.resolve('styles.css'), 'utf8')
+        const problems = await browser.execute((stylesheet: string) => {
+            const frame = document.createElement('iframe')
+            frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:1200px;height:900px;border:0'
+            document.body.append(frame)
+            try {
+                const doc = frame.contentDocument!
+                const style = doc.createElement('style')
+                // Include the row borders and compact first/last rows of the host.
+                style.textContent = `
+                    * { box-sizing: border-box }
+                    html { font-size: 16px }
+                    body { font: 14px sans-serif; --input-height: 30px; --background-modifier-border: #ccc }
+                    select, button, input[type="text"] { height: var(--input-height) }
+                    .modal-content .setting-item:first-child { padding-top: 0 }
+                    .modal-content .setting-item:last-child { padding-bottom: 0 }
+                    .modal-content .setting-item + .setting-item { border-top: 1px solid }
+                ` + stylesheet
+                doc.head.append(style)
+                const pane = doc.createElement('div')
+                pane.className = 'modal-content rudonium-settings-pane'
+                doc.body.append(pane)
+                const select = '<select><option>Профиль с очень длинным названием в настольной Anki</option></select>'
+                const row = (label: string, controls: string, cls = '') => `
+                    <div class="setting-item ${cls}">
+                        <div class="setting-item-info"><div class="setting-item-name">${label}</div></div>
+                        <div class="setting-item-control">${controls}</div>
+                    </div>`
+                const home = select + '<button class="clickable-icon">↻</button>'
+                pane.innerHTML = `
+                    <div class="rudonium-settings-section" data-rudonium-tab="home">
+                        ${row('Профиль Anki', home, 'rudonium-home-selection')}
+                        ${row('Колода по умолчанию', home, 'rudonium-home-selection')}
+                    </div>
+                    <div class="rudonium-settings-section" data-rudonium-tab="cards">
+                        <div class="rudonium-note-rules">
+                            <div class="rudonium-rule-actions"><button>Добавить правило</button></div>
+                            <div data-anki-note-type-refresh>${row('Типы записей и поля из Anki', '<button>Обновить типы записей</button>')}</div>
+                        </div>
+                    </div>
+                    <div class="rudonium-settings-section rudonium-mode-panel" data-rudonium-tab="sync">
+                        ${row('Автоматический запуск', select)}
+                    </div>
+                    <div class="rudonium-settings-section" data-rudonium-tab="sync">
+                        <details open class="rudonium-settings-group anki-settings-disclosure" data-rudonium-settings-group="sync-scope">
+                            <summary>Область синхронизации</summary>
+                            <div class="rudonium-settings-group-body">
+                                <div data-anki-sync-profile>${row('Профиль папок', select + '<button>Настроить профили</button>')}</div>
+                                ${row('Назначение колод', '<button>Настроить назначение колод</button>')}
+                            </div>
+                        </details>
+                    </div>
+                    <div class="rudonium-settings-section" data-rudonium-tab="interface">
+                        ${row('Язык интерфейса', select)}
+                        ${row('Команды в палитре Obsidian', select)}
+                    </div>
+                    <div class="rudonium-rule-editor"><div class="rudonium-marker-body">
+                        <div class="rudonium-marker-controls">
+                            <label class="rudonium-marker-model">Тип записи Anki${select}</label>
+                            <fieldset class="rudonium-marker-formats"><legend>Формат карточки</legend>
+                                <label><input type="radio" name="format" checked><span>Таблица</span></label>
+                                <label><input type="radio" name="format"><span>Блок текста</span></label>
+                            </fieldset>
+                            <label>Маркер<input type="text" placeholder="@словарь"></label>
+                        </div>
+                    </div></div>`
+                const issues: string[] = []
+                const box = (selector: string) => pane.querySelector(selector)!.getBoundingClientRect()
+                for (const native of [true, false]) {
+                    for (const section of pane.querySelectorAll('.rudonium-settings-section')) section.classList.toggle('setting-item', native)
+                    for (const width of [280, 460, 512, 520, 690, 950, 1060]) {
+                        pane.style.width = width + 'px'
+                        const right = pane.getBoundingClientRect().right
+                        const check = (valid: boolean, what: string) => { if (!valid) issues.push([native, width, what].join(' · ')) }
+                        for (const item of pane.querySelectorAll<HTMLElement>('.setting-item')) {
+                            const computed = frame.contentWindow!.getComputedStyle(item)
+                            check(computed.borderTopWidth === '0px' && computed.borderBottomWidth === '0px', 'separator')
+                            check(item.scrollWidth <= item.clientWidth + 1, 'overflow ' + item.className)
+                        }
+                        for (const selector of ['[data-anki-note-type-refresh] button', '.rudonium-rule-actions button',
+                            '.rudonium-mode-panel select', '[data-anki-sync-profile] select', '[data-anki-sync-profile] button',
+                            '.rudonium-settings-group-body > .setting-item button', '[data-rudonium-tab="interface"] select']) {
+                            check(Math.abs(box(selector).right - right) < 1, 'edge ' + selector)
+                        }
+                        const profile = box('.rudonium-home-selection select')
+                        const deck = box('.rudonium-home-selection + .rudonium-home-selection select')
+                        check(Math.abs(profile.left - deck.left) < 1 && Math.abs(profile.width - deck.width) < 1, 'profile and deck')
+                        check(width > 512 ? profile.top < box('.rudonium-home-selection .setting-item-name').bottom
+                            : profile.top > box('.rudonium-home-selection .setting-item-name').bottom, 'selector wrap')
+                        check(Math.abs(box('.rudonium-mode-panel select').left - box('[data-anki-sync-profile] select').left) < 1,
+                            'schedule and scope')
+                        const legend = box('.rudonium-marker-formats legend')
+                        const model = box('.rudonium-marker-model select')
+                        const marker = box('.rudonium-marker-controls input[type="text"]')
+                        for (const radio of pane.querySelectorAll('.rudonium-marker-formats input')) {
+                            const rect = radio.getBoundingClientRect()
+                            check(rect.top >= legend.bottom && rect.right < right, 'radio placement')
+                            if (width >= 690) {
+                                check(Math.abs(model.top - marker.top) <= 1, 'marker and model')
+                                check(Math.abs(rect.top + rect.height / 2 - model.top - model.height / 2) <= 1, 'radio alignment')
+                            } else check(legend.top > model.bottom && marker.top > rect.bottom, 'stacked format choices')
+                        }
+                    }
+                }
+                return issues
+            } finally { frame.remove() }
+        }, css)
+        assert(!problems.length, problems.join('\n'))
     })
 
     it('should send All-done message to console post sync', async () => {

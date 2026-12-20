@@ -137,6 +137,93 @@ test('cancelling an export journal undo keeps its filter, scroll and source row;
     assert.ok(win.contentEl.button('Close'))
 })
 
+test('export journal filters by file, ID, fields and tags and keeps a live match distinct from a confirmed write', async () => {
+    const h = host(), checked = deferred()
+    const record = { at: '2026-12-19T13:15:15Z', profile: 'Demo', path: 'Base/Крепости.md', deck: 'Knowledge' }
+    const rows = [
+        { ...record, key: 'one', noteId: 31, status: 'unknown', kind: 'fields', fields: [['Translation', 'digest']] },
+        { ...record, key: 'two', noteId: 32, status: 'confirmed', kind: 'add-tags', tags: ['German'] },
+        { ...record, key: 'three', noteId: 33, status: 'failed', kind: 'delete', reason: '<b>Error</b>' },
+        { ...record, key: 'four', noteId: undefined, status: 'unknown', kind: 'create' },
+    ]
+    let path, recovered = 0
+    const api = { ...h.api, uiFor: () => (_en, ru) => ru, readExportOperations: async (_plugin, deck) => {
+        assert.equal(deck, 'Knowledge')
+        return rows
+    }, canOfferExportUndo: row => row.status === 'confirmed', requireExpectedAnkiProfile: async () => 'Demo',
+    checkExportOperations: async (actual, profile) => {
+        assert.equal(profile, 'Demo')
+        assert.equal(actual, rows)
+        return checked.promise
+    }, openObsidianFile: async (_app, value) => { path = value } }
+    const journal = (await load(['export-operation-journal-ui','storage-dialog'], api))['export-operation-journal-ui']
+    journal.showExportOperationJournal(h.plugin, { deck: 'Knowledge', recover() { recovered++ } }); await tick()
+    const win = h.dialogs[0], root = win.contentEl
+    const find = text => root.find(el => el.textContent === text)
+    const query = value => {
+        const search = root.querySelector('input')
+        search.value = value
+        search.oninput()
+    }
+    assert.ok(find('Колода · Knowledge'))
+    assert.ok(find('Операций в журнале · 4'))
+    assert.ok(find('Подтверждено 1 · Без подтверждения 2 · Отклонено 1'))
+    assert.equal(root.querySelector('select').value, 'unknown')
+    assert.ok(find('Показано 2 из 2'))
+    query('transLATION')
+    assert.ok(find('Показано 1 из 1'))
+    assert.ok(find('ID 31'))
+    assert.equal(find('digest'), undefined)
+    root.button('Сверить с Anki').onclick(); await tick()
+    assert.equal(root.button('Обновить предпросмотр').disabled, true)
+    checked.resolve(['one']); await tick()
+    assert.ok(find('Сейчас совпадает с Anki'))
+    assert.equal(rows[0].status, 'unknown')
+    assert.equal(root.querySelector('input').value, 'transLATION')
+    assert.equal(root.button('Проверить отмену'), undefined)
+    const filter = root.querySelector('select')
+    filter.value = 'all'; filter.onchange()
+    query('КРЕПОСТИ')
+    assert.ok(find('Показано 4 из 4'))
+    query('German')
+    assert.ok(find('ID 32'))
+    assert.ok(root.button('Проверить отмену'))
+    query('33')
+    assert.ok(find('ID 33'))
+    assert.equal(find('<b>Error</b>').tag, 'div')
+    await root.button(record.path).onclick()
+    assert.equal(path, record.path)
+    query('unknown-filter')
+    assert.ok(find('Подходящих операций нет.'))
+    root.button('Проверить незавершённое создание').onclick()
+    assert.equal(recovered, 1)
+    assert.equal(h.dialogs.length, 0)
+})
+
+test('export journal pagination leaves unfiltered operation counts intact and handles legacy timestamps', async () => {
+    const h = host()
+    const rows = Array.from({ length: 41 }, (_, i) => ({ key: String(i), noteId: 100 + i, status: 'confirmed',
+        kind: 'fields', path: 'Cards.md', profile: 'Test', at: i ? '2026-12-19T13:15:15Z' : 'unknown' }))
+    const api = { ...h.api, readExportOperations: async () => rows, canOfferExportUndo: () => false }
+    const journal = (await load(['export-operation-journal-ui','storage-dialog'], api))['export-operation-journal-ui']
+    let previews = 0
+    journal.showExportOperationJournal(h.plugin, { preview() { previews++ } }); await tick()
+    const root = h.dialogs[0].contentEl
+    const find = text => root.find(el => el.textContent === text)
+    assert.ok(find('Showing 40 of 41'))
+    assert.equal(find('ID 140'), undefined)
+    assert.equal(root.button('Check in Anki'), undefined)
+    root.button('Show 1 More').onclick()
+    assert.ok(find('Showing 41 of 41'))
+    assert.ok(find('ID 140'))
+    const search = root.querySelector('input')
+    search.value = '140'; search.oninput()
+    assert.ok(find('Showing 1 of 1'))
+    assert.ok(find('Recorded operations · 41'))
+    root.button('Open Fresh Preview').onclick()
+    assert.equal(previews, 1)
+})
+
 test('ZIP preview freezes the authorized selection and native close waits for the import receipt', async () => {
     const h = host(), done = deferred()
     let writes = 0, previews = 0, disposed = 0

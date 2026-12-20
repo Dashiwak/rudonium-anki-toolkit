@@ -117,16 +117,18 @@ function promptRows(plugin: MyPlugin, t: UiText, change: Change, rows: RecordRow
                 this.titleEl.setText(t('Linked notes · ', 'Связанные записи · ') + change.model)
                 const lost = rows.filter(row => row.changed).length
                 const eligible = rows.filter(row => change.remove ? row.block : row.converted !== undefined).length
-                this.contentEl.createEl('p', { text: t(`Linked records: ${rows.length}. After the change, ${lost} will lose or change their field mapping.`,
-                    `Связанных записей — ${rows.length}. После изменения правила у ${lost} изменятся поля или пропадёт связь с блоком.`) })
+                const summary = this.contentEl.createDiv({ cls: 'rudonium-impact-summary' })
+                summary.createEl('strong', { text: t(`Affected notes · ${lost} of ${rows.length}`, `Затронуто записей · ${lost} из ${rows.length}`) })
+                if (lost) summary.createEl('span', { text: t('These notes will lose or change their field mappings.',
+                    'У этих записей изменится сопоставление полей или пропадёт связь с блоком.') })
                 this.contentEl.createEl('p', { text: change.remove ? t(
                     `You can keep every card, or delete ${eligible} verified blocks and the Anki notes linked to them. Other blocks stay in Markdown.`,
                     `Можно сохранить все карточки или удалить подтверждённые блоки (${eligible}) и их записи в Anki. Остальной текст сохранится.`) :
                     t(`A verified conversion with the same ID and fields is available for ${eligible} blocks. Other blocks can be edited in Obsidian.`,
                         `Для ${eligible} блоков найден перевод в новый формат с прежним ID и полями. Другие блоки можно отредактировать в Obsidian.`) })
-                const details = this.contentEl.createEl('details')
+                const details = this.contentEl.createEl('details', { cls: 'rudonium-form-panel' })
                 details.createEl('summary', { text: t('Files and linked IDs', 'Файлы и связанные ID') })
-                const list = details.createEl('ul')
+                const list = details.createEl('ul', { cls: 'rudonium-impact-list' })
                 let limit = 0
                 const more = details.createEl('button', { text: t('Show more', 'Показать ещё') })
                 const page = () => {
@@ -134,9 +136,11 @@ function promptRows(plugin: MyPlugin, t: UiText, change: Change, rows: RecordRow
                     for (; limit < end; limit++) {
                         const row = rows[limit]
                         const enabled = change.remove ? !!row.block : row.converted !== undefined
-                        list.createEl('li', { text: `${row.file.path} · ${row.line} · ID ${row.id} · ` +
-                            (enabled ? change.remove ? t('Selected for removal', 'К удалению') : t('Can convert', 'Можно преобразовать')
-                                : !row.changed ? t('Link retained', 'Связь сохранится') : t('Manual review', 'Вручную')) })
+                        const item = list.createEl('li')
+                        item.createEl('span', { text: `${row.file.path} · ${row.line} · ID ${row.id}` })
+                        item.createEl('small', { text: enabled ? change.remove ? t('Selected for removal', 'К удалению') : t('Can convert', 'Можно преобразовать')
+                            : !row.changed ? t('Link retained', 'Связь сохранится') : t('Manual review', 'Вручную'),
+                            cls: enabled && change.remove ? 'rudonium-text-error' : 'rudonium-text-muted' })
                     }
                     more.hidden = limit >= rows.length
                 }
@@ -153,7 +157,7 @@ function promptRows(plugin: MyPlugin, t: UiText, change: Change, rows: RecordRow
                     return button
                 }
                 if (eligible) action(change.remove ? t('Delete from both…', 'Удалить с обеих сторон…') :
-                    t('Convert blocks', 'Преобразовать блоки'), change.remove ? 'delete' : 'convert', change.remove ? 'mod-warning' : 'mod-cta')
+                    t('Convert blocks', 'Преобразовать блоки'), change.remove ? 'delete' : 'convert', change.remove ? 'rudonium-caution-action' : 'mod-cta')
                 action(change.remove ? t('Remove rule only', 'Убрать только правило') : t('Save rule only', 'Сохранить только правило'), 'keep')
                 action(t('Cancel', 'Отмена'), undefined).focus()
                 signal.addEventListener('abort', this.abandon, { once: true })
@@ -174,14 +178,21 @@ function conversionTemplate(plugin: MyPlugin, t: UiText, model: string, names: s
             onOpen(): void {
                 installModalLayout(this,t)
                 this.titleEl.setText(t('Conversion template · ', 'Шаблон преобразования · ') + model)
-                this.contentEl.createEl('p', { text: t('Enter the Markdown around the fields. Rudonium inserts each existing ID and checks all resulting fields.',
+                this.contentEl.createEl('p', { cls: 'rudonium-form-context', text: t('Enter the Markdown around the fields. Rudonium inserts each existing ID and checks all resulting fields.',
                     'Введите Markdown вокруг полей. Rudonium добавит прежний ID и проверит значения всех полей.') })
-                this.contentEl.createEl('p', { text: names.map((name,i) => '{{' + (i + 1) + '}} — ' + name).join(' · ') })
-                const area = this.contentEl.createEl('textarea', { attr: { rows: '4', 'aria-label': t('Markdown template', 'Шаблон Markdown') } })
+                const tokens = this.contentEl.createDiv({ cls: 'rudonium-template-fields' })
+                names.forEach((name, i) => tokens.createEl('span', { text: '{{' + (i + 1) + '}} ' + name }))
+                const label = this.contentEl.createEl('label', { cls: 'rudonium-template-label', text: t('Markdown template', 'Шаблон Markdown') })
+                const area = label.createEl('textarea', { attr: { rows: '4' } })
                 area.value = initial
-                const sample = this.contentEl.createEl('pre')
+                const result = this.contentEl.createDiv({ cls: 'rudonium-template-output' })
+                result.createEl('strong', { text: t('Preview', 'Предпросмотр') })
+                const sample = result.createEl('pre')
                 const first = rows.find(row=>row.block && row.marker && row.changed)
-                const render = () => { sample.setText(first ? fillTemplate(area.value, first, names) ?? '' : '') }
+                const render = () => {
+                    const value = first && fillTemplate(area.value, first, names)
+                    sample.setText(value || t('No preview available.', 'Предпросмотр недоступен.'))
+                }
                 area.oninput = render
                 render()
                 const footer = this.contentEl.createDiv({cls:['modal-button-container','rudonium-dialog-footer']})
@@ -477,6 +488,7 @@ async function storeJob(plugin: MyPlugin, job: RuleJob): Promise<void> {
         await adapter.rename(path, backup)
     }
     await adapter.rename(temp, path)
+    plugin.pendingRuleChange = true
     if (JSON.stringify(await getJob(plugin)) !== raw) throw changedError(uiFor(plugin.settings))
 }
 
@@ -583,6 +595,7 @@ async function finishJob(plugin: MyPlugin, job: RuleJob): Promise<void> {
         const path = jobPath(plugin), adapter = app.vault.adapter
         if (await adapter.exists(path + '.previous')) await adapter.remove(path + '.previous')
         if (await adapter.exists(path)) await adapter.remove(path)
+        plugin.pendingRuleChange = false
     } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         throw new Error(t(`Rule saved. Verified files: ${completed}/${job.actions.length}. Use “Resume note format changes”. `, 
@@ -592,6 +605,11 @@ async function finishJob(plugin: MyPlugin, job: RuleJob): Promise<void> {
 
 export function registerRuleChangeRecovery(plugin: MyPlugin, lock: (action: () => Promise<void>) => Promise<unknown>): void {
     const t = uiFor(plugin.settings)
+    // A concurrent save/completion wins over this initial read.
+    const path = jobPath(plugin), adapter = plugin.app.vault.adapter
+    void adapter.exists(path).then(found => found || adapter.exists(path + '.previous'))
+        .then(found => { plugin.pendingRuleChange ??= found })
+        .catch(() => { plugin.pendingRuleChange ??= true })
     plugin.addCommand({ id: 'resume-note-format-changes', name: t('Resume note format changes', 'Продолжить изменение формата карточек'),
         callback: () => { void lock(async () => {
             const job = await getJob(plugin)

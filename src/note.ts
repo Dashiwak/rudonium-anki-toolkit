@@ -267,6 +267,7 @@ export class RegexNote {
 	curly_cloze: boolean
 	highlights_to_cloze: boolean
 	formatter: FormatConverter
+    validatedStudyRow: boolean
 
 	constructor(
 			match: RegExpMatchArray,
@@ -276,8 +277,10 @@ export class RegexNote {
 			id: boolean,
 			curly_cloze: boolean,
 			highlights_to_cloze: boolean,
-			formatter: FormatConverter
+			formatter: FormatConverter,
+            validatedStudyRow = false
 	) {
+        this.validatedStudyRow = validatedStudyRow
 		this.match = match
 		this.note_type = note_type
 		this.identifier = id ? parseInt(this.match.pop()) : null
@@ -318,7 +321,8 @@ export class RegexNote {
 			const context_field = data.context_fields[this.note_type]
 			template["fields"][context_field] += context
 		}
-		if (this.note_type.includes("Cloze") && !(note_has_clozes(template))) {
+		// Explicit study rows have already been validated by kind, independent of the model's localized name.
+        if (!this.validatedStudyRow && this.note_type.includes("Cloze") && !(note_has_clozes(template))) {
 			this.identifier = CLOZE_ERROR //An error code that says "don't add this note!"
 		}
 		if (data.add_obs_tags) {

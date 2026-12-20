@@ -23,6 +23,18 @@ import { withFastScanReadLock } from './fast-scan'
 const dialogs = new WeakMap<MyPlugin, IdMarkerConversionModal>()
 const pageSize = 30
 
+// Keep the marker literal visible. Only the HTML wrapper changes between versions.
+function showMarkerVersion(pair: HTMLElement, label: string, marker: string): void {
+    const pane = pair.createDiv()
+    pane.createEl('small', { text: label })
+    const code = pane.createEl('pre', { cls: 'rudonium-pre-wrap' })
+    if (marker.startsWith('<!--') && marker.endsWith('-->')) {
+        code.createEl('mark', { text: '<!--' })
+        code.createSpan({ text: marker.slice(4, -3) })
+        code.createEl('mark', { text: '-->' })
+    } else code.setText(marker)
+}
+
 class IdMarkerConversionModal extends Modal {
     private closed = false
     private busy = false
@@ -48,9 +60,10 @@ class IdMarkerConversionModal extends Modal {
             : t('Remove ID Comment Wrappers', 'Убрать оболочку комментариев у ID'))
         this.modalEl.classList.add('rudonium-modal-58rem')
         installModalLayout(this, t)
-        this.contentEl.createEl('p', { text: t(
-            'Only the HTML wrapper of recognized ID markers changes. Numbers, dates, card content and Anki stay unchanged. A verified ZIP of all selected original files is saved before any replacement.',
-            'Меняется только HTML-оболочка распознанных маркеров ID. Числа, даты, содержимое карточек и Anki сохраняются. До первой замены создаётся и проверяется ZIP всех выбранных исходных файлов.') })
+        this.contentEl.classList.add('rudonium-maintenance')
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: t(
+            'Only HTML wrappers change. IDs, dates, card text and Anki stay unchanged. Rudonium first saves and verifies a ZIP of the selected files.',
+            'Изменится только HTML-оболочка. ID, даты, текст и данные Anki сохранятся. Сначала Rudonium создаст и проверит ZIP выбранных файлов.') })
         this.controls = this.contentEl.createDiv()
         new Setting(this.controls).setName(t('Scope', 'Область'))
             .addDropdown(control => control.addOption('current', t('Current note', 'Текущая заметка'))
@@ -60,9 +73,9 @@ class IdMarkerConversionModal extends Modal {
                     this.conversionScope = value; this.plan = undefined; this.selected.clear(); this.results.empty(); this.status.setText(''); this.update()
                 }))
             .addButton(control => control.setButtonText(t('Preview', 'Предпросмотр')).onClick(() => this.preview()))
-        this.status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
+        this.status = this.contentEl.createEl('p', { cls: 'rudonium-maint-summary', attr: { role: 'status', 'aria-live': 'polite' } })
         this.status.classList.add('rudonium-wrap-anywhere')
-        this.results = this.contentEl.createDiv()
+        this.results = this.contentEl.createDiv({ cls: 'rudonium-maint-results' })
         const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         this.apply = footer.createEl('button', { text: t('Back Up and Apply Selected', 'Создать копию и применить выбранное'), cls: 'mod-cta' })
         this.apply.onclick = () => { void this.applySelected() }
@@ -120,21 +133,21 @@ class IdMarkerConversionModal extends Modal {
         }
         all.createEl('button', { text: t('Select None', 'Снять выделение') }).onclick = () => { if (!this.busy) { this.selected.clear(); this.render(); this.update() } }
         for (const row of plan.files.slice(this.page * pageSize, (this.page + 1) * pageSize)) {
-            const section = this.results.createEl('section')
-            const label = section.createEl('label')
+            const section = this.results.createEl('section', { cls: 'rudonium-maint-file' })
+            const heading = section.createDiv({ cls: 'rudonium-maint-tools' })
+            const label = heading.createEl('label', { cls: 'rudonium-maint-select' })
             const checkbox = label.createEl('input', { attr: { type: 'checkbox' } })
             checkbox.checked = this.selected.has(row.path)
             label.createSpan({ text: ` ${row.path} · ${row.count}` })
             checkbox.onchange = () => { if (this.busy) return; if (checkbox.checked) this.selected.add(row.path); else this.selected.delete(row.path); this.selectionStatus(); this.update() }
-            const open = section.createEl('button', { text: t('Open in Obsidian', 'Показать в Obsidian') })
+            const open = heading.createEl('button', { text: t('Open in Obsidian', 'Показать в Obsidian') })
             open.onclick = () => { if (!this.busy) void openObsidianFile(this.plugin.app, row.path, { modal: this, isClosed: () => this.closed })
                 .catch(error => new Notice(uiDiagnostic(error, t))) }
             for (const example of row.examples) {
-                section.createEl('p', { text: t(`Line ${example.line}`, `Строка ${example.line}`) })
-                const before = section.createEl('pre', { text: t('Before: ', 'Было: ') + example.before })
-                const after = section.createEl('pre', { text: t('After: ', 'Станет: ') + example.after })
-                before.classList.add('rudonium-pre-wrap')
-                after.classList.add('rudonium-pre-wrap')
+                section.createEl('p', { cls: 'rudonium-maint-context', text: t(`Line ${example.line}`, `Строка ${example.line}`) })
+                const pair = section.createDiv({ cls: 'rudonium-maint-pair' })
+                showMarkerVersion(pair, t('Before', 'Было'), example.before)
+                showMarkerVersion(pair, t('After', 'Станет'), example.after)
             }
         }
         const pages = Math.ceil(plan.files.length / pageSize)

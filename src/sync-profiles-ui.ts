@@ -98,7 +98,7 @@ class SyncProfilesModal extends Modal {
     }
 
     onOpen(): void {
-        this.modalEl.classList.add('rudonium-modal-50rem')
+        this.modalEl.classList.add('rudonium-modal-50rem', 'rudonium-folder-profiles')
         installModalLayout(this, uiFor(this.plugin.settings))
         this.showProfiles()
     }
@@ -118,7 +118,7 @@ class SyncProfilesModal extends Modal {
             'Создайте профиль, чтобы сохранить набор папок для синхронизации.') })
         for (const profile of profiles) {
             const setting = new Setting(this.contentEl)
-                .setName(profile.id === activeId ? t(`${profile.name} (active)`, `${profile.name} (активен)`) : profile.name)
+                .setName(profile.name)
                 .setDesc(profileDescription(this.plugin, profile, t))
                 .addButton(button => {
                     button.setButtonText(t('Edit', 'Изменить')).onClick(() => this.editProfile(profile))
@@ -134,12 +134,13 @@ class SyncProfilesModal extends Modal {
                         this.onChange()
                     })
                 }))
+            if (profile.id === activeId) (setting.nameEl ?? setting.descEl).createSpan({ cls: 'rudonium-current-label', text: t('Active', 'Активен') })
             setting.descEl.classList.add('rudonium-wrap-anywhere')
         }
-        const add = this.contentEl.createEl('button', { text: t('New Profile', 'Создать профиль') })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const add = footer.createEl('button', { cls: 'mod-cta', text: t('New Profile', 'Создать профиль') })
         add.onclick = () => this.editProfile()
         if (focusProfile === '') add.focus()
-        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         footer.createEl('button', { text: t('Close', 'Закрыть'), attr: { 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
@@ -155,8 +156,8 @@ class SyncProfilesModal extends Modal {
         for (const path of profile?.folders ?? []) rules.set(path, 'include')
         for (const path of profile?.excludedFolders ?? []) rules.set(path, 'exclude')
         this.contentEl.createEl('p', {
-            text: t('Choose Include or Exclude next to each folder. Rules apply to subfolders and exclusions take priority.',
-                'Выберите «Включить» или «Исключить» рядом с папкой. Правила действуют и для вложенных папок. Исключения имеют приоритет.'),
+            cls: 'rudonium-form-context', text: t('Rules include subfolders. Exclusions take priority.',
+                'Правила действуют и для вложенных папок. Исключения имеют приоритет.'),
         })
         const summary = this.contentEl.createDiv()
         summary.classList.add('rudonium-sync-profiles-summary')
@@ -164,8 +165,8 @@ class SyncProfilesModal extends Modal {
         const excluded = summary.createDiv()
         const treeHost = this.contentEl.createDiv()
         const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        const remove = profile ? this.contentEl.createEl('button', { text: t('Delete Profile', 'Удалить профиль') }) : undefined
         const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const remove = profile ? footer.createEl('button', { cls: 'rudonium-form-remove', text: t('Delete Profile', 'Удалить профиль') }) : undefined
         const save = footer.createEl('button', { text: t('Save Profile', 'Сохранить профиль'), cls: 'mod-cta' })
         const cancel = footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } })
         const originalRules = new Map(rules)
@@ -175,7 +176,8 @@ class SyncProfilesModal extends Modal {
         const renderSummary = (panel: HTMLElement, rule: FolderRule, title: string, emptyText: string) => {
             const paths = pathsFor(rule)
             panel.empty()
-            panel.createEl('h3', { text: paths.length ? `${title} (${paths.length})` : title })
+            const count = !paths.length && rule === 'include' ? t('all', 'все') : paths.length
+            panel.createEl('h3', { text: `${title} (${count})` })
             if (!paths.length) {
                 panel.createEl('p', { text: emptyText })
                 return
@@ -308,7 +310,7 @@ class SyncProfilesModal extends Modal {
     }
 }
 
-export function installSyncProfileSettings(container: HTMLElement, plugin: MyPlugin): void {
+export function installSyncProfileSettings(container: HTMLElement, plugin: MyPlugin, onChange?: () => void): void {
     const root = container.createDiv({ attr: { 'data-anki-sync-profile': '' } })
     const render = () => {
         const t = uiFor(plugin.settings)
@@ -348,6 +350,7 @@ export function installSyncProfileSettings(container: HTMLElement, plugin: MyPlu
         })
         setting.addButton(button => button.setButtonText(t('Manage Profiles', 'Настроить профили')).onClick(() => new SyncProfilesModal(plugin, render).open()))
         root.querySelector('select')?.setAttribute('aria-label', t('Sync profile', 'Профиль папок'))
+        onChange?.()
     }
     render()
 }

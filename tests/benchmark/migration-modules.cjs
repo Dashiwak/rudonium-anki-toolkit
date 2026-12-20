@@ -14,6 +14,8 @@ async function load(names, api, generated = {}, globals = {}) {
         const source = stripTypeScriptTypes(raw, { mode: "transform" });
         modules.set("./" + name, new vm.SourceTextModule(source, { context }));
         for (const [, bindings, id] of source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*'([^']+)'/g)) {
+            if (id.startsWith("./audio-") && id !== "./audio-settings") needed.add(id.slice(2));
+            if (id === "./marker-rule-settings" || id === "./marker-rule-parser" || id === "./marker-rule-issues") needed.add(id.slice(2));
             if (id === "./desktop-io" || id === "./block-field-tags") needed.add(id.slice(2));
             if (id === "./sync-change-history" || id === "./sync-outcome" || id === "./skipped-run" || id === "./note-existence") needed.add(id.slice(2));
             if (id === "./repair-editor-highlight") needed.add("repair-editor-highlight");
@@ -24,6 +26,9 @@ async function load(names, api, generated = {}, globals = {}) {
             if (id === "./bidirectional-source-fields" || id === "./card-source-link-fields") needed.add(id.slice(2));
             if (name === "bidirectional-source-fields" && id === "./bidirectional-markdown") needed.add("bidirectional-markdown");
             if (id === "./migrate-obsidanki") needed.add("migrate-obsidanki");
+            if (name === "vault-sync-audit" && ["./constants", "./card-export-diagnostics", "./markdown-pipeline"].includes(id)) needed.add(id.slice(2));
+            if (name === "study-guard" && id === "./note-type-rules") needed.add("note-type-rules");
+            if (["./study-rules","./mask-codec","./study-guard","./study-detection"].includes(id)) needed.add(id.slice(2));
             if (id === "./card-format-presets") needed.add("card-format-presets");
             if (name === "bidirectional-markdown" && id === "./markdown-pipeline") needed.add("markdown-pipeline");
             if (id === "./legacy-field-sections" || id === "./id-marker-literals" || id === "./page-named-fields" || id === "./page-id-location" || id === "./page-frontmatter" || id === "./suspend-label" || id === "./suspend-marker" || id === "./archived-card" || id === "./delimited-rule" || id === "./bidirectional-fields") needed.add(id.slice(2));

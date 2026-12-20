@@ -753,17 +753,40 @@ test('a Knowledge rule assigned to another model keeps the existing linked dicti
     assert.deepEqual(h.host.writes, [])
 })
 
+test('Legacy Knowledge and RemNote rules with the same separator stop before any normalization or sync', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const { knowledgeBulletExpression, standardKnowledgeExpression, remNoteExpression } = await module('card-format-presets')
+    const names = ['Front', 'Back', 'Add Reverse', 'FrontLang', 'BackLang']
+    for (const [main, other] of [[remNoteExpression, standardKnowledgeExpression],
+        [knowledgeBulletExpression, remNoteExpression], [standardKnowledgeExpression, remNoteExpression]]) {
+        const h = fixture(runtime, { rule: main, names, body: '- Казематы:: Сводчатые помещения :: R',
+            values: ['Казематы', 'Изменено в Anki', 'R', '', ''] })
+        h.host.expressions = h.plugin.settings.CUSTOM_REGEXPS = { Basic: main, Other: other }
+        h.plugin.fields_dict.Other = names
+        const original = h.file.text
+        useHost(h.host)
+        await runtime.previewBidirectionalSync(h.plugin, { currentOnly: true })
+        assert.equal(h.host.dialog, null)
+        const message = h.host.notices.join('\n')
+        for (const name of ['Basic', 'Other', '::']) assert.ok(message.includes(name), message)
+        assert.deepEqual(h.host.writes, [])
+        assert.equal(h.file.text, original)
+        assert.equal(h.notes.fields.Back.value, 'Изменено в Anki')
+    }
+})
+
 test('permissive RemNote separator spacing is accepted, follows inbound/outbound field changes, and never rewrites a stale source', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
-    const { remNoteExpression, standardKnowledgeExpression } = await module('card-format-presets')
+    const { remNoteExpression, cardFormatPresets } = await module('card-format-presets')
     const names = ['Front', 'Back', 'Add Reverse', 'FrontLang', 'BackLang']
     const before = '- Казематы:: Сводчатые помещения :: R'
     const expected = '- Казематы :: Сводчатые помещения :: R'
     {
         const rule = remNoteExpression
         const h = fixture(runtime, { rule, names, body: before, values: ['Казематы', 'Сводчатые помещения', 'R', '', ''] })
-        h.host.expressions = h.plugin.settings.CUSTOM_REGEXPS = {Basic: rule, Other: standardKnowledgeExpression}
+        h.host.expressions = h.plugin.settings.CUSTOM_REGEXPS = {Basic: rule, Other: cardFormatPresets.find(p => p.id === 'qa').expression}
         h.plugin.fields_dict.Other = names
         h.plugin.settings.SYNC_CHANGE_HISTORY = true
         const original = h.file.text
@@ -837,7 +860,7 @@ test('one-way export synchronizes the repaired note to Anki and leaves an unchan
 test('strict linked rules report missing delimiter spaces before any two-way write, including a dated ID', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
-    const { knowledgeBulletExpression, standardKnowledgeExpression, remNoteExpression } = await module('card-format-presets')
+    const { knowledgeBulletExpression, standardKnowledgeExpression, cardFormatPresets } = await module('card-format-presets')
     const names = ['Front', 'Back', 'Add Reverse', 'FrontLang', 'BackLang']
     const answer = 'Сводчатые помещения внутри крепостных укреплений, защищённые от артиллерийского обстрела'
     const text = '- Казу4:: ' + answer + ' :: R'
@@ -846,7 +869,7 @@ test('strict linked rules report missing delimiter spaces before any two-way wri
         standardKnowledgeExpression, standardKnowledgeExpression.replace('^-', '^[-]')]
     for (const rule of rules) {
         const h = fixture(runtime, { rule, names, body: text, values: ['Казу4', answer, 'R', '', ''] })
-        h.host.expressions = h.plugin.settings.CUSTOM_REGEXPS = {Basic: rule, Other: remNoteExpression}
+        h.host.expressions = h.plugin.settings.CUSTOM_REGEXPS = {Basic: rule, Other: cardFormatPresets.find(p => p.id === 'qa').expression}
         h.plugin.fields_dict.Other = names
         const original = h.file.text.replace('<!--ID: ' + id + ' -->', marker)
         h.edit(original)
@@ -854,6 +877,7 @@ test('strict linked rules report missing delimiter spaces before any two-way wri
             const plan = await h.preview()
             assert.deepEqual(plan.preview.rows.map(row => [row.issueKind, row.line, row.markerLine, row.id]), [['format', 2, 3, id]])
             assert.match(plan.preview.rows[0].issues[0], /spaces around the field separator/)
+            assert.equal(plan.preview.rows[0].issueHint, 'Restore the spaces around the :: separator.')
             assert.equal(plan.preview.canApply, false)
             assert.equal(await runtime.scanVaultFast(h.plugin, false, true), 'completed')
             assert.match(h.host.notices.at(-1), /Skipped 1 note/)
@@ -948,6 +972,17 @@ test('Apply keeps skipped text on both sides and applies the other field of the 
         const front = id + ':front', back = id + ':back'
         let dialog = await h.preview()
         assert.equal(dialog.preview.rows[0].changes.filter(change => change.decision === 'conflict').length, 2)
+        const row = dialog.preview.rows[0]
+        assert.equal(row.caption, 'Local Q')
+        assert.equal(row.impact(new Map([[front, direction]])).text, false, 'one unresolved field holds the text changes')
+        const both = row.impact(new Map([[front, 'obsidian'], [back, 'anki']]))
+        assert.ok(both.anki && both.obsidian && !both.deletion)
+        const one = row.impact(new Map([[front, 'skip'], [back, direction]]))
+        assert.equal(one.anki, direction === 'obsidian')
+        assert.equal(one.obsidian, direction === 'anki')
+        assert.equal(row.impact(new Map([[front, 'skip'], [back, 'skip']])).text, false)
+        assert.equal(h.file.text, before)
+        assert.deepEqual(h.host.writes, [], 'estimating the plan makes no writes')
         await dialog.apply(new Map([[front, 'skip'], [back, 'skip']]))
         assert.equal(h.file.text, before)
         assert.deepEqual(h.host.writes, [])
@@ -981,4 +1016,63 @@ test('two-way sync addresses a section by note ID while keeping surrounding head
     await (await h.preview()).apply(new Map())
     assert.deepEqual(h.host.writes.map(row => row.fields), [{ 'Вопрос': 'Какая страна?' }])
     assert.equal(h.notes.fields['Источник'].value, 'Archive')
+})
+
+test('marked four- and five-field records update in both directions after column reordering, with dated IDs', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const real = await vmModules.load(['setting-to-data', 'portable-parser', 'file', 'format', 'constants', 'note',
+        'card-export-diagnostics', 'duplicate-markers', 'anki-id-marker', 'markdown-pipeline', 'linked-bullets',
+        'suspend-marker', 'page-card', 'export-recovery', 'anki-delta', 'anki-card-impact', 'anki-field-value',
+        'anki-transport', 'card-preview-metadata', 'deck-routes', 'archived-card', 'custom-regexp-worker',
+        'export-rules', 'bidirectional-blocks', 'card-source-links', 'card-source-link-fields', 'anki'], {
+        activeExportRules: () => [], renderAnkiMarkdown: value => value, mediaNames: () => new Set(),
+        explicitDeletes: () => undefined,
+    }, {anki: 'export {}'})
+    for (const format of ['table', 'block']) {
+        const names = ['Word', 'Translation', 'Level', 'Example', ...(format === 'table' ? ['Notes'] : [])]
+        const values = ['Haus', 'дом', 'A1', 'ein Haus', ...(format === 'table' ? ['erste'] : [])]
+        const originalId = '<!--ID: ' + id + ' 2026-01-02-->'
+        const body = format === 'table' ? [
+            '@лексика', '| Level | Перевод | Example | ID Anki | Notes | Word |',
+            '| --- | --- | --- | --- | --- | --- |', '| A1 | дом | ein Haus | ' + originalId + ' | erste | Haus |',
+        ] : ['@лексика', 'Level: A1', 'Перевод: дом', 'Example: ein Haus', 'Word: Haus', originalId]
+        const h = fixture(runtime, { names, values, body: '', rule: '' })
+        Object.assign(h.plugin.settings, {MARKDOWN_RULES: [{marker: '@лексика', model: 'Basic', format, useAnkiNames: false,
+            fields: names.map(anki => ({anki, markdown: anki === 'Translation' ? 'Перевод' : anki}))}],
+            FOLDER_DECKS: {}, FOLDER_TAGS: {}, Syntax: { 'Begin Note':'START', 'End Note':'END',
+                'Begin Inline Note':'STARTI', 'End Inline Note':'ENDI', 'Delete Note Line':'DELETE',
+                'Target Deck Line':'TARGET DECK', 'File Tags Line':'FILE TAGS', 'Frozen Fields Line':'FROZEN' }})
+        h.plugin.settings.Defaults.Tag = ''
+        h.host.sourceSettings = await real['setting-to-data'].settingToData(h.plugin.app, h.plugin.settings, h.plugin.fields_dict, [])
+        h.host.runtime = {...runtime, parsePortableMarkdown: real['portable-parser'].parsePortableMarkdown}
+        h.edit(body.join('\r\n'))
+        const seed = await h.preview()
+        assert.ok(seed.preview.canApply, JSON.stringify(seed.preview))
+        await seed.apply(new Map())
+        h.notes.fields.Example.value = 'Das Haus'
+        const incoming = await h.preview()
+        assert.ok(incoming.preview.canApply, JSON.stringify(incoming.preview))
+        await incoming.apply(new Map())
+        assert.equal(h.file.text, body.join('\r\n').replace('ein Haus', 'Das Haus'))
+        h.edit(h.file.text.replace('дом', 'здание'))
+        const outgoing = await h.preview()
+        assert.ok(outgoing.preview.canApply, JSON.stringify(outgoing.preview))
+        await outgoing.apply(new Map())
+        assert.deepEqual(h.host.writes.map(write => [write.id, {...write.fields}]), [[id, {Translation: 'здание'}]])
+        if (format === 'table') {
+            h.edit(h.file.text.replace('Перевод', 'Значение'))
+            const before = h.host.requests.length
+            const malformed = await h.preview()
+            const issue = malformed.preview.rows.find(row => row.id === id)
+            assert.equal(issue?.issueKind, 'format', JSON.stringify(malformed.preview))
+            assert.equal(malformed.preview.canApply, false)
+            assert.equal(malformed.preview.scanned, 1, 'a rejected linked row still counts as checked')
+            h.edit(h.file.text.replace(originalId, ''))
+            const unlinked = await h.preview()
+            assert.equal(unlinked.preview.scanned, 0, 'a format issue without an ID is not a linked note')
+            assert.ok(!h.host.requests.slice(before).some(action => action === 'notesInfo' || action === 'findNotes'),
+                'counting rejected rows does not query Anki for their data')
+        }
+    }
 })

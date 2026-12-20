@@ -7,14 +7,14 @@
  * один результат проверки.
  */
 import { recordSyncChanges, syncHistoryEnabled, type SyncHistoryChange } from './sync-change-history'
-import { exportCardIssueText } from './card-export-diagnostics'
-import { checkedCount, recordIssueKinds, issuePrimaryLabel, issueReviewLabel, issueSettingLabel, issueKinds, setIssuePreference, skipsIssue, type SyncIssueKind } from './sync-outcome'
-import { Modal } from 'obsidian'
+import { exportCardIssueText, type ExportCardIssue } from './card-export-diagnostics'
+import { checkedCount, recordIssueKinds, issueTitle, issueCode, issuePrimaryLabel, issueReviewLabel, issueSettingLabel, issueKinds, setIssuePreference, skipsIssue, type SyncIssueKind } from './sync-outcome'
+import { Modal, setIcon } from 'obsidian'
+import { openSyncChangeHistory } from './sync-change-history-ui'
 import { addStatusIcon, showStatusNotice } from './status-notice'
 import type { App, TFile } from 'obsidian'
 import type MyPlugin from '../main'
-import { AnkiProfileError, expectedAnkiProfile, isAnkiProfileLockEnabled, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'
-import { openAnkiProfileSettings } from './anki-profile-ui'
+import { AnkiProfileError, profileProblemText, requireExpectedAnkiProfile } from './anki-profile'
 import { showSyncIssueDecision, type IssueNoticeQueue, type ExportRepairTarget } from './export-review-ui'
 import { openSyncIssueRepair, type SyncIssueRepairRequest } from './sync-issue-repair'
 import { readAuditMarkerExcerpt } from './sync-issue-repair-data'
@@ -22,12 +22,12 @@ import { auditRead, syncAuditDeckKey } from './sync-audit'
 import type { SyncAuditAnkiProfile, SyncAuditDeckAssignment, SyncAuditResult, SyncAuditSource } from './sync-audit'
 import { auditCandidateSnapshotCurrent, auditPluginSync, readSyncSourceCandidates } from './vault-sync-audit'
 import type { VaultSyncAuditScope } from './vault-sync-audit'
-import { openDuplicateIdReview, previewVaultExport, scanVaultFast, waitForFastScanIdle,
+import { openDuplicateIdReview, previewVaultExport, waitForFastScanIdle,
     withFastScanReadLock, type OnAnkiOnlySkipped } from './fast-scan'
 import { openAuditAnkiNote, openAuditSource, openSyncDifferenceReview } from './sync-difference-ui'
 import { openObsidianFile, ReviewModal } from './obsidian-navigation'
 import { SyncAuditDeckPicker } from './sync-deck-picker'
-import { resolveSyncScope, syncScopeSignature } from './sync-profiles'
+import { syncScopeSignature } from './sync-profiles'
 import { describeDeckRoute } from './deck-routes'
 import type { DeckRouteOrigin } from './deck-routes'
 import { englishUi, uiFor } from './interface-language'
@@ -36,7 +36,10 @@ import { openAnkiSourceRestore } from './anki-source-restore-ui'
 import { openAuditRepair } from './audit-repair-ui'
 import { openLostIdRecovery } from './lost-id-recovery-ui'
 import { installModalLayout } from './modal-layout'
-import { auditAttachmentPresence, hasAuditAttachmentSources, renderAttachmentContentChecks,
+import { isAudioFile } from './audio-utils'
+import { attachAudioRecovery } from './audio-restore'
+import { stopVaultAudio } from './audio-editor'
+import { auditHasAudio, auditAttachmentPresence, hasAuditAttachmentSources, renderAttachmentContentChecks,
     verifyLocalAttachmentContents } from './audit-attachment-check'
 import type { AuditAttachmentIssue } from './audit-attachment-check'
 import { auditCardRows, auditReadSourceRows, auditCollisionFields, auditFirstFieldDuplicates, rememberCheckedDuplicates, hasOtherAuditStatuses, checkAuditNewCards, filterAuditCards } from './audit-card-status'
@@ -104,8 +107,8 @@ const auditDiagnostics: ReadonlyArray<readonly [RegExp, string]> = [
     [/^the Anki profile (?:changed|could no longer)/i, 'Профиль Anki изменился или перестал отвечать. Проверьте открытый профиль и повторите аудит.'],
     [/^expected Anki profile/i, 'В Anki открыт другой профиль. Откройте нужный и повторите аудит.'],
     [/^An Anki ID is inside a table cell/i, 'ID находится в ячейке. Перенесите строку ID под таблицу.'],
-    [/^confirm the expected Anki profile/i, 'Подтвердите ожидаемый профиль Anki в настройках плагина и повторите аудит.'],
-    [/^set Defaults|^Defaults → Deck is empty/i, 'Укажите колоду по умолчанию в настройках и повторите аудит.'],
+    [/^confirm the expected Anki profile/i, 'Подтвердите привязку профиля в разделе «Основные» и повторите аудит.'],
+    [/^set (?:Defaults|General → Default deck)|^(?:Defaults → Deck|General → Default deck) is empty/i, 'Укажите колоду по умолчанию в настройках и повторите аудит.'],
     [/^the (?:file|vault) changed/i, 'Файл или хранилище изменилось во время чтения. Повторите аудит.'],
     [/^the editor has unsaved changes/i, 'В редакторе есть несохранённые правки. Сохраните заметку и повторите аудит.'],
     [/^could not parse YAML/i, 'Не удалось разобрать свойства YAML. Проверьте начало файла.'],
@@ -133,7 +136,7 @@ function auditDiagnostic(raw: string, t: UiText): string {
         'Не удалось подтвердить данные. Повторите проверку. Технические подробности доступны в консоли Obsidian.'
 }
 
-type SourceLink = Pick<SyncAuditSource, 'path' | 'line' | 'endLine' | 'markerLine' | 'excludedByProfile' | 'inExportScope'> & { id?: number }
+type SourceLink = Pick<SyncAuditSource, 'path' | 'line' | 'endLine' | 'markerLine' | 'excludedByProfile' | 'inExportScope'> & { id?: number; issue?: ExportCardIssue; formatIssue?: ExportCardIssue }
 type AuditDescription = string | readonly (string | SourceLink)[]
 type IssueAction = { repair: SyncIssueRepairRequest } | { source: SourceLink; ankiId?: number; auditDeck?: string; repairId?: number } |
     { ankiId: number; restoreSource?: boolean } | { differenceId: number; differenceRows?: SyncAuditResult['differences'] } | { duplicateId: number }
@@ -146,6 +149,7 @@ interface AuditReturnRow {
 }
 
 interface AuditSection {
+    reportedIndex?: number
     issueKind?: SyncIssueKind
     title: string
     count: number
@@ -414,6 +418,14 @@ function resultSections(result: SyncAuditResult, t: UiText): AuditSection[] {
         ? { source: { path: card.path, line: card.line }, ankiId: card.id } : { ankiId: card.id }
     const {readErrors, generalErrors} = auditReadProblems(result, t)
     const readSources = readErrors.length ? auditReadSourceRows(result, new Set(readErrors.map(issue => issue.id))) : undefined
+    // A broken table header may own many IDs. Count the header once, while
+    // retaining every ID in the per-card status list and orphan protections.
+    const formatKey = (path: string, issue: ExportCardIssue) =>
+        JSON.stringify([path, issue.line, issue.code, issue.message])
+    const sharedProblems = new Set((result.formatProblems ?? []).filter(row => row.issue.id === undefined)
+        .map(row => formatKey(row.path, row.issue)))
+    const linkedProblems = result.unparsedIds.filter(note => note.formatIssue &&
+        (note.formatIssue.source || !sharedProblems.has(formatKey(note.path, note.formatIssue))))
     const formatTitle = 'format'
     const readTitle = 'ankiRead'
     const sections: AuditSection[] = [
@@ -424,8 +436,10 @@ function resultSections(result: SyncAuditResult, t: UiText): AuditSection[] {
             row => ({ repair: {kind: 'duplicateFirstField', sources: row.path ? [{path: row.path, line: row.line}, ...(row.otherSources ?? [])] : []} })),
         differenceSection('collision', collisions, 'collision', false),
         differenceSection(t('Different field values', 'Разные значения полей'), fieldDifferences, undefined, false),
-        combineSections(differenceSection(formatTitle, modelDifferences, 'format'),
-            section(formatTitle, result.unparsedIds.filter(note => note.formatIssue), note =>
+        combineSections(combineSections(differenceSection(formatTitle, modelDifferences, 'format'),
+            section(formatTitle, result.formatProblems ?? [], note => [note, ' · ' + exportCardIssueText(note.issue, t)], true,
+                note => ({ repair: {kind: 'format', sources: [note]} }))),
+            section(formatTitle, linkedProblems, note =>
                 [noteLabel(note.id) + ' · ', note, scopeSuffix(note, t) + ' · ' + exportCardIssueText(note.formatIssue!, t)], true, note => ({ repair: {kind: 'format', id: note.id, sources: [note]} }))),
         combineSections(differenceSection(readTitle, unreadableFields, 'ankiRead'),
             section(readTitle, readErrors, (issue, limit) => {
@@ -483,14 +497,12 @@ function includePausedIssue(sections: AuditSection[], issue: NonNullable<PausedA
     for (let i = 0; i < group.count; i++) {
         const action = group.action?.(i)
         if (!action) continue
-        if (issue.id !== undefined) {
-            const id = 'repair' in action ? action.repair.id : 'ankiId' in action ? action.ankiId
-                : 'source' in action ? action.repairId ?? action.source.id : undefined
-            if (id === issue.id) return
-        } else if (issue.path) {
-            const locations = 'repair' in action ? action.repair.sources : 'source' in action ? [action.source] : []
-            if (locations?.some(row => row.path === issue.path && row.line === issue.line)) return
-        }
+        const id = 'repair' in action ? action.repair.id : 'source' in action ? action.repairId ?? action.source.id :
+            'ankiId' in action ? action.ankiId : undefined
+        const locations = 'repair' in action ? action.repair.sources : 'source' in action ? [action.source] : []
+        const match = id !== undefined && issue.id !== undefined ? id === issue.id :
+            !!issue.path && locations?.some(row => row.path === issue.path && row.line === issue.line)
+        if (match) { group.reportedIndex = i; return }
     }
     const report = section(group.title, [issue], row => {
         const note = row.id === undefined ? '' : ' · ' + t('Note ID ', 'ID записи ') + row.id
@@ -499,11 +511,16 @@ function includePausedIssue(sections: AuditSection[], issue: NonNullable<PausedA
         if (row.detail) parts.push(' · ' + row.detail)
         return parts
     }, issue.kind !== 'collision')
-    sections[index] = {...combineSections(group, report), issueKind: issue.kind}
+    sections[index] = {...combineSections(group, report), issueKind: issue.kind, reportedIndex: group.count}
+}
+
+function incompleteFirstFields(result: SyncAuditResult): boolean {
+    return result.ankiDeckKind === 'ordinary' && result.counts.unlinkedNotes > 0 && !result.firstFieldsChecked
 }
 
 function auditIncomplete(result: SyncAuditResult): boolean {
-    return !!(result.ankiProfile && 'problem' in result.ankiProfile) ||
+    return result.ankiDeckExists === false || !!result.fileErrors.length || incompleteFirstFields(result) ||
+        !!(result.ankiProfile && 'problem' in result.ankiProfile) ||
         !result.ankiInventoryComplete || !result.vaultInventoryComplete || result.ankiErrors.length > 0
 }
 
@@ -530,6 +547,10 @@ function resultNotes(result: SyncAuditResult, t: UiText): string[] {
     if (result.ankiInventoryComplete && !result.vaultInventoryComplete) {
         notes.push(t('Some Obsidian files could not be checked. Anki notes with unverified sources are listed separately.',
             'Часть файлов Obsidian не удалось проверить. Записи Anki с неподтверждёнными источниками вынесены в отдельный список.'))
+    }
+    if (incompleteFirstFields(result)) {
+        notes.push(t('Duplicate first fields could not be verified for all notes without an ID.',
+            'Не для всех записей без ID удалось проверить совпадения первого поля.'))
     }
     return notes
 }
@@ -628,6 +649,7 @@ export interface PausedAuditTarget extends AuditTarget {
 
 interface PausedAudit {
     target?: PausedAuditTarget
+    otherDeck?: string
     complete: (decision: PausedAuditDecision) => void
 }
 
@@ -636,25 +658,6 @@ interface AuditOpening {
     target?: AuditTarget
     repair?: ExportRepairTarget
     snapshot?: SyncAuditResult
-    chooseMode?: boolean
-    exportIncomplete?: boolean
-    exportedScope?: string
-}
-
-interface AuditPlan {
-    deck: string
-    folderScope: NonNullable<SyncAuditResult['folderProfile']>
-    scopeSignature: string
-    expectedProfile?: string
-    profileLocked: boolean
-    bidirectional: boolean
-}
-
-interface AuditRun {
-    deck?: string
-    scopeSignature?: string
-    pendingExport?: AuditPlan & { runProfile?: string }
-    afterExport?: AuditPlan & { profile: string }
 }
 
 class SyncAuditModal extends ReviewModal {
@@ -667,15 +670,10 @@ class SyncAuditModal extends ReviewModal {
     private readonly paused?: PausedAudit
     private leaving: PausedAuditDecision = 'back'
     private repaired = false
-    private readonly chooseMode: boolean
     private repair?: ExportRepairTarget
-    private choice?: AuditPlan
-    private exportIncomplete: boolean
-    private exportedScope?: string
     private readonly abort = new AbortController()
     private closed = false
     private running = false
-    private requestExportStop?: () => void
     private issueSearch = ''
     private returnRow?: AuditReturnRow
     private returnFocus?: HTMLElement
@@ -689,30 +687,17 @@ class SyncAuditModal extends ReviewModal {
         this.paused = opening.paused
         this.repair = opening.repair
         this.target = opening.target
-        this.chooseMode = opening.chooseMode === true
-        this.exportIncomplete = opening.exportIncomplete === true
-        this.exportedScope = opening.exportedScope
-    }
-
-    protected get guardTabClose(): boolean {
-        return this.requestExportStop !== undefined
     }
 
     onOpen(): void {
         if (this.resumingReview) return
-        this.titleEl.setText(auditTitle(this.t))
+        this.titleEl.setText(this.t('Sync audit', 'Аудит синхронизации'))
         this.modalEl.classList.add('rudonium-modal-50rem', 'rudonium-audit-window')
         installModalLayout(this, this.t)
         const snapshot = this.snapshot
         this.snapshot = undefined
         if (snapshot) this.showResult(snapshot)
-        else if (this.chooseMode) this.showModeChoice()
         else void this.run()
-    }
-
-    close(): void {
-        if (this.requestExportStop) this.requestExportStop()
-        else super.close()
     }
 
     closeForReplacement(): void { super.close() }
@@ -720,8 +705,8 @@ class SyncAuditModal extends ReviewModal {
     protected releaseReview(): void {
         this.closed = true
         this.renderedSnapshot = undefined
-        this.choice = undefined
         this.abort.abort()
+        stopVaultAudio(this.contentEl)
         if (openAudits.get(this.plugin) === this) openAudits.delete(this.plugin)
         this.contentEl.empty()
         if (!this.running) this.paused?.complete(this.repaired && this.leaving === 'back' ? 'recheck' : this.leaving)
@@ -729,22 +714,9 @@ class SyncAuditModal extends ReviewModal {
 
     private readDeck(): string {
         const deck = typeof this.auditScope === 'object' ? this.auditScope.deck : this.plugin.settings.Defaults.Deck
-        if (typeof deck !== 'string' || !deck.trim()) throw new Error(this.t('Choose a deck in Defaults → Deck and retry.',
+        if (typeof deck !== 'string' || !deck.trim()) throw new Error(this.t('Choose a deck in General → Default deck and retry.',
             'Укажите колоду по умолчанию в настройках и повторите проверку.'))
         return deck
-    }
-
-    private readPlan(): AuditPlan {
-        const deck = this.readDeck()
-        const folderScope = resolveSyncScope(this.plugin)
-        return {
-            deck,
-            folderScope: { label: folderScope.label, files: folderScope.paths.size, named: !!folderScope.profileId },
-            scopeSignature: folderScope.signature,
-            expectedProfile: expectedAnkiProfile(this.plugin),
-            profileLocked: isAnkiProfileLockEnabled(this.plugin),
-            bidirectional: this.plugin.settings.BIDIRECTIONAL_SYNC === true,
-        }
     }
 
     private showAlert(text: string): void {
@@ -771,225 +743,24 @@ class SyncAuditModal extends ReviewModal {
         return button
     }
 
-    private addProfileSettingsButton(container: HTMLElement): void {
-        container.createEl('button', { text: this.t('Open Profile Settings', 'Открыть настройки профиля') }).onclick = () => {
-            this.close()
-            openAnkiProfileSettings(this.plugin)
-        }
-    }
-
-    private showModeChoice(reason?: string): void {
-        if (this.closed) return
-        const t = this.t
-        this.choice = undefined
-        this.titleEl.setText(auditTitle(t))
-        this.contentEl.empty()
-        if (reason) this.showAlert(reason)
-        let plan: AuditPlan
-        try {
-            plan = this.readPlan()
-        } catch (error) {
-            this.showAlert(error instanceof Error ? error.message : String(error))
-            const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' })
-            buttons.createEl('button', { text: t('Retry', 'Повторить'), cls: 'mod-cta' }).onclick = () => this.showModeChoice()
-            this.exitButton(buttons, t('Close', 'Закрыть'))
-            return
-        }
-        this.choice = plan
-        this.contentEl.createEl('h3', { text: t('Audit Scope', 'Что будет проверено') })
-        this.contentEl.createEl('p', { text: scopeDescription(plan.deck, t) }).classList.add('rudonium-wrap-anywhere')
-        this.contentEl.createEl('h3', { text: t('Export Scope', 'Что будет экспортировано') })
-        this.contentEl.createEl('p', { text: folderProfileDescription(plan.folderScope, t) }).classList.add('rudonium-wrap-anywhere')
-        this.contentEl.createEl('p', {
-            text: t('If you choose export, it runs for this folder scope before the audit and may update other decks targeted by those files. Explicit DELETE commands can remove notes in Anki.',
-                'Если выбрать экспорт, он обработает файлы выбранного профиля до начала проверки. Эти файлы могут обновить другие колоды. Явные команды DELETE могут удалить записи в Anki.'),
-        })
-        const expected = plan.expectedProfile ?? t('Unconfigured', 'Не выбран')
-        const profileHint = plan.profileLocked
-            ? t(`Expected Anki profile — ${expected}`, `Ожидаемый профиль Anki — ${expected}`)
-            : t('Anki profile — currently open in Anki', 'Профиль Anki — открытый в Anki')
-        this.contentEl.createEl('p', { text: profileHint }).classList.add('rudonium-wrap-anywhere')
-        const missingBinding = plan.profileLocked && !plan.expectedProfile
-        if (plan.bidirectional) this.contentEl.createEl('p', { text: t('Export from this screen is unavailable while Bidirectional Sync is enabled.',
-            'При включённой двусторонней синхронизации в этом окне доступна проверка без записи.') })
-        else if (missingBinding) this.contentEl.createEl('p', { text: t('Open Profile Settings to enable export.',
-            'Выберите профиль Anki, чтобы использовать экспорт.') })
-        const read = t('Check Deck Without Writing', 'Проверить без записи')
-        const write = t('Export Folder Profile, Then Audit Deck', 'Экспортировать и проверить колоду')
-        const label = this.contentEl.createEl('label', { text: t('Audit mode ', 'Режим проверки ') })
-        const mode = label.createEl('select')
-        mode.createEl('option', { value: 'audit', text: read })
-        const withExport = mode.createEl('option', { value: 'export', text: write })
-        withExport.disabled = plan.bidirectional || missingBinding
-        mode.value = 'audit'
-        if (missingBinding) this.addProfileSettingsButton(this.contentEl)
-        const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        const start = buttons.createEl('button', { text: read, cls: 'mod-cta' })
-        const writes = () => mode.value === 'export' && !withExport.disabled
-        mode.onchange = () => start.setText(writes() ? write : read)
-        start.onclick = () => {
-            if (this.choice === plan) this.confirmPlan(plan, writes())
-        }
-        this.exitButton(buttons, t('Cancel', 'Отмена'))
-        start.focus()
-    }
-
-    private confirmPlan(plan: AuditPlan, write: boolean, runProfile?: string): void {
-        if (this.closed || this.running) return
-        let current: AuditPlan
-        try {
-            current = this.readPlan()
-        } catch (error) {
-            this.showModeChoice(error instanceof Error ? error.message : String(error))
-            return
-        }
-        if (current.deck !== plan.deck || current.scopeSignature !== plan.scopeSignature ||
-            current.folderScope.files !== plan.folderScope.files || current.expectedProfile !== plan.expectedProfile ||
-            current.profileLocked !== plan.profileLocked || current.bidirectional !== plan.bidirectional ||
-            (write && ((current.profileLocked && !current.expectedProfile) || current.bidirectional))) {
-            this.showModeChoice(this.t('The audit deck, export scope or sync settings changed. Review the current scopes and choose again.',
-                'Колода, область экспорта или настройки синхронизации изменились. Сверьте их и выберите действие заново.'))
-            return
-        }
-        this.choice = undefined
-        this.exportIncomplete = false
-        void this.run({ deck: current.deck, scopeSignature: current.scopeSignature,
-            pendingExport: write ? { ...current, runProfile } : undefined })
-    }
-
-    private showExportWarning(container: HTMLElement): void {
-        container.createEl('p', { text: exportIncompleteMessage(this.t), cls: 'mod-warning' })
-    }
-
-    private showProfileBlocked(plan: AuditPlan, problem?: AnkiProfileError, runProfile?: string): void {
-        const t = this.t
-        this.contentEl.empty()
-        const heading = t('The export stopped because the Anki profile could not be verified.',
-            'Экспорт остановлен, потому что профиль Anki не удалось подтвердить.')
-        const advice = problem ? t(problem.message, profileProblemText(problem, t)) : heading
-        this.showAlert(advice)
-        if (problem?.reason === 'mismatch' && problem.expected && problem.actual) {
-            this.contentEl.createEl('p', {
-                text: t(`Expected — ${problem.expected} · Active — ${problem.actual}`,
-                    `Ожидаемый профиль — ${problem.expected} · Активный профиль — ${problem.actual}`),
-            }).classList.add('rudonium-wrap-anywhere')
-        }
-        this.showExportWarning(this.contentEl)
-        const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        buttons.classList.add('rudonium-wrap-controls')
-        buttons.createEl('button', { text: t('Check Again and Export', 'Проверить профиль и экспортировать') }).onclick = () =>
-            this.confirmPlan(plan, true, runProfile)
-        buttons.createEl('button', { text: t('Run Read-Only Audit', 'Проверить без записи'), cls: 'mod-cta' }).onclick = () => { void this.run({ deck: plan.deck }) }
-        this.addProfileSettingsButton(buttons)
-        this.exitButton(buttons, t('Close', 'Закрыть'))
-    }
-
-    private async run(options: AuditRun = {}): Promise<void> {
+    /** Auditing never starts an export. Keep the scope locked during paused sync and repairs. */
+    private async run(options: {deck?: string} = {}): Promise<void> {
         if (this.closed || this.running) return
         const t = this.t
         this.running = true
         this.renderedSnapshot = undefined
         this.contentEl.empty()
-        let { deck, pendingExport, afterExport } = options
-        this.exportedScope = afterExport && folderProfileLabel(afterExport.folderScope, t)
-        const scopeHint = this.contentEl.createEl('p')
+        const scopeHint = this.contentEl.createDiv({cls: 'rudonium-audit-context'})
         const status = this.contentEl.createEl('p', { text: t('Starting audit…', 'Начинаю проверку…') })
         status.setAttribute('role', 'status')
         const progress = this.contentEl.createEl('progress')
         progress.setAttribute('aria-label', t('Audit progress', 'Ход проверки'))
         const commands = this.contentEl.createDiv({ cls: 'modal-button-container' })
-        const stopLabel = t('Stop after the current batch', 'Остановить после текущего пакета')
-        const cancelLabel = t('Cancel check', 'Отменить проверку')
-        const stop = this.exitButton(commands, pendingExport ? stopLabel : cancelLabel)
-        let confirmed = 0
-        let requested = false
-        if (pendingExport) this.requestExportStop = () => {
-            if (requested) return
-            requested = true
-            stop.disabled = true
-            status.setText(t('Stopping after the current batch…', 'Остановка после текущего пакета…'))
-            this.abort.abort()
-        }
-        const finishStoppedExport = (outcome: 'completed' | 'stopped' | 'failed') => {
-            const label = outcome === 'completed' ? t('Export finished.', 'Экспорт завершён.')
-                : outcome === 'failed' ? t('Export failed.', 'Экспорт завершился с ошибкой.') : t('Export stopped.', 'Экспорт остановлен.')
-            const message = label + ' ' + t(`Confirmed files: ${confirmed}.`, `Подтверждено файлов: ${confirmed}.`)
-            const kind = outcome === 'completed' ? 'success' : outcome === 'failed' ? 'error' : 'warning'
-            if (this.closed) { showStatusNotice(message, t, kind); return }
-            this.contentEl.empty()
-            const receipt = this.contentEl.createDiv({ cls: 'rudonium-status-row', attr: { role: 'status' } })
-            addStatusIcon(receipt, kind)
-            receipt.createSpan({ text: message })
-            this.exitButton(this.contentEl.createDiv({ cls: 'modal-button-container' }), t('Close', 'Закрыть')).focus()
-        }
-
+        this.exitButton(commands, t('Cancel check', 'Отменить проверку'))
         try {
-            deck ??= this.readDeck()
-            this.titleEl.setText(`${auditTitle(t)} · ${deck}`)
-            scopeHint.setText(scopeDescription(deck, t))
-            const scopeSignature = this.target?.scopeSignature ?? options.scopeSignature ?? afterExport?.scopeSignature ?? this.repair?.scopeSignature ?? syncScopeSignature(this.plugin.settings)
-            if (pendingExport) {
-                const plan = pendingExport
-                pendingExport = undefined
-                this.exportIncomplete = true
-                const hint = this.contentEl.createEl('p', { text: folderProfileDescription(plan.folderScope, t) +
-                    t('. Export is running before this deck is checked. Closing stops it after the current batch.',
-                        '. Идёт экспорт перед проверкой колоды. Если закрыть окно, он остановится после текущей группы файлов.') })
-                this.contentEl.insertBefore(hint, commands)
-                let profile = plan.runProfile ?? plan.expectedProfile
-                if (profile === undefined) {
-                    try {
-                        profile = await requireExpectedAnkiProfile(this.plugin, undefined, this.abort.signal)
-                    } catch (error) {
-                        if (requested) { finishStoppedExport('stopped'); return }
-                        if (this.closed) return
-                        if (!(error instanceof AnkiProfileError)) throw error
-                        this.showProfileBlocked(plan, error)
-                        return
-                    }
-                }
-                if (requested) { finishStoppedExport('stopped'); return }
-                if (this.closed) return
-                let profileProblem: AnkiProfileError | undefined
-                const outcome = await scanVaultFast(this.plugin, true, false, undefined, undefined, {
-                    signal: this.abort.signal,
-                    scopeSignature,
-                    onProfileBlocked: error => { profileProblem = error },
-                    onStopped: update => { confirmed = update.confirmed },
-                    onProgress: update => {
-                        confirmed = update.confirmed
-                        if (this.closed || requested) return
-                        status.setText(t(`Export to Anki · ${update.stage}`, `Экспорт в Anki · ${update.stage}`))
-                        if (update.total > 0) {
-                            progress.max = update.total
-                            progress.value = Math.min(update.confirmed, update.total)
-                        }
-                    },
-                }, undefined, profile)
-                this.requestExportStop = undefined
-                if (requested || this.closed || outcome === 'stopped') {
-                    finishStoppedExport(outcome === 'completed' || outcome === 'failed' ? outcome : 'stopped')
-                    return
-                }
-                if (outcome === 'busy') {
-                    pendingExport = { ...plan, runProfile: profile }
-                    this.exportIncomplete = false
-                    throw new Error(t('An export or cache reset is already running. Retry when it finishes.',
-                        'Уже выполняется экспорт или сброс кэша. Повторите попытку после завершения.'))
-                }
-                if (outcome === 'blocked-profile') {
-                    this.showProfileBlocked(plan, profileProblem, profile)
-                    return
-                }
-                afterExport = { ...plan, profile }
-                this.exportedScope = folderProfileLabel(plan.folderScope, t)
-                this.exportIncomplete = outcome !== 'completed'
-                hint.remove()
-                progress.removeAttribute('value')
-                status.setText(t('Starting audit…', 'Начинаю проверку…'))
-            }
-            if (!this.paused) stop.setText(cancelLabel)
-            if (!this.paused) this.modalEl.querySelector?.('.modal-close-button')?.setAttribute('aria-label', cancelLabel)
+            const deck = options.deck ?? this.readDeck().trim()
+            scopeHint.setText(t('Deck ', 'Колода ') + deck + t(' · Read-only', ' · Без записи'))
+            const scopeSignature = this.target?.scopeSignature ?? this.repair?.scopeSignature ?? syncScopeSignature(this.plugin.settings)
             const result = await auditPluginSync(this.plugin, update => {
                 if (this.closed) return
                 const hasTotal = update.total > 0
@@ -1002,7 +773,7 @@ class SyncAuditModal extends ReviewModal {
                 } else {
                     progress.removeAttribute('value')
                 }
-            }, this.abort.signal, { deck }, scopeSignature, this.target ?? (this.repair?.profile ? { profile: this.repair.profile } : afterExport && { profile: afterExport.profile }), this.paused?.target?.read)
+            }, this.abort.signal, { deck }, scopeSignature, this.target ?? (this.repair?.profile ? { profile: this.repair.profile } : undefined), this.paused?.target?.read)
             resultScopeSignatures.set(result, scopeSignature)
             if (this.closed) return
             const target = this.repair
@@ -1019,24 +790,14 @@ class SyncAuditModal extends ReviewModal {
             if (target) this.showAlert(t(`Could not confirm missing ID ${target.id} at ${target.path}. Check the current results.`,
                 `Не удалось подтвердить отсутствие ID ${target.id} для файла ${target.path}. Проверьте текущие результаты.`))
         } catch (error) {
-            if (requested) { finishStoppedExport(error instanceof Error && error.name === 'AbortError' ? 'stopped' : 'failed'); return }
             if (this.closed) return
             this.contentEl.empty()
             console.warn('[Export to Anki] Ошибка аудита', error)
             this.showAlert(t('The audit stopped. ', 'Проверка остановлена. ') + auditDiagnostic(error instanceof Error ? error.message : String(error), t))
-            if (this.exportIncomplete) this.showExportWarning(this.contentEl)
             const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' })
-            buttons.classList.add('rudonium-wrap-controls')
-            buttons.createEl('button', { text: t('Retry', 'Повторить'), cls: 'mod-cta' }).onclick = () => {
-                if (pendingExport) this.confirmPlan(pendingExport, true, pendingExport.runProfile)
-                else void this.run({ deck, afterExport })
-            }
-            if (afterExport || this.exportIncomplete) {
-                buttons.createEl('button', { text: t('Run Read-Only Audit', 'Проверить без записи') }).onclick = () => { void this.run({ deck }) }
-            }
+            buttons.createEl('button', { text: t('Retry', 'Повторить'), cls: 'mod-cta' }).onclick = () => { void this.run(options) }
             this.exitButton(buttons, t('Close', 'Закрыть'))
         } finally {
-            this.requestExportStop = undefined
             this.running = false
             if (this.closed) this.paused?.complete(this.repaired && this.leaving === 'back' ? 'recheck' : this.leaving)
         }
@@ -1090,10 +851,11 @@ class SyncAuditModal extends ReviewModal {
         }
     }
 
-    private sourceLink(container: HTMLElement, source: SourceLink, compact = false): void {
+    private sourceLink(container: HTMLElement, source: SourceLink, compact = false, inlineFolder = false): void {
         const full = sourceLocation(source, this.t)
         const split = compact ? source.path.lastIndexOf('/') + 1 : 0
-        const part = split ? container.createSpan({cls: 'rudonium-audit-short-path'}) : container
+        const part = split && !inlineFolder
+            ? container.createSpan({cls: 'rudonium-audit-short-path'}) : container
         const link = part.createEl('a', { cls: 'rudonium-audit-source-link',
             text: split ? sourceLocation({...source, path: source.path.slice(split)}, this.t) : full,
             attr: { href: '#', 'aria-label': full } })
@@ -1179,8 +941,9 @@ class SyncAuditModal extends ReviewModal {
                 throw new Error(this.t('The folder profile changed. Check this deck again.', 'Профиль папок изменился. Проверьте колоду повторно.'))
             }
         }
-        const button = container.createEl('button', {text: request.primary
-            ? issuePrimaryLabel(request.kind, this.t) : issueReviewLabel(request.kind, this.t), cls: 'mod-cta'})
+        const text = request.primary ? issuePrimaryLabel(request.kind, this.t) :
+            request.kind === 'format' ? this.t('Review format…', 'Проверить формат…') : issueReviewLabel(request.kind, this.t)
+        const button = container.createEl('button', {text, cls: 'mod-cta'})
         button.onclick = () => {
             if (button.disabled) return
             button.disabled = true
@@ -1278,17 +1041,42 @@ class SyncAuditModal extends ReviewModal {
         }
     }
 
+    private showSourceIssue(row: HTMLElement, result: SyncAuditResult, item: AuditSection, index: number,
+        source: SourceLink, value: AuditDescription, action?: RowAction): void {
+        const t = this.t
+        const body = row.createDiv({cls: 'rudonium-audit-line'})
+        const caption = body.createDiv({cls: 'rudonium-audit-caption'})
+        const file = caption.createDiv({cls: 'rudonium-audit-file'})
+        setIcon(file.createSpan({attr: {'aria-hidden': 'true'}}), 'file')
+        this.sourceLink(file, source, true)
+        const issue = source.formatIssue ?? source.issue
+        let reason: string
+        if (issue) reason = issue.code === 'unrecognized-block' && issue.message.includes('spaces around the field separator ::')
+            ? t('Restore the spaces around the :: separator.', 'Восстановите пробелы у разделителя ::.')
+            : exportCardIssueText(issue, t)
+        else if (item.issueKind === 'obsidianOnly') reason = t('Anki has no note with this ID.', 'В Anki нет записи с таким ID.')
+        else if (index === item.reportedIndex) reason = this.paused?.target?.issue?.detail ??
+            t('Reported by this sync', 'Обнаружено при синхронизации')
+        else reason = typeof value === 'string' ? value : value.slice(value.indexOf(source) + 1).join('').replace(/^ · /, '')
+        if (reason) caption.createDiv({cls: 'rudonium-audit-reason', text: reason})
+        const actions = body.createDiv({cls: 'rudonium-audit-actions'})
+        if (action && !('assignment' in action)) this.addIssueAction(actions, result, action, {section: item.title, index})
+        const details = actions.createEl('details')
+        details.createEl('summary', {text: t('Details', 'Подробности')})
+        details.createDiv({text: auditDescriptionText(value, t), cls: 'rudonium-audit-note'})
+    }
+
     private showSection(result: SyncAuditResult, item: AuditSection, open: boolean, parent: HTMLElement, matches?: readonly number[]): void {
         const t = this.t
         const count = matches?.length ?? item.count
         const restoreIndex = this.returnRow?.section === item.title ? this.returnRow.index : undefined
         const restorePosition = matches && restoreIndex !== undefined ? matches.indexOf(restoreIndex) : restoreIndex
-        const category = auditPlural.select(count)
-        const caption = item.issueKind ? t(`${count} ${count === 1 ? 'record' : 'records'}`,
-            `${count} ${category === 'one' ? 'запись' : category === 'few' ? 'записи' : 'записей'}`) : String(count)
         const details = parent.createEl('details', {cls: 'rudonium-audit-section'})
-        const heading = details.createEl('summary', {text: item.title})
-        heading.createSpan({text: caption, cls: 'rudonium-audit-count'})
+        const heading = details.createEl('summary', {text: item.issueKind ? issueTitle(item.issueKind, t) : item.title,
+            attr: {'aria-label': item.title}})
+        const code = item.issueKind && issueCode(item.issueKind)
+        if (code !== undefined) heading.createSpan({text: t('Code ', 'Код ') + code, cls: 'rudonium-audit-code'})
+        heading.createSpan({text: String(count), cls: 'rudonium-audit-count'})
         if (restoreIndex !== undefined) this.returnFocus = heading
         details.open = open || restoreIndex !== undefined
         details.classList.add('rudonium-sync-audit-details')
@@ -1306,9 +1094,15 @@ class SyncAuditModal extends ReviewModal {
             const appendRows = (batch: number) => {
                 const end = Math.min(shown + batch, count)
                 for (; shown < end; shown++) {
-                    const index = matches?.[shown] ?? shown
+                    // Move the reported issue into the first preview, preserving source row indices.
+                    const pin = item.reportedIndex
+                    const index = matches?.[shown] ?? (pin === undefined || shown > pin ? shown : shown === 0 ? pin : shown - 1)
                     const row = preview.createEl('li', { cls: item.attention ? 'sync-audit-issue-row' : undefined })
                     row.classList.add('rudonium-sync-audit-row')
+                    if (index === pin) {
+                        row.classList.add('rudonium-audit-current')
+                        row.setAttribute('aria-current', 'true')
+                    }
                     let value = item.describe(index, previewDetails)
                     if (matches && !auditDescriptionText(value, t).toLowerCase().includes(this.issueSearch.trim().toLowerCase())) {
                         value = item.describe(index, Infinity)
@@ -1316,10 +1110,14 @@ class SyncAuditModal extends ReviewModal {
                     const action = item.action?.(index)
                     const marker = item.issueKind === 'marker' && typeof value !== 'string'
                         ? value.find((part): part is SourceLink => typeof part !== 'string' && part.id !== undefined) : undefined
-                    if (marker && marker.id !== undefined && action && 'repair' in action) {
+                    const sources = (item.issueKind === 'format' || item.issueKind === 'obsidianOnly') && typeof value !== 'string'
+                        ? value.filter((part): part is SourceLink => typeof part !== 'string') : []
+                    if (sources.length === 1) {
+                        this.showSourceIssue(row, result, item, index, sources[0], value, action)
+                    } else if (marker && marker.id !== undefined && action && 'repair' in action) {
                         const body = row.createDiv({cls: 'rudonium-audit-marker-row'})
                         const description = body.createDiv({cls: 'rudonium-audit-marker-source'})
-                        this.sourceLink(description, marker, true)
+                        this.sourceLink(description, marker, true, true)
                         description.createSpan({cls: 'rudonium-audit-marker-id', text: 'ID ' + marker.id + scopeSuffix(marker, this.t)})
                         const actions = body.createDiv({cls: 'rudonium-audit-marker-actions'})
                         this.repairButton(actions, result, {...action.repair, primary: true}, {section: item.title, index})
@@ -1360,11 +1158,13 @@ class SyncAuditModal extends ReviewModal {
         else details.ontoggle = renderRows
     }
 
-    private showAttachmentAudit(result: SyncAuditResult, parent: HTMLElement): void {
+    private showAttachmentAudit(result: SyncAuditResult, parent: HTMLElement,
+        audioStatus?: (issues: number, partial: boolean) => void): void {
         if (!hasAuditAttachmentSources(result)) return
         const t = this.t
-        const panel = parent.createEl('details')
-        panel.createEl('summary', { text: t('Attachments', 'Вложения') })
+        const hasAudio = auditHasAudio(result)
+        const panel = parent.createEl('details', {cls:'rudonium-audit-section'})
+        const title = panel.createEl('summary', { text: hasAudio ? t('Audio and attachments','Аудио и вложения') : t('Attachments', 'Вложения') })
         panel.createEl('p', { text: t('Check attachment references from the Markdown files in this report. Anki returns only filenames.',
             'Проверьте ссылки на вложения из файлов Markdown в этом отчёте. В Anki запрашиваются только имена файлов.') })
         const check = panel.createEl('button', { text: t('Check Attachment Names', 'Проверить имена вложений') })
@@ -1380,6 +1180,14 @@ class SyncAuditModal extends ReviewModal {
                 const report = await auditAttachmentPresence(this.app, result, this.abort.signal)
                 if (!active()) return
                 const count = report.issues.length
+                const sounds = report.issues.filter(issue => isAudioFile(issue.name))
+                if (hasAudio) {
+                    audioStatus?.(count, !!report.remoteProblem)
+                    const caption = t('Audio and attachments','Аудио и вложения')
+                    title.setText(caption + (sounds.length ? t(' · audio issues ',' · замечаний по аудио ') + sounds.length : ''))
+                    panel.open = !!sounds.length || !!report.remoteProblem || panel.open
+                    report.issues.sort((a,b) => Number(isAudioFile(b.name)) - Number(isAudioFile(a.name)))
+                }
                 feedback.setText(t(`Attachment findings: ${count}. Anki · `, `Замечаний по вложениям: ${count}. Anki · `) + checkedCount(report.namesChecked, 'name', t))
                 if (report.remoteProblem) {
                     rows.createEl('p', { text: t('Anki attachment names could not be verified. Check the profile and AnkiConnect, then try again.',
@@ -1405,6 +1213,11 @@ class SyncAuditModal extends ReviewModal {
                         if (locations.length) item.createEl('p', { text: describeList(locations, previewDetails, String, t) })
                         const [path] = issue.sources
                         if (path) this.sourceButton(item, { path })
+                        if (issue.kind === 'missing-local' && report.profile && !report.remoteProblem && isAudioFile(issue.name)) {
+                            item.classList.add('rudonium-audio-missing')
+                            attachAudioRecovery(item, this.plugin, issue, report.profile, issue.audioInAnki, t, this.abort.signal,
+                                !this.paused && !auditIncomplete(result), active)
+                        }
                         if (issue.kind === 'same-local-name' && issue.locations?.length) {
                             const locations = issue.locations
                             const verify = item.createEl('button', { text: t('Compare Contents', 'Сравнить содержимое') })
@@ -1433,11 +1246,14 @@ class SyncAuditModal extends ReviewModal {
                 render()
             } catch (error) {
                 if (active()) {
+                    audioStatus?.(0, true)
                     console.warn('[Rudonium Anki Toolkit] Ошибка проверки вложений', error)
                     feedback.setText(t('Attachment verification could not finish.', 'Не удалось завершить проверку вложений.'))
                 }
             } finally { check.disabled = false }
         }
+        // Only query names. Playback or restoration requires an explicit user action.
+        if (hasAudio && !this.paused) check.click?.()
     }
 
     private addScopedPreview(container: HTMLElement, result: SyncAuditResult): void {
@@ -1650,15 +1466,17 @@ class SyncAuditModal extends ReviewModal {
     private showIssueGroups(result: SyncAuditResult, sections: AuditSection[]): void {
         if (!sections.length) return
         const t = this.t
-        const label = t('Search issues by file or ID', 'Поиск по ошибкам: файл или ID')
-        const search = this.contentEl.createEl('input', {cls: 'rudonium-audit-issue-search',
+        const single = sections.length === 1 && sections[0].count === 1
+        const label = t('Search by file or ID', 'Поиск по файлу или ID')
+        const search = single ? undefined : this.contentEl.createEl('input', {cls: 'rudonium-audit-issue-search',
             attr: {type: 'search', placeholder: label, 'aria-label': label}})
-        search.value = this.issueSearch
+        if (search) search.value = this.issueSearch
         const groups = this.contentEl.createDiv({cls: 'rudonium-audit-groups', attr: {'aria-label': t('Sync issues', 'Ошибки синхронизации')}})
+        if (single) groups.classList.add('rudonium-audit-single')
         const initial = sections.find(item => item.issueKind === this.paused?.target?.issue?.kind) ?? sections[0]
         const index = new Map<AuditSection, string[]>()
         const render = () => {
-            this.issueSearch = search.value
+            this.issueSearch = search?.value ?? ''
             const query = this.issueSearch.trim().toLowerCase()
             groups.empty()
             let visible = 0
@@ -1680,7 +1498,7 @@ class SyncAuditModal extends ReviewModal {
             }
             if (!visible) groups.createEl('p', {text: t('No issues match this search.', 'По этому запросу ошибок не найдено.'), attr: {role: 'status'}})
         }
-        search.oninput = render
+        if (search) search.oninput = render
         render()
     }
 
@@ -1699,41 +1517,71 @@ class SyncAuditModal extends ReviewModal {
         const extra = sections.filter(item => !item.issueKind && item.count)
         const warnings = resultNotes(result, t)
         const profileMismatch = profile && 'active' in profile && profile.expected && profile.active !== profile.expected
-        const attention = this.exportIncomplete || partial || count > 0 || result.ankiDeckExists === false || profileMismatch || extra.some(item => item.attention)
+        const attention = !!conflict || partial || count > 0 || profileMismatch || extra.some(item => item.attention)
         const context = this.contentEl.createDiv({cls: 'rudonium-audit-context'})
         const meta = [t('Deck ', 'Колода ') + result.deck,
-            profile && 'active' in profile ? t('Anki profile ', 'Профиль Anki ') + profile.active : undefined,
+            profile && 'active' in profile ? t('Profile ', 'Профиль ') + profile.active : undefined,
             result.folderProfile && folderProfileLabel(result.folderProfile, t)]
         context.createSpan({text: meta.filter(Boolean).join(' · ')})
         if (this.paused) context.createSpan({cls: 'rudonium-audit-paused', text: t('Sync paused', 'Синхронизация приостановлена')})
+        const otherDeck = this.paused?.otherDeck
+        if (otherDeck !== undefined) this.contentEl.createDiv({cls: 'rudonium-audit-note', text: otherDeck
+            ? t('The paused record belongs to a different deck · ', 'Приостановленная запись относится к другой колоде · ') + otherDeck
+            : t('The deck of the paused record is unknown.', 'Не удалось определить колоду приостановленной записи.')})
         const header = this.contentEl.createDiv({cls: 'rudonium-audit-summary', attr: {role: 'status', tabindex: '-1'}})
         this.returnFocus = header
-        addStatusIcon(header, attention ? 'warning' : 'success')
+        const overviewStatus = addStatusIcon(header, attention ? 'warning' : 'success')
         const summary = header.createDiv({cls: 'rudonium-audit-overview'})
         const headline = summary.createDiv({cls: 'rudonium-audit-headline'})
-        headline.createEl('strong', {text: count ? issueCountLabel(count, t) : partial ? t('Audit incomplete', 'Проверка неполная') :
-            attention ? t('Review the additional findings', 'Есть замечания в других результатах') :
+        const overviewText = headline.createEl('strong', {text: count ? issueCountLabel(count, t) : partial ? t('Audit incomplete', 'Проверка неполная') :
+            conflict ? issueTitle('collision', t) : attention ? t('Review the additional findings', 'Есть замечания в других результатах') :
                 t('No sync errors found', 'Ошибок синхронизации не найдено')})
         headline.createSpan({text: checkedCount(result.counts.filesScanned, 'file', t), cls: 'rudonium-audit-meta'})
-        for (const item of codes) {
-            if (item.count) continue
-            const unverified = (item.issueKind === 'duplicateId' || item.issueKind === 'marker' ? !result.vaultInventoryComplete : partial) ||
-                (item.issueKind === 'duplicateFirstField' && result.counts.unlinkedNotes > 0)
-            if (unverified) {
-                const row = summary.createDiv({cls: 'rudonium-audit-unverified'})
-                row.createSpan({text: item.title})
-                row.createSpan({cls: 'rudonium-audit-verdict', text: t('Unverified', 'Не проверено')})
-            }
+        if (partial) {
+            const fileError = result.fileErrors[0]
+            const detail = fileError ? fileError.path + ' · ' + auditDiagnostic(fileError.message, t) :
+                result.ankiErrors[0] ? auditDiagnostic(result.ankiErrors[0], t) : warnings[0]
+            const prefix = count ? t('Audit incomplete. ', 'Проверка неполная. ') : ''
+            summary.createDiv({cls: 'rudonium-audit-note', text: prefix + (detail ??
+                t('Some records could not be verified.', 'Часть записей не удалось проверить.'))})
         }
-        if (this.exportIncomplete) this.showExportWarning(summary)
-        if (partial) summary.createDiv({text: t('Some records could not be verified.', 'Часть записей не удалось проверить.')})
         if (t('en', 'ru') === 'ru' && (result.fileErrors.length || result.ankiErrors.length)) {
             console.warn('[Rudonium Anki Toolkit] Подробности аудита', { obsidian: result.fileErrors, anki: result.ankiErrors })
         }
         if (conflict) this.showSection(result, conflict, this.paused?.target?.issue?.kind === 'collision', this.contentEl)
         this.showIssueGroups(result, codes.filter(item => item.count))
+        if (hasAuditAttachmentSources(result) && auditHasAudio(result)) {
+            const original = overviewText.textContent || ''
+            const clean = !count && !partial && !conflict && !attention
+            if (clean && !this.paused) overviewText.setText(t('Checking attachments…','Проверяем вложения…'))
+            this.showAttachmentAudit(result, this.contentEl, (issues, incomplete) => {
+                if (!clean) return
+                const warning = issues > 0 || incomplete
+                overviewText.setText(issues ? t('Attachment issues · ', 'Замечаний по вложениям · ') + issues
+                    : incomplete ? t('Attachment check incomplete', 'Вложения проверены не полностью') : original)
+                overviewStatus.setText(warning ? '!' : '✓')
+                overviewStatus.classList.toggle('is-warning', warning)
+                overviewStatus.classList.toggle('is-success', !warning)
+            })
+        }
         const other = this.contentEl.createEl('details', {cls: 'rudonium-audit-more'})
-        other.createEl('summary', {text: t('Additional results and checks', 'Другие результаты и проверки')})
+        if (count > 1) other.classList.add('rudonium-audit-bordered')
+        other.createEl('summary', {text: t('Other results', 'Другие результаты')})
+        for (const item of codes) {
+            if (item.count) continue
+            const remotePartial = !result.ankiInventoryComplete || !!(profile && 'problem' in profile)
+            const inventoryPartial = !result.vaultInventoryComplete || remotePartial
+            const unverified = item.issueKind === 'marker' || item.issueKind === 'duplicateId'
+                ? !result.vaultInventoryComplete
+                : item.issueKind === 'duplicateFirstField' ? !result.vaultInventoryComplete || incompleteFirstFields(result)
+                : item.issueKind === 'ankiRead' ? remotePartial || auditReadProblems(result, t).generalErrors.length > 0
+                : inventoryPartial
+            if (unverified) {
+                const row = other.createDiv({cls: 'rudonium-audit-unverified'})
+                row.createSpan({text: item.title})
+                row.createSpan({cls: 'rudonium-audit-verdict', text: t('Unverified', 'Не проверено')})
+            }
+        }
         other.open = !!this.returnRow?.cards || extra.some(item => item.title === this.returnRow?.section)
         for (const note of warnings) other.createEl('p', {text: note})
         for (const item of extra) this.showSection(result, item, false, other)
@@ -1752,37 +1600,32 @@ class SyncAuditModal extends ReviewModal {
                     profile: profile && 'active' in profile ? profile.active : profile?.expected }
                 openLostIdRecovery(this.plugin, scope, changed => {
                     if (changed) showAuditModal(this.plugin, { deck: result.deck }, { target: this.target })
-                    else showAuditModal(this.plugin, { deck: result.deck }, { snapshot: result,
-                        exportIncomplete: this.exportIncomplete, exportedScope: this.exportedScope })
+                    else showAuditModal(this.plugin, { deck: result.deck }, { snapshot: result, target: this.target })
                 }, () => this.close())
             }
         }
         const navigation = other.createDiv({cls: 'rudonium-sync-audit-buttons'})
         this.addScopedPreview(navigation, result)
+        if (!this.paused) navigation.createEl('button', {text: t('Sync history', 'Журнал синхронизации')})
+            .onclick = () => openSyncChangeHistory(this.plugin)
         if (!this.paused && this.canRepair(result)) {
             const find = navigation.createEl('button', { text: t('Find Anki Notes by First Field', 'Найти записи в Anki по первому полю') })
             find.onclick = () => this.reviewRepairs(result, undefined, find)
         }
         if (hasOtherAuditStatuses(result) || this.returnRow?.cards) this.showCardStatuses(result, other)
-        this.showAttachmentAudit(result, other)
+        if (hasAuditAttachmentSources(result) && !auditHasAudio(result)) this.showAttachmentAudit(result, other)
         const auditDetails = other.createEl('details')
         auditDetails.createEl('summary', { text: t('Audit Details', 'Подробности проверки') })
-        auditDetails.createEl('p', { text: auditModeDescription(t, this.exportedScope) })
+        auditDetails.createEl('p', { text: auditModeDescription(t) })
         auditDetails.createEl('p', { text: ankiProfileDescription(result, t) })
         auditDetails.createEl('p', { text: result.vaultName })
         auditDetails.createEl('p', { text: scopeDescription(result.deck, t) })
         const totals = auditDetails.createEl('ul')
         for (const line of summaryLines(result, t)) totals.createEl('li', { text: line })
 
-        const commands = this.paused ? other : this.contentEl
-        const feedback = commands.createDiv()
+        const feedback = other.createDiv()
         feedback.setAttribute('role', 'status')
-        const buttons = commands.createDiv({ cls: 'rudonium-sync-audit-buttons' })
-        buttons.createEl('button', { text: t('Recheck', 'Проверить повторно') }).onclick = () => {
-            if (this.running) return
-            this.exportIncomplete = false
-            void this.run({ deck: result.deck })
-        }
+        const buttons = other.createDiv({ cls: 'rudonium-sync-audit-buttons' })
         const save = buttons.createEl('button', { text: t('Save Markdown Report', 'Сохранить отчёт Markdown') })
         if (this.paused) {
             save.disabled = true
@@ -1794,7 +1637,7 @@ class SyncAuditModal extends ReviewModal {
             save.disabled = true
             feedback.setText(t('Saving report…', 'Сохраняю отчёт…'))
             try {
-                const file = await saveReport(this.app, result, this.exportIncomplete, this.exportedScope, t)
+                const file = await saveReport(this.app, result, false, undefined, t)
                 if (this.closed) {
                     showStatusNotice(t(`Report saved to ${file.path}`, `Отчёт сохранён в ${file.path}`), t, 'success')
                     return
@@ -1823,7 +1666,13 @@ class SyncAuditModal extends ReviewModal {
             ? t('Continuing will recheck the corrected record.', 'При продолжении запись будет проверена повторно.')
             : t('Continuing skips this record for the current run. Close this window to return to the available actions.',
                 'При продолжении эта запись будет пропущена в текущем запуске. Чтобы вернуться к выбору действия, закройте окно.')})
-        this.exitButton(this.contentEl.createDiv({ cls: 'modal-button-container' }), t('Close', 'Закрыть'))
+        const footer = this.contentEl.createDiv({cls: 'modal-button-container'})
+        footer.createEl('button', {text: t('Recheck', 'Проверить снова'), cls: 'rudonium-audit-recheck',
+            attr: {type: 'button'}}).onclick = () => {
+            this.issueSearch = ''
+            void this.run()
+        }
+        this.exitButton(footer, t('Close', 'Закрыть'))
     }
 }
 
@@ -1893,8 +1742,10 @@ export async function checkAnkiOnlyBeforeSync(plugin: MyPlugin, scheduled: boole
                 const {id, kind, detail} = problem
                 if (skipsIssue(plugin.settings, kind) || skipTypes.has(kind) || skipped[kind].has(id)) continue
                 if (scheduled) { await journal([problem], 'error'); return false }
+                let cancellationMessage: string | undefined
                 const decision = await showSyncIssueDecision(plugin.app, {path: '', deck: result.deck,
                     issue: {code: kind === 'ankiOnly' ? 'anki-only' : 'anki-note-read', id, line: 1, message: detail ?? ''}}, t, {
+                    onCancelByClose: message => { cancellationMessage = message },
                     repair: (signal, primary) => openSyncIssueRepair(plugin, {kind, id, profile, signal, primary, deck: result.deck, detail,
                         origin: plugin.settings.BIDIRECTIONAL_SYNC ? 'sync' : 'export',
                         withWriteLock: action => withFastScanReadLock(plugin, async () => { await verify(); await action() }),
@@ -1906,7 +1757,11 @@ export async function checkAnkiOnlyBeforeSync(plugin: MyPlugin, scheduled: boole
                         await setIssuePreference(plugin.settings, type, true, () => plugin.saveAllData())
                     }),
                 }, queue)
-                if (decision === 'cancel') { await journal([problem], 'error'); return false }
+                if (decision === 'cancel') {
+                    await journal([problem], 'error')
+                    if (cancellationMessage) showStatusNotice(cancellationMessage, t, 'info')
+                    return false
+                }
                 await verify()
                 if (decision === 'fixed') { recheck = true; break }
                 if (decision === 'skip-type' || decision === 'always') skipTypes.add(kind)
@@ -1979,7 +1834,8 @@ export function openPausedSyncAudit(plugin: MyPlugin, deck: string | undefined, 
     // An issue in a routed deck cannot be counted as a finding in this audit.
     const context = target?.issue && (!deck?.trim() || syncAuditDeckKey(deck) !== syncAuditDeckKey(name))
         ? { ...target, issue: undefined } : target
-    // Keep an enclosing “export then audit” window alive; it must receive the export's real outcome.
+    // Never count a routed record as an error in a different deck.
+    const otherDeck = target?.issue && !context?.issue ? deck?.trim() || '' : undefined
     const previous = openAudits.get(plugin)
     return new Promise(resolve => {
         const complete = (decision: PausedAuditDecision) => {
@@ -1987,7 +1843,7 @@ export function openPausedSyncAudit(plugin: MyPlugin, deck: string | undefined, 
             if (previous && !openAudits.has(plugin) && previous.containerEl?.isConnected) openAudits.set(plugin, previous)
             resolve(signal.aborted ? 'stop' : decision)
         }
-        const modal = new SyncAuditModal(plugin, { deck: name }, { target: context, paused: { target: context, complete } })
+        const modal = new SyncAuditModal(plugin, { deck: name }, { target: context, paused: { target: context, otherDeck, complete } })
         const dismiss = () => modal.close()
         signal.addEventListener('abort', dismiss, {once: true})
         openAudits.set(plugin, modal)
@@ -2003,7 +1859,7 @@ export function openCompletedSyncAudit(plugin: MyPlugin, context: CompletedSyncA
 }
 
 export function startSyncAudit(plugin: MyPlugin, scope: VaultSyncAuditScope = 'default-deck'): void {
-    showAuditModal(plugin, scope, { chooseMode: true })
+    showAuditModal(plugin, scope)
 }
 
 export function openSyncAuditDeckPicker(plugin: MyPlugin, obsidianDecks: readonly string[] = [], startNewAudit = true, repair?: ExportRepairTarget): void {

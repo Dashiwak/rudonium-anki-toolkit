@@ -92,6 +92,7 @@ class PageMigrationWizard extends Modal {
     onOpen(): void {
         this.titleEl.setText(this.t('Migrate card files', 'Перенести карточки из файлов'))
         installModalLayout(this, this.t)
+        this.contentEl.classList.add('rudonium-maintenance')
         this.render()
     }
 
@@ -119,7 +120,14 @@ class PageMigrationWizard extends Modal {
         this.dismissPicker = undefined
         this.stopButton = undefined
         body.empty()
-        this.status = body.createDiv({ attr: { role: 'status', 'aria-live': 'polite' } })
+        const step = this.result || this.phase === 'apply' ? 3 : this.plan || this.phase === 'preview' ? 2 : 1
+        const steps = body.createDiv({ cls: 'rudonium-maint-steps' })
+        const titles = [this.t('Source', 'Источник'), this.t('Review', 'Проверка'), this.t('Migration', 'Перенос')]
+        titles.forEach((name, index) => {
+            const label = steps.createSpan({ text: (index + 1) + ' · ' + name })
+            if (index + 1 === step) label.setAttribute('aria-current', 'step')
+        })
+        this.status = body.createDiv({ cls: 'rudonium-maint-summary', attr: { role: 'status', 'aria-live': 'polite' } })
         this.status.setText(this.message)
         if (this.phase) {
             const actions = body.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
@@ -140,13 +148,11 @@ class PageMigrationWizard extends Modal {
 
     private renderScope(body: HTMLElement): void {
         const t = this.t
-        body.createEl('p', { text: t('Choose a source and preview the cards before converting them.',
-            'Выберите источник и проверьте карточки перед переносом.') })
         const source = field(body, t('Source plugin', 'Исходный плагин')).createEl('select')
         source.createEl('option', { text: t('Detect automatically', 'Определить автоматически'), value: 'auto' })
         for (const [id, name] of Object.entries(sources)) source.createEl('option', { value: id, text: name })
         source.value = this.source
-        const hint = body.createEl('small')
+        const hint = body.createEl('small', { cls: 'rudonium-maint-context' })
         const showSourceHint = () => {
             const hints: Partial<Record<MigrationSource | 'auto', string>> = {
                 obsidanki: t('Select Obsidanki for Basic pages with a deck property. Separate inline Basic cards become blocks. Mixed pages and pending deletions appear for review.',
@@ -308,9 +314,37 @@ class PageMigrationWizard extends Modal {
         const labels: Record<Filter, string> = { all: t('All results', 'Все результаты'), ready: t('Ready', 'Готово к переносу'),
             link: t('Exact Anki match', 'Точное совпадение в Anki'), review: t('Needs review', 'Проверить вручную'),
             already: t('Already supported', 'Уже поддерживается'), unchecked: t('Not checked', 'Ожидает проверки') }
-        body.createEl('p', { text: checkedCount(plan.scanned, 'file', t) + ' ' + plan.model +
+        body.createEl('p', { cls: 'rudonium-maint-context', text: checkedCount(plan.scanned, 'file', t) + ' ' + plan.model +
             (plan.profile ? ' · ' + plan.profile : '') })
-        for (const warning of plan.warnings) body.createEl('p', { text: warning })
+        const counts = { all: plan.rows.length, ready: ready.length, link: linkCount, review, unchecked, already: plan.rows.length - ready.length - review - linkCount - unchecked }
+        if (counts.all) {
+            const totals = body.createDiv({ cls: 'rudonium-maint-summary' })
+            for (const key of ['ready', 'link', 'review', 'unchecked', 'already'] as const) {
+                if (counts[key]) totals.createSpan({ text: labels[key] + ' · ' + counts[key] })
+            }
+        }
+        if (review > 1) {
+            const reasons = new Map<string, number>()
+            for (const row of plan.rows) {
+                if (row.status === 'review' && row.reason) reasons.set(row.reason, (reasons.get(row.reason) ?? 0) + 1)
+            }
+            const repeated = [...reasons].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1])
+            if (repeated.length) {
+                const detail = body.createEl('details')
+                detail.createEl('summary', { text: t('Repeated reasons for review', 'Повторяющиеся причины проверки') })
+                detail.ontoggle = () => {
+                    if (!detail.open) return
+                    detail.ontoggle = null
+                    const list = detail.createEl('ul', { cls: 'rudonium-maint-data' })
+                    for (const [reason, n] of repeated) {
+                        const item = list.createEl('li')
+                        item.createSpan({ text: reason })
+                        item.createEl('strong', { text: n.toLocaleString() })
+                    }
+                }
+            }
+        }
+        for (const warning of plan.warnings) body.createEl('p', { cls: 'rudonium-maint-caution', text: warning })
         if (unchecked) {
             body.createEl('p', { text: t(`Cards without an ID: ${unchecked}. You can search Anki once to find existing notes.`,
                 `Карточек без ID: ${unchecked}. Можно один раз проверить, есть ли для них записи в Anki.`) })
@@ -320,7 +354,6 @@ class PageMigrationWizard extends Modal {
             'Подходящие карточки не найдены. Проверьте папку или укажите исходный плагин вручную.') })
         else {
             const select = field(body, t('Show', 'Показать')).createEl('select')
-            const counts = { all: plan.rows.length, ready: ready.length, link: linkCount, review, unchecked, already: plan.rows.length - ready.length - review - linkCount - unchecked }
             for (const key of Object.keys(labels) as Filter[]) {
                 if ((key !== 'link' && key !== 'unchecked') || counts[key]) select.createEl('option', { value: key, text: labels[key] + ' (' + counts[key] + ')' })
             }
@@ -328,7 +361,7 @@ class PageMigrationWizard extends Modal {
             select.onchange = () => { this.filter = select.value as Filter; this.page = 0; this.render() }
         }
         const rows = this.filter === 'all' ? plan.rows : plan.rows.filter(row => row.status === this.filter)
-        const group = body.createDiv()
+        const group = body.createDiv({ cls: 'rudonium-maint-list' })
         const selection = group.createEl('label')
         const all = selection.createEl('input', { attr: { type: 'checkbox' } })
         selection.createSpan({ text: ' ' + t('Select all ready cards', 'Выбрать все готовые карточки') })
@@ -366,23 +399,28 @@ class PageMigrationWizard extends Modal {
                 boxes.push([(row.key ?? row.path), check])
             }
             label.createSpan({ text: ' ' + row.path + (row.range ? ' · ' + t('line ', 'строка ') + row.range.line : '') }).classList.add('rudonium-wrap-anywhere')
-            line.createDiv({ text: [labels[row.status], sourceLabel(row.source), row.id ? 'ID ' + row.id : '', row.reason].filter(Boolean).join(' · ') })
+            const meta = line.createDiv({ cls: 'rudonium-maint-info' })
+            meta.createSpan({ cls: 'rudonium-maint-badge', text: labels[row.status] })
+            meta.createSpan({ text: sourceLabel(row.source) + (row.id ? ' · ID ' + row.id : '') })
+            if (row.reason) line.createDiv({ cls: 'rudonium-maint-reason', text: row.reason })
             if (row.status === 'link' && row.link) this.showLink(line, (row.key ?? row.path), row.link, () => update())
             if (row.before !== undefined && row.after !== undefined && (row.status === 'ready' || row.status === 'link')) {
                 const detail = line.createEl('details')
                 detail.createEl('summary', { text: t('Compare Markdown', 'Сравнить Markdown') })
                 detail.ontoggle = () => {
                     if (!detail.open || detail.children.length > 1) return
+                    const pair = detail.createDiv({ cls: 'rudonium-maint-pair' })
                     for (const [title, value] of [[t('Before', 'До'), row.before!], [t('After', 'После'), row.after!]]) {
-                        detail.createEl('small', { text: title })
-                        const pre = detail.createEl('pre', { text: value.length > 5000 ? value.slice(0, 5000) + '…' : value })
+                        const pane = pair.createDiv()
+                        pane.createEl('small', { text: title })
+                        const pre = pane.createEl('pre', { text: value.length > 5000 ? value.slice(0, 5000) + '…' : value })
                         pre.classList.add('rudonium-page-migration-pre')
                     }
                 }
             }
         }
         if (rows.length > pageSize) {
-            const pages = group.createDiv()
+            const pages = group.createDiv({ cls: 'rudonium-maint-tools' })
             button(pages, t('Previous page', 'Предыдущая страница'), () => { this.page--; this.render() }).disabled = this.page === 0
             pages.createSpan({ text: ' ' + (from + 1) + '–' + Math.min(from + pageSize, rows.length) + ' / ' + rows.length + ' ' })
             button(pages, t('Next page', 'Следующая страница'), () => { this.page++; this.render() }).disabled = from + pageSize >= rows.length
@@ -402,8 +440,8 @@ class PageMigrationWizard extends Modal {
         const ack = unlinked.createEl('input', { attr: { type: 'checkbox' } })
         const ackText = unlinked.createSpan()
         ack.onchange = () => { this.allowUnlinked = ack.checked; update() }
-        const count = body.createEl('p', { attr: { 'aria-live': 'polite' } })
-        const criteria = body.createDiv()
+        const count = body.createEl('p', { cls: 'rudonium-maint-context', attr: { 'aria-live': 'polite' } })
+        const criteria = body.createDiv({ cls: 'rudonium-maint-tools' })
         button(criteria, t('Change selection criteria', 'Изменить условия поиска'), () => {
             this.plan = undefined; this.message = ''; this.render()
         })
@@ -485,7 +523,7 @@ class PageMigrationWizard extends Modal {
     private renderResult(body: HTMLElement, result: PageMigrationResult): void {
         const t = this.t
         body.createEl('h3', { text: result.stopped ? t('Migration stopped', 'Перенос остановлен') : t('Migration complete', 'Перенос завершён') })
-        body.createEl('p', { text: t(`Converted files: ${result.converted.length}.`, `Преобразовано файлов: ${result.converted.length}.`) })
+        body.createEl('p', { cls: 'rudonium-maint-summary', text: t(`Converted files: ${result.converted.length}.`, `Преобразовано файлов: ${result.converted.length}.`) })
         if (result.stopped) body.createEl('p', { text: result.stopped })
         if (result.converted.length) {
             const files = body.createEl('details')

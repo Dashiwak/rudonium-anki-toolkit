@@ -4,7 +4,7 @@ In the change history, choose **Result → All errors** and an error code from 1
 
 Under **Sync errors**, expand the list to set the skip rule for each type. The switch in the heading changes all seven rules together. Upgrading preserves the selected types.
 
-**Conflicting edits** occur when both sides edit the same field in bidirectional sync. Choose a policy under **Sync settings → Conflicting edits**. To resolve a conflict manually, use **Choose field value…** or **Compare edits…**. Conflicts appear separately in the audit and under **Result → Conflicting edits** in the history.
+**Conflicting edits** occur when both sides edit the same field in bidirectional sync. Choose a policy under **Sync → Conflicting edits**. To resolve a conflict manually, use **Choose field value…** or **Compare edits…**. Conflicts appear separately in the audit and under **Result → Conflicting edits** in the history.
 
 | No. | What Rudonium shows | What to check |
 | --- | --- | --- |
@@ -26,12 +26,14 @@ Select the main part of the first button to apply the recommended correction or 
 | 2 | **Unlink missing note** | **Review card link…** | After confirming that the note is missing from this profile, remove its old ID from the recognized Markdown card. A subsequent export can create a new note. |
 | 3 | **Edit first field…** | **Compare first fields…** | Edit the first field for the intended card. Review and save the change. |
 | 4 | **Choose ID owner…** | **Compare ID links…** | Choose the Markdown block that keeps the link. Review the changes to the other blocks and save. |
-| 5 | **Correct card format…** | **Review card format…** | Edit the affected Markdown block, then save and recheck it. |
+| 5 | **Fix format** | **Review card format…** | Edit the affected Markdown block, then save and recheck it. |
 | 6 | **Read note again** | **Check Anki note…** | Read the note from the selected profile again. If fields are still unavailable, the issue stays open. |
 | 7 | **Remove ID marker** | **Review ID marker…**, **Remove all unlinked ID markers in this file**, **Remove all unlinked ID markers in this sync** | Remove the identified marker from Markdown. The surrounding text and the Anki note are preserved. The bulk commands recheck the selected file or the entire sync scope. The result shows how many ID markers were removed from Obsidian and how many still need review. |
 
-- **Run Audit** opens the deck check. The report groups related issues and provides another entry point for repair. An audit opened from the notice lets you continue or stop the run.
-- **Skip this record ▾**. Select the text to skip one record. The arrow opens the skip and stop menu. “Skip errors of this type” applies until the end of the run. “Always skip errors of this type” saves a rule after you select “Yes”. Selecting “No” returns to the notice.
+For error 5, **Preview spacing fix** appears when the linked note’s rule recognizes the corrected Markdown line unambiguously. Compare **Before** and **After**. Each ␣ marks an inserted space. Select **Save card format** to write the correction to Markdown. The ID, date and annotations are preserved.
+
+- **Audit** checks the current deck. Closing the audit window returns to the issue prompt. You can also continue or stop the run from the audit.
+- **Skip ▾**. Select the text to skip one record. The arrow opens the skip and stop menu. “Skip errors of this type” applies until the end of the run. “Always skip errors of this type” saves a rule after you select “Yes”. Selecting “No” returns to the notice.
 - To change a saved skip rule, open **Settings → Rudonium Anki Toolkit → Sync errors** and choose the matching type.
 - A duplicate-ID notice links to both Markdown locations. If a note exists only in Anki, **Copy ID** copies its numeric note ID.
 
@@ -47,7 +49,7 @@ For duplicate IDs, compare the paths and the source text. To keep a copy as an i
 
 For an Anki-only note, you can edit its HTML fields and choose **Restore in Obsidian…**. Select the destination file. Click a line in the read-only destination or move the caret with the arrow keys. The caption shows where the block starts, including any blank separator. Edit the new note in the separate Markdown draft. **Add to file** saves your staged Anki edits and inserts a single block with the original ID. Cancelling file selection before adding the block leaves both sides as they were.
 
-If Obsidian dismisses the system notification, the current issue and its buttons stay available. Continue with the same record, or open the **Skip this record** arrow and choose **Stop sync**.
+Click **×** on the issue prompt to stop the current run. A “Sync cancelled” notice confirms the stop. Previously confirmed changes remain in place. Error codes are available in the history and audit. If Obsidian dismisses the system notification automatically, the controls stay available and the sync waits for your decision.
 
 Search the audit issues by file name, path or ID. Unverified checks are shown separately. Use the marker preview to read the Markdown in the report, or select the linked file name and line to open the note. Choose **Return to audit** to resume at the same place. A sync paused for the audit waits for your decision.
 

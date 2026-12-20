@@ -330,7 +330,8 @@ export async function writeVaultZip(source: string, archive: string, onProgress?
         try { return await writeVaultZipOnce(source, archive, onProgress, options) }
         catch (err) {
             if (!(err instanceof BackupSourceChanged) || attempt >= 3) throw err
-            await new Promise<void>(resolve => setTimeout(resolve, 125 * attempt))
+            const timers = typeof window === 'undefined' ? globalThis : window
+            await new Promise<void>(resolve => timers.setTimeout(resolve, 125 * attempt))
         }
     }
 }

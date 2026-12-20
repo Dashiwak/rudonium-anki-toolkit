@@ -184,6 +184,8 @@ export interface SyncAuditResult {
     filteredCards: SyncAuditFilteredCard[]
     deckAssignments: SyncAuditDeckAssignment[]
     fileErrors: SyncAuditFileError[]
+    firstFieldsChecked?: boolean
+    formatProblems?: Array<{ path: string; line: number; issue: ExportCardIssue }>
     markdownWarnings?: Array<{ path: string; line: number; message: string }>
     ankiErrors: string[]
     unlinked: SyncAuditUnlinked[]
@@ -201,7 +203,7 @@ function checkAbort(signal?: AbortSignal): void {
 
 export function auditRead(
     action: 'findNotes' | 'notesInfo' | 'notesModTime' | 'getDecks' | 'deckNames' | 'deckNamesAndIds' | 'findCards' | 'cardsInfo' | 'cardsToNotes' |
-        'modelNames' | 'modelFieldNames' | 'modelTemplates' | 'getActiveProfile' | 'getDeckConfig' | 'guiSelectedNotes' | 'multi' |
+        'modelNames' | 'modelNamesAndIds' | 'modelFieldNames' | 'modelTemplates' | 'getActiveProfile' | 'getDeckConfig' | 'guiSelectedNotes' | 'multi' |
         'canAddNotesWithErrorDetail',
     params: Record<string, unknown>, signal?: AbortSignal, timeoutMs = readTimeoutMs,
 ): Promise<unknown> {
@@ -726,7 +728,7 @@ async function readDeckInventory(deck: string, errors: string[], progress?: Prog
     signal?: AbortSignal): Promise<AnkiDeckInventory> {
     const result: AnkiDeckInventory = { ids: new Set(), cards: 0, filtered: 0, complete: false }
     if (!deck.trim()) {
-        errors.push('Defaults → Deck is empty. Set a deck name and run the audit again.')
+        errors.push('General → Default deck is empty. Set a deck name and run the audit again.')
         return result
     }
     const read = studyRead(signal)

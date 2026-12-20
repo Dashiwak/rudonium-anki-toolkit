@@ -6,8 +6,11 @@
  * Собирает файлы выбранной области и данные для аудита. Во время длительного чтения исходники
  * могут измениться, поэтому сведения о снимке сопровождают результаты.
  */
+import { markerIssueAt } from './marker-rule-issues'
+import { OBS_DISPLAY_CODE_REGEXP, OBS_CODE_REGEXP, OBS_DISPLAY_MATH_REGEXP, OBS_INLINE_MATH_REGEXP } from './constants'
+import { findMarkdownSyntaxSpans, frontmatterBounds } from './markdown-pipeline'
 import { mayHavePageTag } from './page-frontmatter'
-import { inspectCardSources, inspectLinkedSeparators, tableIdAdvice } from './card-export-diagnostics'
+import { inspectCardSources, inspectLinkedSeparators, mayHaveCardMarkers, tableIdAdvice } from './card-export-diagnostics'
 import { activeCardMarkdown } from './archived-card'
 import { ankiIdNumberTokens } from './anki-id-marker'
 import { MarkdownView } from 'obsidian'
@@ -33,7 +36,7 @@ import { attachmentDeckMembers, rememberAuditAttachmentSources } from './audit-a
 import type { AuditAttachmentSource } from './audit-attachment-check'
 import { localMediaName } from './media-sync'
 import { authoredCardTagOverrides, portableCardExportRuleRoute } from './portable-parser'
-import { addAuditUnlinkedCard, auditCandidateByteLimit, auditCardCaption, auditUnlinkedWeight,
+import { addAuditUnlinkedCard, auditNewFirstFields, auditCandidateByteLimit, auditCardCaption, auditUnlinkedWeight,
     classifyAuditFieldChanges } from './audit-card-status'
 
 export type VaultSyncAuditProgress = SyncAuditProgress | { phase: 'vault'; completed: number; total: number }
@@ -54,6 +57,7 @@ interface FileAuditData {
     unlinked: SyncAuditUnlinked[]
     deckAssignments: SyncAuditDeckReference[]
     errors: SyncAuditFileError[]
+    formatProblems?: SyncAuditResult['formatProblems']
     markdownWarnings: NonNullable<SyncAuditResult['markdownWarnings']>
     warningDeck?: string
     attachments?: Array<{ id?: number; deck: string; links: string[] }>
@@ -203,7 +207,8 @@ async function collectFileAudit(
         .map(({ id, line, column }) => ({ id, offset: offsetAt(line, column) }))
     const active = content.includes('RUDONIUM-ARCHIVE') ? activeCardMarkdown(content) : content
     const hasExplicitDeck = !!data.DECK_REGEXP && active.search(data.DECK_REGEXP) >= 0
-    const canParse = bullets.length > 0 || usesCustomSyntax || Boolean(data.page_model && mayHavePageTag(active)) ||
+    const inspect = mayHaveCardMarkers(active, syntax) || Boolean(data.markdown_rules?.length && active.includes('@'))
+    const canParse = inspect || bullets.length > 0 || usesCustomSyntax || Boolean(data.page_model && mayHavePageTag(active)) ||
         active.search(data.NOTE_REGEXP) >= 0 ||
         active.search(data.INLINE_REGEXP) >= 0 || active.search(data.EMPTY_REGEXP) >= 0
     if (!canParse && !idMarkers.length && !hasExplicitDeck) {
@@ -230,7 +235,7 @@ async function collectFileAudit(
 
     const ids = ankiIdNumberTokens(active)
     const parsed = await manager.parseMarkdown(file, content, ids, true, linkedModels, bullets,
-        false, undefined, false, undefined, { signal })
+        false, undefined, false, inspect ? new Set(Object.keys(data.fields_dict)) : undefined, { signal })
     const detectedMedia = parsed.formatter?.detectedMedia
     const attachmentLinks = detectedMedia?.size ? new Map<string, string[]>() : undefined
     if (attachmentLinks && detectedMedia) for (const link of detectedMedia) {
@@ -355,15 +360,42 @@ async function collectFileAudit(
             unparsedIds.push({ id, path, line, endLine: line, markerLine: line, assignedDeck, deckRoute })
         }
     }
-    if (unparsedIds.length) {
+    if (inspect) {
         const byId = new Map(unparsedIds.map(source => [source.id, source]))
-        const inspection = inspectCardSources({ text: content, syntax, ranges: covered.map(([start, end]) => ({ start, end })),
+        const { code, math } = findMarkdownSyntaxSpans(content, OBS_DISPLAY_CODE_REGEXP,
+            OBS_CODE_REGEXP, OBS_DISPLAY_MATH_REGEXP, OBS_INLINE_MATH_REGEXP)
+        const inspection = inspectCardSources({ text: content, syntax,
+            ranges: parsed.previewCandidates ?? covered.map(([start, end]) => ({ start, end })),
+            markerRuleIssues: parsed.markerRuleIssues, markerRuleRanges: parsed.markerRuleRanges,
+            protectedSpans: code.concat(math), frontmatterEnd: frontmatterBounds(content)?.end,
             existingIds: new Set(markersById.keys()), noteTypes: new Set(Object.keys(data.fields_dict)), duplicateIds: new Map() })
         for (const issue of inspection.issues) {
-            if (issue.id === undefined || !issue.source || (issue.code !== 'unknown-note-type' &&
-                issue.code !== 'missing-note-type' && issue.code !== 'unrecognized-block')) continue
-            const source = byId.get(issue.id)
-            if (source?.line && issue.source.line <= source.line && source.line <= issue.source.endLine) source.formatIssue = issue
+            if (!issue.source || (issue.code !== 'unknown-note-type' && issue.code !== 'missing-note-type' && issue.code !== 'unrecognized-block')) continue
+            const source = issue.id === undefined ? undefined : byId.get(issue.id)
+            if (source) source.formatIssue = issue
+            else (result.formatProblems ??= []).push({ path, line: issue.line, issue })
+            if (assignedDeck) result.warningDeck = syncAuditDeckKey(assignedDeck)
+        }
+        // Unowned IDs inside a broken marked table are evidence for its format issue.
+        // Never suggest deleting them as orphans. Keep ownership for deck membership.
+        if (parsed.markerRuleIssues?.length && parsed.markerRuleRanges?.length) {
+            const issueAt = markerIssueAt(parsed.markerRuleRanges, parsed.markerRuleIssues)
+            for (const source of unparsedIds) {
+                if (source.formatIssue || !source.markerLine) continue
+                const offsets = markersById.get(source.id)
+                const at = offsets?.[firstOffsetAtLeast(offsets, offsetAt(source.markerLine, 0))]
+                const problem = at === undefined ? undefined : issueAt(at)
+                if (problem) source.formatIssue = { code: 'unrecognized-block', line: problem.line, id: source.id,
+                    message: problem.message, russianMessage: problem.russianMessage }
+            }
+        }
+        // Navigate to the failing field or header, while keeping the real ID line
+        // available for ownership checks, safe navigation and repair.
+        for (const source of unparsedIds) {
+            const issue = source.formatIssue
+            if (!issue || !source.markerLine || issue.line > source.markerLine) continue
+            source.line = issue.line
+            source.endLine = Math.max(source.markerLine, issue.source?.endLine ?? source.markerLine)
         }
     }
     return result
@@ -436,12 +468,12 @@ export function auditPluginSync(
         }
         const deck: string = scope === 'default-deck' ? settings.Defaults.Deck : scope.deck
         if (typeof deck !== 'string' || !deck.trim()) {
-            throw new Error(scope === 'default-deck' ? 'Set Defaults → Deck before checking the default deck.'
+            throw new Error(scope === 'default-deck' ? 'Set General → Default deck before checking the default deck.'
                 : 'Select an Anki deck before running the deck audit.')
         }
         const expectedProfile = expectedAnkiProfile(plugin)
         if (exportTarget && isAnkiProfileLockEnabled(plugin) && exportTarget.profile !== expectedProfile) {
-            throw new Error('Confirm the expected Anki profile in Defaults → Expected Anki Profile, then run the audit again.')
+            throw new Error('Confirm the expected Anki profile in General → Pin profile to this vault, then run the audit again.')
         }
         const initialProfile = await readAuditProfile(expectedProfile, signal)
         const activeProfile = 'active' in initialProfile ? initialProfile.active : undefined
@@ -489,6 +521,7 @@ export function auditPluginSync(
         const retainedCandidates = { bytes: auditCandidateByteLimit, count: 0 }
         const deckAssignments: SyncAuditDeckReference[] = []
         const fileErrors: SyncAuditFileError[] = []
+        const formatProblems: NonNullable<SyncAuditResult['formatProblems']> = []
         const markdownWarnings: NonNullable<SyncAuditResult['markdownWarnings']> = []
         const linkedModels = new Map<number, LinkedBulletModel>()
         const ownerNames = new Map<number, string>()
@@ -693,6 +726,7 @@ export function auditPluginSync(
                     }
                     for (const error of local.errors) fileErrors.push(error)
                     if (inExportScope && local.warningDeck === auditedDeckKey) {
+                        if (local.formatProblems) for (const finding of local.formatProblems) formatProblems.push(finding)
                         for (const warning of local.markdownWarnings) markdownWarnings.push(warning)
                     }
 
@@ -762,6 +796,7 @@ export function auditPluginSync(
             if (links.size) matchingAttachments.push({ path, aliases, links: [...links] })
         }
         rememberAuditAttachmentSources(result, matchingAttachments)
+        if (formatProblems.length) result.formatProblems = formatProblems
         if (markdownWarnings.length) result.markdownWarnings = markdownWarnings
         if (currentRevision() !== revision || metadataRevision() !== metadata ||
             observations.some(entry => !sameSnapshot(entry, entry.file, pathRevision))) {
@@ -776,6 +811,19 @@ export function auditPluginSync(
                 currentRevision() === revision && metadataRevision() === metadata && auditContext() === context &&
                 syncScopeSignature(plugin.settings) === scopeSignature &&
                 unlinkedObs.every(entry => sameSnapshot(entry, entry.file, pathRevision)))
+        }
+        if (activeProfile && result.unlinked.length && result.ankiDeckKind === 'ordinary' && auditCandidateSnapshotCurrent(result)) {
+            const verify = async () => {
+                checkAbort(signal)
+                return auditCandidateSnapshotCurrent(result) && await readActiveAnkiProfile(signal) === activeProfile
+            }
+            try {
+                result.firstFieldsChecked = await auditNewFirstFields(result,
+                    notes => auditRead('canAddNotesWithErrorDetail', { notes }, signal, modelReadTimeoutMs), verify)
+            } catch (error) {
+                checkAbort(signal)
+                result.ankiErrors.push('canAddNotesWithErrorDetail: ' + String(error))
+            }
         }
         if (activeProfile && result.vaultInventoryComplete && result.ankiInventoryComplete && !result.ankiErrors.length) {
             auditCaches.set(plugin, {

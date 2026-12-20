@@ -5,7 +5,7 @@ const { load } = require('./benchmark/migration-modules.cjs')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 async function auditHost(ids = [], showCardStatuses = false, patch = {}, beforeAudit) {
-    let lastRead, lastDeck, lastSource, lastRepair, modal, focus, releaseExport, exportControl, audits = 0, exports = 0, repair = 'cancel'
+    let lastRead, lastDeck, lastSource, lastRepair, modal, focus, audits = 0, exports = 0, repair = 'cancel'
     class Element {
         constructor(tag, options = {}) {
             this.tag = tag
@@ -58,19 +58,17 @@ async function auditHost(ids = [], showCardStatuses = false, patch = {}, beforeA
             ankiOnly: ids.map(id => ({ id, modelName: 'Basic', markers: ['vault-link'], metadataAvailable: true })), ...patch }
     }
     const modules = await load(['sync-audit-ui'], {
+        setIcon() {}, exportCardIssueText: issue => issue.russianMessage ?? issue.message, isDuplicateFirstFieldErrorMessage: () => false,
         ReviewModal, Modal: ReviewModal, uiFor: () => (en, ru) => ru, installModalLayout() {},
         syncAuditDeckKey: s => s, expectedAnkiProfile: () => 'P', isAnkiProfileLockEnabled: () => true,
         syncScopeSignature: () => 'scope', resolveSyncScope: () => ({ label: 'Folder', paths: new Set(['A.md']), signature: 'scope' }),
         async auditPluginSync(_plugin, _progress, signal, _scope, _signature, _target, read) {
             audits++; lastRead = read; lastDeck = _scope.deck
+            _progress({phase:'vault', completed: 8, total: 113})
             await beforeAudit?.(signal)
             return snapshot()
         },
-        async scanVaultFast(_plugin, _scan, _current, _paths, _deletes, control) {
-            exports++
-            exportControl = control
-            return new Promise(resolve => { releaseExport = resolve })
-        },
+        async scanVaultFast() { exports++; throw Error('A read-only check must never write to Anki') },
         auditFirstFieldDuplicates: () => [], hasAuditAttachmentSources: () => false, hasOtherAuditStatuses: () => showCardStatuses,
         auditCardRows: result => result.ankiOnly.map(note => ({ status: 'missing-source', id: note.id, caption: 'Card ' + note.id })),
         filterAuditCards: (rows, filter, search) => rows.filter(row => (!filter || row.status === filter) && row.caption.includes(search)),
@@ -91,44 +89,33 @@ async function auditHost(ids = [], showCardStatuses = false, patch = {}, beforeA
         get source() { return lastSource }, get read() { return lastRead }, get deck() { return lastDeck },
         start: () => api.startSyncAudit(plugin), report: () => api.openSyncAudit(plugin),
         nodes, buttons, get lastRepair() { return lastRepair }, get modal() { return modal }, get focus() { return focus }, get exports() { return exports },
-        get audits() { return audits }, get control() { return exportControl }, set repair(value) { repair = value },
-        endExport: outcome => releaseExport(outcome),
+        get audits() { return audits }, set repair(value) { repair = value }, set deck(name) { plugin.settings.Defaults.Deck = name },
     }
 }
 
 for (const exit of ['button', 'native close']) {
-    test('export before audit waits for the current batch via ' + exit, async () => {
-        const h = await auditHost()
+    test('one-click audit is read-only and can be cancelled via ' + exit, async () => {
+        let signal, finish
+        const h = await auditHost([], false, {}, async s => {
+            signal = s
+            await new Promise(resolve => { finish = resolve })
+        })
         h.start()
-        const mode = h.nodes().find(n => n.tag === 'select')
-        assert.equal(mode.value, 'audit')
-        mode.value = 'export'
-        mode.onchange()
-        h.buttons('Экспортировать и проверить колоду')[0].onclick()
-        const stop = h.buttons('Остановить после текущего пакета')[0]
-        assert.equal(h.modal.guardTabClose, true)
-        h.modal.resumingReview = true
-        h.modal.onOpen()
-        h.modal.resumingReview = false
-        assert.equal(h.buttons('Остановить после текущего пакета')[0], stop)
-        if (exit === 'button') stop.onclick()
+        assert.equal(h.audits, 1)
+        assert.equal(h.deck, 'Deck')
+        assert.equal(h.exports, 0)
+        assert.equal(h.nodes().filter(n => n.tag === 'select').length, 0)
+        assert.equal(h.nodes().find(n => n.tag === 'progress').value, 8)
+        h.start()
+        assert.equal(h.audits, 1)
+        if (exit === 'button') h.buttons('Отменить проверку')[0].onclick()
         else h.modal.close()
-        assert.ok(h.control.signal.aborted)
-        h.control.onProgress({ stage: 'Writing', confirmed: 3, total: 7 })
-        assert.ok(h.nodes().some(n => n.text === 'Остановка после текущего пакета…'))
-        assert.ok(stop.disabled)
-        h.start()
-        h.modal.close()
-        assert.equal(h.exports, 1)
-        assert.equal(h.modal.opened, true)
-        h.control.onStopped({ confirmed: 4 })
-        h.endExport('stopped')
+        assert.equal(signal.aborted, true)
+        finish()
         await tick()
-        assert.equal(h.audits, 0)
-        assert.ok(h.nodes().some(n => n.text === 'Экспорт остановлен. Подтверждено файлов: 4.'))
-        assert.equal(h.focus, h.buttons('Закрыть')[0])
-        h.modal.close()
+        assert.equal(h.exports, 0)
         assert.equal(h.modal.opened, false)
+        assert.equal(h.nodes().length, 1)
     })
 }
 
@@ -178,18 +165,64 @@ test('return from a filtered card status row preserves its filter and reopens th
     assert.ok(h.focus.parent.all().some(n => n.text?.includes('ID 126')))
 })
 
-test('stopping an export from its repair queue shows the receipt and skips the audit', async () => {
+test('recheck uses current settings with no intermediary dialog and keeps the empty state compact', async () => {
     const h = await auditHost()
     h.start()
-    const mode = h.nodes().find(n => n.tag === 'select')
-    mode.value = 'export'
-    mode.onchange()
-    h.buttons('Экспортировать и проверить колоду')[0].onclick()
-    h.control.onStopped({ confirmed: 2 })
-    h.endExport('stopped')
     await tick()
-    assert.equal(h.audits, 0)
-    assert.ok(h.nodes().some(n => n.text === 'Экспорт остановлен. Подтверждено файлов: 2.'))
+    assert.ok(h.nodes().some(n => n.text === 'Ошибок синхронизации не найдено'))
+    assert.ok(!h.nodes().some(n => n.attrs.type === 'search'))
+    assert.ok(!h.nodes().find(n => n.text === 'Другие результаты').parent.open)
+    h.deck = 'Updated'
+    h.buttons('Проверить снова')[0].onclick()
+    await tick()
+    assert.equal(h.deck, 'Updated')
+    assert.equal(h.exports, 0)
+    assert.equal(h.audits, 2)
+})
+
+test('one format finding shows a short reason and collapsible details with the exact ID and path', async () => {
+    const card = {id: 42, path: 'Folder/Entry.md', line: 9, formatIssue: {code: 'unrecognized-block', line: 9,
+        message: 'Restore the spaces around the field separator ::.'}}
+    const h = await auditHost([], false, {unparsedIds:[card]})
+    h.start()
+    await tick()
+    assert.ok(!h.nodes().some(n => n.attrs.type === 'search'))
+    assert.ok(h.nodes().some(n => n.text === 'Код 5'))
+    assert.ok(h.nodes().some(n => n.text === 'Восстановите пробелы у разделителя ::.'))
+    assert.ok(h.nodes().some(n => n.tag === 'a' && n.attrs['aria-label'] === 'Folder/Entry.md, строка 9'))
+    const details = h.nodes().find(n => n.text === 'Подробности').parent
+    assert.ok(!details.open)
+    assert.ok(details.all().some(n => n.text?.includes('ID записи 42') && n.text.includes('Folder/Entry.md')))
+    h.buttons('Проверить формат…')[0].onclick()
+    await tick()
+    assert.equal(h.lastRepair.kind, 'format')
+    assert.equal(h.lastRepair.id, 42)
+})
+
+test('a late paused finding stays visible on page one without counting it twice', async () => {
+    const h = await auditHost(Array.from({length: 21}, (_, i) => 100 + i))
+    const result = h.pause(new AbortController().signal, {profile:'P', scopeSignature:'scope', issue:{kind:'ankiOnly', id:119}})
+    await tick()
+    assert.ok(h.nodes().find(n => n.tag === 'li').all().some(n => n.text?.includes('ID записи 119')))
+    assert.ok(h.nodes().some(n => n.text === 'Найдена 21 ошибка'))
+    h.buttons('Показать ещё 13')[0].onclick()
+    const ids = h.nodes().filter(n => n.attrs['aria-label']?.startsWith('Открыть запись Anki '))
+    assert.equal(new Set(ids.map(n => n.attrs['aria-label'])).size, 21)
+    h.modal.close()
+    assert.equal(await result, 'back')
+})
+
+test('an unfinished local check shows the first specific cause and keeps other checks collapsed', async () => {
+    const h = await auditHost([], false, {vaultInventoryComplete: false, fileErrors:[
+        {path: 'Folder/A.md', message:'The editor has unsaved changes. Save the note and recheck.'}]})
+    h.start()
+    await tick()
+    assert.ok(h.nodes().some(n => n.text === 'Проверка неполная'))
+    assert.ok(h.nodes().some(n => n.text?.startsWith('Folder/A.md · В редакторе есть несохранённые правки')))
+    assert.ok(!h.nodes().some(n => n.text === 'Ошибок синхронизации не найдено'))
+    const other = h.nodes().find(n => n.text === 'Другие результаты').parent
+    assert.ok(!other.open)
+    assert.ok(other.all().some(n => n.text === 'Не проверено'))
 })
 
 test('paused audit shows findings, preserves unverified results and omits verified empty groups', async () => {
@@ -198,8 +231,8 @@ test('paused audit shows findings, preserves unverified results and omits verifi
     const result = h.pause(new AbortController().signal, {profile: 'P', scopeSignature: 'scope', read, issue: {kind: 'ankiOnly', id: 1778136066587}})
     await tick()
     assert.equal(h.read, read)
-    const headings = h.nodes().filter(n => n.tag === 'summary' && n.text?.includes('(Код ошибки:'))
-    assert.deepEqual(headings.map(n => n.text), ['Запись только в Anki (Код ошибки: 1)'])
+    const headings = h.nodes().filter(n => n.tag === 'summary' && n.attrs['aria-label']?.includes('(Код ошибки:'))
+    assert.deepEqual(headings.map(n => n.attrs['aria-label']), ['Запись только в Anki (Код ошибки: 1)'])
     assert.ok(h.nodes().some(n => n.text === 'Синхронизация приостановлена'))
     assert.ok(h.nodes().some(n => n.text === 'Найдена 1 ошибка'))
     assert.ok(h.nodes().some(n => n.text === 'Проверено 113 файлов.'))
@@ -229,7 +262,7 @@ test('a paused field conflict has its own unnumbered group and does not increase
         const conflict = h.nodes().find(n => n.tag === 'summary' && n.text === 'Конфликт правок')
         assert.ok(conflict.parent.open)
         assert.ok(conflict.parent.all().some(n => n.text?.includes('ID записи 21')))
-        const expected = ids.length ? 'Найдена 1 ошибка' : 'Ошибок синхронизации не найдено'
+        const expected = ids.length ? 'Найдена 1 ошибка' : 'Конфликт правок'
         assert.ok(h.nodes().some(n => n.text === expected))
         assert.ok(!h.nodes().some(n => n.text?.includes('Конфликт правок (Код')))
         h.buttons('Продолжить синхронизацию')[0].onclick()
@@ -294,7 +327,7 @@ test('the seventh audit group offers direct marker removal with the reported pat
     const h = await auditHost([], false, {unparsedIds:[source]})
     h.report()
     await tick()
-    const section = h.nodes().find(n=>n.tag === 'details' && n.children[0]?.text?.includes('Код ошибки: 7'))
+    const section = h.nodes().find(n=>n.tag === 'details' && n.children[0]?.attrs['aria-label']?.includes('Код ошибки: 7'))
     const fix = section.all().find(n=>n.tag === 'button' && n.text === 'Убрать маркер ID')
     fix.onclick()
     await tick()
@@ -316,7 +349,7 @@ for (const mode of ['standalone', 'paused']) {
         }).then(answer => { decisions++; return answer })
         if (!pause) h.report()
         await tick()
-        const section = h.nodes().find(item => item.tag === 'details' && item.children[0]?.text?.includes('Код ошибки: 7'))
+        const section = h.nodes().find(item => item.tag === 'details' && item.children[0]?.attrs['aria-label']?.includes('Код ошибки: 7'))
         assert.ok(section.open)
         const link = section.all().find(item => item.tag === 'a')
         assert.equal(link.text, 'My note.md, строка 51')
@@ -358,7 +391,7 @@ test('duplicate ID report provides distinct link targets in the same file and re
     const h = await auditHost([65], false, {duplicateIds: [{id: 31337, occurrences: locations}]})
     h.report()
     await tick()
-    const group = code => h.nodes().find(n => n.tag === 'details' && n.children[0]?.text?.includes('Код ошибки: ' + code))
+    const group = code => h.nodes().find(n => n.tag === 'details' && n.children[0]?.attrs['aria-label']?.includes('Код ошибки: ' + code))
     assert.equal(group(1).all().filter(n => n.tag === 'a').length, 0)
     const details = group(4)
     details.open = true
@@ -383,14 +416,14 @@ test('issue search finds all snapshot rows and locations beyond both preview lim
     const cards = detail.all().find(n => n.tag === 'input')
     cards.value = 'Card 505'
     const search = h.nodes().find(n => n.attrs.type === 'search' && n !== cards)
-    const groups = () => h.nodes().filter(n => n.tag === 'summary' && n.text?.includes('(Код ошибки:'))
+    const groups = () => h.nodes().filter(n => n.tag === 'summary' && n.attrs['aria-label']?.includes('(Код ошибки:'))
     const find = value => { search.value = value; search.oninput() }
     find(' FOLDER/ENTRY-9.MD ')
-    assert.deepEqual(groups().map(n => n.text), ['Дубликат ID (Код ошибки: 4)'])
+    assert.deepEqual(groups().map(n => n.attrs['aria-label']), ['Дубликат ID (Код ошибки: 4)'])
     assert.equal(groups()[0].parent.open, true)
     assert.ok(groups()[0].parent.all().some(n => n.tag === 'a' && n.text.includes('Entry-9.md')))
     find('519')
-    assert.deepEqual(groups().map(n => n.text), ['Запись только в Anki (Код ошибки: 1)'])
+    assert.deepEqual(groups().map(n => n.attrs['aria-label']), ['Запись только в Anki (Код ошибки: 1)'])
     assert.ok(groups()[0].parent.all().some(n => n.text?.includes('ID записи 519')))
     const inspect = h.buttons('Просмотреть запись Anki…')[0]
     inspect.onclick()
@@ -417,4 +450,22 @@ test('a marker supplied only by the paused sync allows inline inspection without
     assert.equal(h.buttons('Убрать маркер ID').length, 0)
     h.buttons('Остановить синхронизацию')[0].onclick()
     assert.equal(await result, 'stop')
+})
+
+test('a broken table header creates one actionable finding even with two affected IDs, without hiding independent errors', async () => {
+    const path = 'Folder/Table.md'
+    const issue = {code:'unrecognized-block',line:3,message:'Missing column: Translation',russianMessage:'Нет столбца Translation'}
+    const unparsedIds = [51,52].map((id, i) => ({id, path, line:3, markerLine:5+i, formatIssue:{...issue,id}}))
+    const h = await auditHost([], false, {formatProblems:[{path,line:3,issue}],unparsedIds})
+    h.start()
+    await tick()
+    assert.equal(h.buttons('Проверить формат…').length,1)
+    assert.equal(h.nodes().filter(n => n.text === issue.russianMessage).length,1)
+    assert.ok(!h.nodes().some(n => n.attrs.type === 'search'))
+    assert.ok(h.nodes().some(n => n.tag === 'a' && n.attrs['aria-label'] === path + ', строка 3'))
+    const different = {...unparsedIds[0], path:'Folder/Other.md'}
+    const more = await auditHost([], false, {formatProblems:[{path,line:3,issue}],unparsedIds:[...unparsedIds,different]})
+    more.start()
+    await tick()
+    assert.ok(more.nodes().some(n => n.attrs.type === 'search'))
 })

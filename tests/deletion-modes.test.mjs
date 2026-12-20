@@ -237,6 +237,7 @@ test('a completed two-way run reports separate note and field skips and opens au
                 return child
             },
             createDiv(attrs = {}) { if (attrs.text) fragment.message = attrs.text; return element() },
+            createSpan(attrs = {}) { return this.createEl('span', attrs) },
         })
         return Object.assign(fragment, element())
     }
@@ -1296,6 +1297,128 @@ test('a two-way skip survives an autosave while the issue is open and applies an
     assert.equal(h.host.notes.get(id).fields.Front.value, 'Conflicting remote edit')
 })
 
+test('a two-way Knowledge spacing repair rechecks the affected card before rebuilding the plan', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const record = 1795150951806
+    const back = 'Сводчатые помещения внутри крепостных укреплений, защищённые от артиллерийского обстрела'
+    const allowed = ['unchanged', 'same-content-save', 'editor-notification', 'unrelated-file']
+    const blocked = ['source', 'dirty-editor', 'profile', 'anki', 'settings', 'duplicate', 'dirty-duplicate',
+        'late-duplicate', 'moved-before-open']
+    for (const scenario of [...allowed, ...blocked]) await t.test(scenario, async () => {
+        const h = fixture(runtime, 'keep')
+        useHost(h.host)
+        const { app, settings } = h.plugin
+        Object.setPrototypeOf(h.file, TFile.prototype)
+        Object.assign(h.file, { extension: 'md', path: 'Base/История/Крепостные укрепления.md' })
+        const eol = scenario === 'editor-notification' ? '\n' : '\r\n'
+        const marker = scenario === 'unchanged' ? '<!--ID: ' + record + '-->' : '<!--ID: ' + record + ' | 2026-12-03-->'
+        const source = ['', '- Каз1:: ' + back + ' :: R', marker, '', 'За пределами карточки.'].join(eol)
+        const corrected = source.replace('Каз1::', 'Каз1 ::')
+        h.edit(source)
+        settings.SKIP_SYNC_ERRORS = false
+        settings.Defaults['Add Date to Anki IDs'] = scenario !== 'unchanged'
+        settings.CUSTOM_REGEXPS = h.host.expressions = { Knowledge: runtime.knowledgeBulletExpression }
+        h.plugin.fields_dict = { Knowledge: ['Front', 'Back', 'Add Reverse', 'FrontLang', 'BackLang'] }
+        Object.assign(h.host, {
+            includeUnclaimedRegex: true, regexpModel: 'Knowledge', capturedFields: h.plugin.fields_dict.Knowledge,
+            expectedRegexpCount: text => text.includes('Каз1 :: ') ? 1 : 0,
+        })
+        h.host.notes.clear()
+        const live = note(record, 'Каз1', back)
+        live.modelName = 'Knowledge'
+        Object.assign(live.fields, { 'Add Reverse': {order:2, value:'R'}, FrontLang:{order:3, value:''}, BackLang:{order:4, value:''} })
+        h.host.notes.set(record, live)
+        let notify, failure, suggestion, prompts = 0, writes = 0, commits = 0, lateRead = 0
+        const process = app.vault.process
+        app.vault.process = async (file, edit) => { await process(file, edit); writes++ }
+        app.workspace.on = (name, cb) => { if (name === 'editor-change') notify = cb }
+        h.host.decideIssue = (card, actions) => {
+            if (++prompts > 1) return 'cancel'
+            if (scenario === 'moved-before-open') h.edit('Другая строка' + eol + source)
+            return actions.repair(new AbortController().signal, true)
+        }
+        h.host.repairIssue = async request => {
+            try {
+                const draft = await runtime.repair.readRepairDraft(h.plugin, request)
+                const block = draft.files[0].blocks[0]
+                suggestion = block.spacing?.after
+                if (!suggestion) return 'cancel'
+                block.value = suggestion + block.value.slice(block.spacing.before.length)
+                if (scenario === 'same-content-save') h.edit(h.file.text)
+                if (scenario === 'editor-notification') notify({}, {file:h.file})
+                if (scenario === 'source') h.edit(source.replace('Каз1', 'Каз2'))
+                if (scenario === 'profile') h.host.profile = 'Other'
+                if (scenario === 'anki') live.fields.Back.value = 'Changed remotely'
+                if (scenario === 'settings') settings.Defaults.Deck = 'Other'
+                if (scenario === 'dirty-editor') {
+                    const view = Object.assign(new MarkdownView(), {file:h.file, data:source, getMode:() => 'source',
+                        getViewData:() => source.replace('Каз1', 'Каз3')})
+                    app.workspace.getLeavesOfType = () => [{view}]
+                    notify({}, {file:h.file})
+                }
+                const addSecondFile = () => {
+                    const copy = '- Другой :: Ответ\n' + marker
+                    const text = ['duplicate', 'late-duplicate'].includes(scenario) ? copy : 'Другая заметка'
+                    const other = Object.assign(new TFile(), {path:'Other.md', extension:'md', text,
+                        stat:{ctime:1,mtime:2,size:Buffer.byteLength(text)}})
+                    app.vault.getMarkdownFiles = () => [h.file, other]
+                    app.vault.getAbstractFileByPath = path => [h.file, other].find(file => file.path === path) ?? null
+                    if (scenario === 'dirty-duplicate') {
+                        const view = Object.assign(new MarkdownView(), {file:other, data:text, getMode:() => 'source', getViewData:() => copy})
+                        app.workspace.getLeavesOfType = () => [{view}]
+                    }
+                    notify({}, {file:other})
+                }
+                if (['duplicate', 'dirty-duplicate', 'unrelated-file'].includes(scenario)) addSecondFile()
+                if (scenario === 'late-duplicate') {
+                    // This owner appears after the repair lock, during the final Anki snapshot check.
+                    const transport = h.host.request
+                    h.host.request = async (action, params) => {
+                        const reply = await transport(action, params)
+                        if (action === 'notesInfo' && ++lateRead === 2) addSecondFile()
+                        return reply
+                    }
+                }
+                await request.withWriteLock(() => runtime.repair.saveRepairDraft(h.plugin, request, draft))
+                commits++
+                return 'fixed'
+            } catch (error) {
+                failure = error
+                return 'cancel'
+            }
+        }
+        const result = await runtime.scanVaultFast(h.plugin)
+        assert.equal(prompts, 1, h.host.notices.join('\n'))
+        const issue = h.host.issuePrompt.card.issue
+        assert.equal(issue.code, 'unrecognized-block')
+        assert.equal(issue.id, record)
+        assert.equal(issue.line, 2)
+        assert.equal(issue.source?.line, 2)
+        assert.equal(issue.markerLine, 3)
+        assert.equal(h.host.calls.some(call => ['deleteNotes','updateNoteFields'].includes(call.action)), false)
+        if (allowed.includes(scenario)) {
+            assert.ifError(failure)
+            assert.equal(result, 'completed', h.host.notices.join('\n'))
+            assert.equal(suggestion, '- Каз1 :: ' + back + ' :: R')
+            assert.equal(commits, 1)
+            assert.equal(writes, 1)
+            assert.equal(h.file.text, corrected)
+            assert.equal(await runtime.scanVaultFast(h.plugin), 'completed')
+            assert.equal(prompts, 1)
+            assert.equal(writes, 1)
+        } else {
+            if (scenario === 'late-duplicate') assert.ok(lateRead >= 2)
+            assert.equal(result, 'stopped')
+            assert.match(failure?.message ?? '', /changed|profile|duplicate|preview again/i)
+            assert.equal(commits, 0)
+            assert.equal(writes, 0)
+            assert.equal(h.file.text, scenario === 'source' ? source.replace('Каз1', 'Каз2') :
+                scenario === 'moved-before-open' ? 'Другая строка' + eol + source : source)
+        }
+    })
+})
+
 test('repairing a collision rebuilds the plan and verifies the original profile before applying', async t => {
     const runtime = await loadSync(overlay.directory)
     t.after(runtime.dispose)
@@ -1447,4 +1570,27 @@ test('two-way file cleanup reports a local-only change and leaves skipped marker
     assert.match(h.host.notices.at(-1), /ID markers removed in Obsidian: 2\./)
     assert.match(h.host.notices.at(-1), /Skipped 1 note/)
     assert.doesNotMatch(h.host.notices.at(-1), /No changes/)
+})
+
+test('closing a two-way conflict announces cancellation once without applying pending changes', async t => {
+    const runtime = await loadSync(overlay.directory)
+    t.after(runtime.dispose)
+    const h = fixture(runtime, 'keep')
+    await h.apply()
+    h.plugin.settings.SKIP_SYNC_ERRORS = false
+    h.edit(initial.replace('Old :: Answer', 'Local :: Answer'))
+    const text = h.file.text
+    h.host.notes.get(id).fields.Front.value = 'Conflicting remote edit'
+    h.host.notes.get(sibling).fields.Back.value = 'Independent remote edit'
+    h.host.notices.length = 0
+    h.host.decideIssue = (card, actions) => {
+        assert.equal(card.issue.code, 'bidi-collision')
+        actions.onCancelByClose('Sync cancelled.')
+        return 'cancel'
+    }
+    assert.equal(await runtime.scanVaultFast(h.plugin), 'stopped')
+    assert.equal(h.file.text, text)
+    assert.equal(h.host.notes.get(id).fields.Front.value, 'Conflicting remote edit')
+    assert.equal(h.host.notices.filter(text => text === 'Sync cancelled.').length, 1)
+    assert.equal(h.host.notices.at(-1), 'Sync cancelled.')
 })

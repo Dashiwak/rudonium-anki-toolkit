@@ -8,6 +8,7 @@ import { pageHeading, pageControlStart, pageLifecycleSlot, pageTextSpan, hasPage
 export { validatePageYamlPlacement, pageContentTags } from './page-frontmatter'
 export { pageHeading }
 import { isBidirectionalFieldName } from './bidirectional-fields'
+import { studyRule, readStudyRow, type StudyOptions } from './study-rules'
 import { readDelimitedRule } from './delimited-rule'
 import { activeCardMarkdown } from './archived-card'
 import { currentCardExpression, isHeadingFormat, selectableCardFormats, hasLinkedAnswerSlot, linkedCardPattern, knowledgeMatchAllowed, knowledgeBulletExpression, pageCardExpression } from './card-format-presets'
@@ -290,6 +291,7 @@ export function pageBlock(page: PageCard, modelFields?: readonly string[]): Bidi
 }
 
 interface PresetReader {
+    study?: StudyOptions
     model: string
     format: string
     pattern?: RegExp
@@ -322,6 +324,15 @@ export function presetReaders(expressions: Readonly<Record<string, string>>, mod
     const readers: PresetReader[] = []
     for (const [model, expression] of Object.entries(expressions)) {
         if (!expression) continue
+        const study = studyRule(expression)
+        if (study?.kind === 'image' || study?.kind === 'cloze') {
+            const names = models ? models[model]?.slice(0, 2) : study.kind === 'image' ? ['Occlusion', 'Image'] : ['Text', 'Back Extra']
+            if (!names || names.length !== 2 || names[0] === names[1] ||
+                names.some(name => !name || /^(?:__proto__|constructor|prototype)$/iu.test(name))) continue
+            readers.push({ model, format: 'study-' + study.kind, study, pattern: new RegExp(expression, 'du'), lines: 1,
+                layout: { names, separators: study.kind === 'cloze' ? [' || '] : [], multiline: false, answer: 'Back' } })
+            continue
+        }
         const preset = selectableCardFormats.find(item => item.expression === currentCardExpression(expression) && !isHeadingFormat(expression))
         if (preset) {
             let layout: PresetReader['layout']
@@ -350,7 +361,7 @@ export function presetReaders(expressions: Readonly<Record<string, string>>, mod
                 index > 1 && (name === 'Front' || name === 'Back') ||
                 index < 2 && name !== (index ? 'Back' : 'Front') && !isBidirectionalFieldName(name))) continue
         const multiline = wizard?.multiline === true
-        readers.push({ model, format: knowledge ? 'knowledge' : 'custom', lines: 1, literals,
+        readers.push({ model, study, format: knowledge ? 'knowledge' : 'custom', lines: 1, literals,
             pattern: wizard || knowledge ? new RegExp(linkedCardPattern(expression), 'dm') : undefined,
             layout: { names, separators: knowledge ? ['::'] : wizard ? [wizard.separator] : literals!.slice(1, -1), multiline,
                 answer: count === 2 ? 'Back' : names[count - 1] } })
@@ -385,7 +396,8 @@ function literalSpans(text: string, tokens: readonly string[]): [number, number]
 }
 
 export function findPresetBlocks(text: string, readers: readonly PresetReader[], markers: readonly { id: number; line: number }[],
-    claimed?: (from: number, to: number) => boolean, syntax?: DuplicateMarkerSyntax): BidirectionalBlock[] {
+    claimed?: (from: number, to: number) => boolean, syntax?: DuplicateMarkerSyntax,
+    onConflict?: (issue: import('./marker-rule-parser').MarkerRuleIssue) => void): BidirectionalBlock[] {
     if (text.includes('RUDONIUM-ARCHIVE')) text = activeCardMarkdown(text)
     if (!readers.length || !markers.length) return []
     const starts = [0]
@@ -398,6 +410,8 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
     const rowText = (row: number) => text.slice(starts[row], endOf(row))
     const result: BidirectionalBlock[] = []
     const visible = cardSeparatorVisible(text)
+    const hasStudyColons = readers.some(({ study }) => study && (study.kind === 'basic' || study.kind === 'reverse') &&
+        (study.separator === '::' || study.separator === ':::'))
     for (const { line, id } of markers) {
         const row = line - 1
         if (row <= 0 || row >= starts.length) continue
@@ -405,6 +419,18 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
         if (claimed?.(markerStart, end) || parseAnkiIdMarker(rowText(row))?.id !== id) continue
         let bodyLimit = readSuspendLine(rowText(row - 1), syntax) ? row - 1 : row
         if (bodyLimit && /^Tags:[ \t]/u.test(rowText(bodyLimit - 1))) bodyLimit--
+        // An invalid mixture must not fall through to a more permissive custom reader.
+        // List-based Knowledge rows have a separate, explicit owner.
+        if (hasStudyColons && bodyLimit) {
+            const row = rowText(bodyLimit - 1)
+            if (!/^(?:[-+*#>][ \t]|\d+[.)][ \t]|@cloze |@image )/u.test(row) &&
+                /[ \t]::[ \t]/u.test(row) && /[ \t]:::[ \t]/u.test(row)) {
+                onConflict?.({ id, line: bodyLimit, start: starts[bodyLimit - 1], end,
+                    message: 'Both :: and ::: occur in this row. Keep one separator.',
+                    russianMessage: 'В строке одновременно стоят :: и :::. Оставьте один разделитель.' })
+                continue
+            }
+        }
         let found: BidirectionalBlock | undefined
         for (const reader of readers) {
             const limit = reader.format === 'table' && bodyLimit > 0 && /^[ \t]*$/u.test(rowText(bodyLimit - 1))
@@ -424,6 +450,8 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
             const contentEnd = endOf(limit - 1)
             if (contentEnd - start > (reader.layout?.multiline ? 65536 : 16384)) continue
             const body = text.slice(start, contentEnd)
+            const studyFields = reader.study && readStudyRow(reader.study, body)
+            if (reader.study && (!studyFields || !visible(start, body.slice(0, 1)))) continue
             if (reader.format === 'knowledge' && !knowledgeMatchAllowed(body, true)) continue
             let spans: [number, number][] | undefined
             if (reader.literals) spans = literalSpans(body, reader.literals)
@@ -431,6 +459,7 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
                 const match = reader.pattern!.exec(body) as (RegExpExecArray & { indices: Array<[number, number]> }) | null
                 if (match?.index === 0 && match[0].length === body.length) spans = match.indices.slice(1)
             }
+            if (reader.format === 'study-cloze' && spans && !spans[1]) spans[1] = [body.length, body.length]
             const names = reader.layout?.names ?? ['Front', 'Back']
             if (!spans || spans.length < names.length || !spans.slice(0, names.length).every((span, index) => !span && reader.format === 'knowledge-bullet' && index >= 2 || span && (span[0] < span[1] || index === 1 && hasLinkedAnswerSlot(reader.format)))) continue
             const separators = reader.format === 'remnote' || reader.format === 'knowledge' ? ['::'] : reader.layout?.separators
@@ -449,10 +478,18 @@ export function findPresetBlocks(text: string, readers: readonly PresetReader[],
                     to--
                 }
                 return [[i === 0 ? 'Front' : i === 1 ? 'Back' : name, { start: start + from, end: start + to,
-                    value: body.slice(from, to).replace(/\r\n/gu, '\n'), spaceWhenFilled: from === to && body[from - 1] === ':' && (reader.format === 'knowledge' || /[ \t]::$/u.test(body.slice(0, from))) }] as const]
+                    ...(studyFields && i < 2 && studyFields[i] !== body.slice(from, to) ? { pageSource: body.slice(from, to) } : {}),
+                    value: studyFields?.[i] ?? body.slice(from, to).replace(/\r\n/gu, '\n'), spaceWhenFilled: from === to && body[from - 1] === ':' && (reader.format === 'knowledge' || /[ \t]::$/u.test(body.slice(0, from))) }] as const]
             }))
-            if (found) { found = undefined; break }
+            if (found) {
+                onConflict?.({ id, line: Math.min(found.line, first + 1), start: Math.min(found.start, start), end,
+                    message: 'This row matches both “' + found.model + '” and “' + reader.model + '”. Check the separators.',
+                    russianMessage: 'Эта строка подходит и для «' + found.model + '», и для «' + reader.model + '». Проверьте разделители.' })
+                found = undefined
+                break
+            }
             found = { id, model: reader.model, format: reader.format, layout: reader.layout,
+                studyPair: reader.study?.kind === 'basic' || reader.study?.kind === 'reverse',
                 fieldPair: reader.layout ? [names[0], names[1]] : undefined, idStart: markerStart,
                 start, end, line: first + 1, endLine: line, front: fields.get('Front')!.value, back: fields.get('Back')!.value,
                 extra: Object.fromEntries([...fields].slice(2).map(([name, field]) => [name, field.value])), explicitFields: fields,

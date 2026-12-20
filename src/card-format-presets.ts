@@ -177,7 +177,7 @@ export function linkedCardPattern(expression: string): string {
 
 /** Only these positional formats identify an empty answer unambiguously beside a confirmed ID. */
 export function hasLinkedAnswerSlot(format?: string): boolean {
-    return format === 'knowledge' || format === 'remnote'
+    return format === 'study-cloze' || format === 'knowledge' || format === 'remnote' || format === 'marker-block' || format === 'marker-table'
 }
 
 export function currentCardExpression(expression: string): string {

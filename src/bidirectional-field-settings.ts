@@ -21,14 +21,66 @@ import { documentationBaseUrl } from './plugin-identity'
 const pendingModeChanges = new WeakSet<MyPlugin>()
 const refreshConflictPolicy = new WeakMap<MyPlugin, () => void>()
 
-export function installBidirectionalSettings(container: HTMLElement, plugin: MyPlugin): () => void {
+type Option = 'SYNC_CHANGE_HISTORY' | 'BIDIRECTIONAL_SYNC'
+function toggleRow(plugin: MyPlugin, row: Setting, key: Option, refresh?: () => void): void {
     const t = uiFor(plugin.settings)
-    const options = createSettingsGroup(container, plugin, 'bidirectional-settings', t('Sync settings', 'Настройки синхронизации'))
+    row.addToggle(toggle => {
+        const isOn = () => plugin.settings[key] === true
+        const save = async (value: boolean) => {
+            if (value === isOn()) return
+            toggle.setDisabled(true)
+            if (key === 'BIDIRECTIONAL_SYNC') {
+                pendingModeChanges.add(plugin)
+                refreshConflictPolicy.get(plugin)?.()
+            }
+            try {
+                await withFastScanReadLock(plugin, async () => {
+                    const previous = plugin.settings[key]
+                    plugin.settings[key] = value
+                    try { await plugin.saveAllData() } catch (error) {
+                        if (previous === undefined) delete plugin.settings[key]
+                        else plugin.settings[key] = previous
+                        throw error
+                    }
+                })
+            } catch (error) {
+                toggle.setValue(isOn())
+                new Notice(uiDiagnostic(error, t))
+            } finally {
+                toggle.setDisabled(false)
+                if (key === 'BIDIRECTIONAL_SYNC') {
+                    pendingModeChanges.delete(plugin)
+                    refresh?.()
+                    refreshConflictPolicy.get(plugin)?.()
+                }
+            }
+        }
+        toggle.setValue(isOn()).onChange(value => { void save(value) })
+    })
+}
+
+export function installSyncHistorySetting(options: HTMLElement, plugin: MyPlugin, compact = true): void {
+    const t = uiFor(plugin.settings)
+    const history = new Setting(options)
+        .setName(compact ? t('Change history', 'Журнал изменений') : t('Sync change history', 'Журнал изменений синхронизации'))
+        .setDesc(t('Save recent sync operations and field values in this vault for debugging. Long values are shortened.',
+            'Сохранять в этом хранилище последние операции и значения полей до и после синхронизации. Длинные значения сокращаются.'))
+        .addButton(button => button.setButtonText(t('Open history', 'Открыть журнал')).onClick(() => openSyncChangeHistory(plugin)))
+    toggleRow(plugin, history, 'SYNC_CHANGE_HISTORY')
+}
+
+export function installBidirectionalSettings(container: HTMLElement, plugin: MyPlugin,
+    panel?: { interval: (body: HTMLElement) => void; refresh: () => void }): () => void {
+    const t = uiFor(plugin.settings)
+    const options = panel ? container : createSettingsGroup(container, plugin, 'bidirectional-settings', t('Sync settings', 'Настройки синхронизации'))
     const mode = new Setting(options).setName(t('Bidirectional sync', 'Двусторонняя синхронизация'))
         .setDesc(t('Syncs linked fields between Obsidian and Anki. Depending on your collection, a full vault sync can take about 10 times as long as a one-way export.',
             'Синхронизирует связанные поля между Obsidian и Anki. В зависимости от коллекции синхронизация всего хранилища может занять примерно в 10 раз больше времени, чем односторонний экспорт.'))
+    if (panel) mode.settingEl.classList.add('rudonium-sync-mode')
+    const direction = panel && mode.infoEl.createDiv({ cls: 'rudonium-sync-direction', attr: { role: 'status' } })
+    let refreshPreview: ((enabled: boolean) => void) | undefined
     type ConflictChoice = 'ask' | 'latest' | 'skip'
-    const conflictLabel = conflictSettingLabel(t)
+    const conflictLabel = panel ? t('Conflicting edits', 'При конфликте правок') : conflictSettingLabel(t)
     let policy!: DropdownComponent
     const conflictChoice = (): ConflictChoice => skipsIssue(plugin.settings, 'collision') ? 'skip'
         : plugin.settings.BIDIRECTIONAL_CONFLICT_POLICY === 'skip' ? 'ask' : 'latest'
@@ -36,7 +88,7 @@ export function installBidirectionalSettings(container: HTMLElement, plugin: MyP
         .addDropdown(control => {
             policy = control
             control.selectEl.setAttribute('aria-label', conflictLabel)
-            control.addOption('ask', t('Ask on conflict', 'Спрашивать при конфликте'))
+            control.addOption('ask', panel ? t('Ask', 'Спрашивать') : t('Ask on conflict', 'Спрашивать при конфликте'))
                 .addOption('latest', t('Apply the newer edit', 'Применять более позднюю правку'))
                 .addOption('skip', t('Skip the conflicting field', 'Пропускать спорное поле'))
         })
@@ -48,7 +100,14 @@ export function installBidirectionalSettings(container: HTMLElement, plugin: MyP
             'Правило действует только при включённой двусторонней синхронизации. Выберите действие для поля, изменённого с обеих сторон. Если порядок правок неизвестен, «Применять более позднюю правку» запросит решение. При пропуске сохраняются оба значения поля.') : t(
             'To use this rule, turn on “Bidirectional sync” under “Sync settings”. It applies when both Obsidian and Anki have edited the same field.',
             'Чтобы применить это правило, включите «Двусторонняя синхронизация» в разделе «Настройки синхронизации». Правило действует, когда одно поле изменили и в Obsidian, и в Anki.')
-        policyRow.setDesc(description)
+        policyRow.setDesc(panel && !plugin.settings.BIDIRECTIONAL_SYNC
+            ? t('Turn on bidirectional sync to configure conflict handling.', 'Включите двустороннюю синхронизацию, чтобы выбрать действие при конфликте.') : description)
+        if (panel) {
+            direction?.setText(plugin.settings.BIDIRECTIONAL_SYNC ? 'Obsidian ↔ Anki' : 'Obsidian → Anki')
+            refreshPreview?.(!policyUnavailable())
+            policyRow.settingEl.classList.add('rudonium-policy-row')
+            policyRow.settingEl.classList.toggle('is-inactive', !plugin.settings.BIDIRECTIONAL_SYNC)
+        }
         policy.selectEl.setAttribute('aria-description', description)
         policy.setDisabled(saving || policyUnavailable())
     }
@@ -86,61 +145,28 @@ export function installBidirectionalSettings(container: HTMLElement, plugin: MyP
         if (value === 'latest' || value === 'ask' || value === 'skip') void savePolicy(value)
     })
     const unsubscribe = onIssuePreferencesChange(plugin.settings, () => { if (!saving) refreshPolicy() })
-    type Option = 'SYNC_CHANGE_HISTORY' | 'BIDIRECTIONAL_SYNC'
-    const toggleRow = <K extends Option>(row: Setting, key: K, on: MyPlugin['settings'][K], off: MyPlugin['settings'][K]) => row.addToggle(toggle => {
-        const isOn = () => (plugin.settings[key] ?? false) === on
-        const save = async (value: boolean) => {
-            if (value === isOn()) return
-            toggle.setDisabled(true)
-            if (key === 'BIDIRECTIONAL_SYNC') {
-                pendingModeChanges.add(plugin)
-                refreshConflictPolicy.get(plugin)?.()
-            }
-            try {
-                await withFastScanReadLock(plugin, async () => {
-                    const previous = plugin.settings[key]
-                    plugin.settings[key] = value ? on : off
-                    try { await plugin.saveAllData() } catch (error) {
-                        if (previous === undefined) delete plugin.settings[key]
-                        else plugin.settings[key] = previous
-                        throw error
-                    }
-                })
-            } catch (error) {
-                toggle.setValue(isOn())
-                new Notice(uiDiagnostic(error, t))
-            } finally {
-                toggle.setDisabled(false)
-                if (key === 'BIDIRECTIONAL_SYNC') {
-                    pendingModeChanges.delete(plugin)
-                    refreshConflictPolicy.get(plugin)?.()
-                }
-            }
-        }
-        toggle.setValue(isOn()).onChange(value => { void save(value) })
-    })
-    addPreviewPreference(options, plugin, 'settings')
-    const history = new Setting(options)
-        .setName(t('Sync change history', 'Журнал изменений синхронизации'))
-        .setDesc(t('Save recent sync operations and field values in this vault for debugging. Long values are shortened.',
-            'Сохранять в этом хранилище последние операции и значения полей до и после синхронизации. Длинные значения сокращаются.'))
-        .addButton(button => button.setButtonText(t('Open history', 'Открыть журнал')).onClick(() => openSyncChangeHistory(plugin)))
-    toggleRow(history, 'SYNC_CHANGE_HISTORY', true, false)
-    toggleRow(mode, 'BIDIRECTIONAL_SYNC', true, false)
+    const removePreview = addPreviewPreference(options, plugin, 'settings', panel ? refresh => {
+        refreshPreview = refresh
+        refresh(!policyUnavailable())
+    } : undefined)
+    panel?.interval(options)
+    if (!panel) installSyncHistorySetting(options, plugin, false)
+    toggleRow(plugin, mode, 'BIDIRECTIONAL_SYNC', panel?.refresh)
     return () => {
         unsubscribe()
+        removePreview?.()
         if (refreshConflictPolicy.get(plugin) === displayPolicy) refreshConflictPolicy.delete(plugin)
     }
 }
 
-export function installSkipIssueSettings(container: HTMLElement, plugin: MyPlugin): () => void {
+export function installSkipIssueSettings(container: HTMLElement, plugin: MyPlugin, compact = false): () => void {
     const t = uiFor(plugin.settings)
     const section = container.createDiv({ cls: 'rudonium-errors-section' })
-    const details = createSettingsGroup(section, plugin, 'sync-errors', t('Sync errors', 'Ошибки синхронизации'))
+    const details = createSettingsGroup(section, plugin, 'sync-errors', compact ? t('Error handling', 'Обработка ошибок') : t('Sync errors', 'Ошибки синхронизации'))
     const count = details.parentElement!.querySelector('summary')!.createSpan({ cls: 'rudonium-skip-count' })
     const title = bulkSkipLabel(t)
     // Keep the switch outside the native summary so operating it never toggles the disclosure.
-    const masterRow = new Setting(section).setName(t('Skip', 'Пропускать'))
+    const masterRow = new Setting(compact ? details : section).setName(compact ? title : t('Skip', 'Пропускать'))
     masterRow.settingEl.classList.add('rudonium-errors-master')
     let master!: ToggleComponent
     const toggles = new Map<SyncIssueKind, ToggleComponent>()
@@ -161,7 +187,9 @@ export function installSkipIssueSettings(container: HTMLElement, plugin: MyPlugi
         const mixed = selected > 0 && !all
         master.setValue(all).setDisabled(false)
         master.toggleEl.setAttribute('aria-checked', mixed ? 'mixed' : String(all))
-        count.setText(mixed ? enabledSkipTypesLabel(plugin.settings, t) : '')
+        count.setText(compact
+            ? selected === 0 ? t('No skips', 'Без пропусков') : t(`Skipping ${selected} of ${total}`, `Пропускать ${selected} из ${total}`)
+            : mixed ? enabledSkipTypesLabel(plugin.settings, t) : '')
         master.toggleEl.setAttribute('aria-description', enabledSkipTypesLabel(plugin.settings, t))
         rendering = false
     }

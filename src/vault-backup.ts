@@ -394,9 +394,8 @@ async function createSnapshot(loc: Awaited<ReturnType<typeof destination>>, anki
             status.update(t('Anki · making a consistent copy', 'Anki · создаём согласованную копию'))
             const ankiArchive = path.join(stage, 'Anki.zip')
             steps?.stage?.(t('Copy and verify Anki collection and media', 'Копирование и проверка коллекции и медиафайлов Anki'))
-            const releaseProfile = steps?.releaseProfile
             const result = await backupAnkiCollection(ankiArchive, p => status.update('Anki', p), profile,
-                releaseProfile && (() => releaseProfile(profile)))
+                steps?.releaseProfile && (() => steps.releaseProfile(profile)))
             if (result.profile !== profile) throw new AnkiProfileError('mismatch', profile, result.profile)
             if (!result.closedForBackup) await checkPinnedAnkiProfile(profile)
             manifest.profile = profile

@@ -21,6 +21,7 @@ export async function loadSync(directory, pageParser) {
     const hostUrl = pathToFileURL(hostName).href
     const replaced = new Set(['anki', 'bidirectional-ui', 'anki-profile-ui', 'sync-audit', 'vault-backup',
         'export-review-ui', 'sync-issue-repair', 'setting-to-data', 'files-manager', 'file', 'constants', 'media-sync', 'card-preview-ui'])
+    if (existsSync(join(sourceDirectory, 'constants.ts'))) replaced.delete('constants')
     // The bidirectional branch of the command never executes one-way export or its dialogs.
     const fastUnused = new Set(['duplicate-review', 'duplicate-review-ui', 'export-review-ui', 'cloud-folder-check',
         'image-optimizer', 'cache-optimization', 'recovery-lookup', 'duplicate-preflight', 'export-batch',
@@ -70,6 +71,16 @@ export async function loadSync(directory, pageParser) {
                     return `export { ${name} } from './portable-parser.mjs'`
                 }
                 if (Object.hasOwn(host, name)) return `export { ${name} } from ${JSON.stringify(hostUrl)}`
+                if (alias === 'adapter-media-sync' && name === 'readAnkiMediaBytes') {
+                    return `import { invoke as readFixture } from ${JSON.stringify(hostUrl)}
+export async function readAnkiMediaBytes(filename, signal, limit) {
+ const result=await readFixture('retrieveMediaFile', {filename})
+ if(result === false) return null
+ const bytes = Uint8Array.from(Buffer.from(result,'base64'))
+ if(bytes.byteLength>limit)throw Error('Fixture over limit')
+ return bytes.buffer
+}`
+                }
                 return `export function ${name}() { throw new Error('Unexpected benchmark operation: ${alias}/${name}') }`
             })
             writeFileSync(join(output, alias + '.mjs'), source.join('\n'))
@@ -81,15 +92,17 @@ export async function loadSync(directory, pageParser) {
         const { linkedBulletSourceFields } = await import(pathToFileURL(join(output, 'linked-bullets.mjs')))
         const { customRegexpKey, matchCustomRegexps } = await import(pathToFileURL(join(output, 'custom-regexp-worker.mjs')))
         const { ankiIdRegexpSource } = await import(pathToFileURL(join(output, 'anki-id-marker.mjs')))
-        const { cardRegexpWithSuffix } = await import(pathToFileURL(join(output, 'card-format-presets.mjs')))
+        const { cardRegexpWithSuffix, knowledgeBulletExpression } = await import(pathToFileURL(join(output, 'card-format-presets.mjs')))
+        const repair = visited.has('sync-issue-repair-data') ? await import(pathToFileURL(join(output, 'sync-issue-repair-data.mjs'))) : undefined
         const { BidirectionalState } = await import(pathToFileURL(join(output, 'bidirectional-state.mjs')))
-        const { previewBidirectionalSync, forgetConfirmedAnkiDeletions } = await import(pathToFileURL(join(output, 'bidirectional-sync.mjs')))
+        const { runBidirectionalSync, previewBidirectionalSync, forgetConfirmedAnkiDeletions } = await import(pathToFileURL(join(output, 'bidirectional-sync.mjs')))
         const { cursorConfiguration } = await import(pathToFileURL(join(output, 'cursor-card.mjs')))
         const { previewCurrentCard } = await import(pathToFileURL(join(output, 'card-preview.mjs')))
         const archive = await import(pathToFileURL(join(output, 'archived-card.mjs')))
         const history = existsSync(join(output, 'sync-change-history.mjs')) ? await import(pathToFileURL(join(output, 'sync-change-history.mjs'))) : {}
-        return { ...archive, ...history, previewVaultExport, openOneWayHistory, portableParser, delta, cardRegexpWithSuffix, forgetConfirmedAnkiDeletions, registerFastScan, scanVaultFast, previewBidirectionalSync, previewCurrentCard, cursorConfiguration, parsePortableMarkdown, linkedBulletSourceFields, BidirectionalState, customRegexpKey, matchCustomRegexps, ankiIdRegexpSource,
-            dispose: () => rmSync(output, { recursive: true, force: true }) }
+        const audio = existsSync(join(output, 'audio-utils.mjs')) ? await import(pathToFileURL(join(output, 'audio-utils.mjs'))) : undefined
+        return { ...archive, ...history, audio, runBidirectionalSync, previewVaultExport, openOneWayHistory, portableParser, delta, cardRegexpWithSuffix, forgetConfirmedAnkiDeletions, registerFastScan, scanVaultFast, previewBidirectionalSync, previewCurrentCard, cursorConfiguration, parsePortableMarkdown, linkedBulletSourceFields, BidirectionalState, customRegexpKey, matchCustomRegexps, ankiIdRegexpSource,
+            repair, knowledgeBulletExpression, dispose: () => rmSync(output, { recursive: true, force: true }) }
     } catch (error) {
         rmSync(output, { recursive: true, force: true })
         throw error

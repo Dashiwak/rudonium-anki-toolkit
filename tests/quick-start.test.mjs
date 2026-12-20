@@ -22,7 +22,7 @@ export class Notice {}
 export const modals = []
 export function setIcon(element, icon) { element.icon = icon }
 export class Element {
-    constructor(tag = 'div', options = {}) { this.tag = tag; this.cls = options.cls; this.text = options.text; this.attr = options.attr || {}; this.children = []; this.classList = createClassList(); this.options = []; this.isConnected = true; this.value = options.value || '' }
+    constructor(tag = 'div', options = {}) { this.ownerDocument={defaultView:globalThis}; this.tag = tag; this.cls = options.cls; this.text = options.text; this.attr = options.attr || {}; this.children = []; this.classList = createClassList(); this.options = []; this.isConnected = true; this.value = options.value || '' }
     empty() { this.children = [] }
     setText(value) { this.text = value }
     setAttribute(key, value) { this.attr[key] = value }
@@ -38,7 +38,7 @@ export class Element {
     focus() { this.focused = true }
     select() { this.selected = true }
     scrollIntoView() { this.scrolled = true }
-    createEl(tag, options) { const child = new Element(tag, options); child.parent = this; this.children.push(child); return child }
+    createEl(tag, options) { const child = new Element(tag, options); child.parent = this; child.parentElement = this; this.children.push(child); return child }
     createSpan(options) { return this.createEl('span', options) }
     createDiv(options) { return this.createEl('div', options) }
     all() { return [this, ...this.children.flatMap(child => child.all())] }
@@ -80,7 +80,9 @@ export const schema = {names: ['Basic','Other'], fields: {Basic: ['Front','Back'
 export async function auditRead(action, params) {
     if (action === 'deckNames') return ['Default','Cities']
     if (action === 'modelNames') return [...schema.names]
-    if (action === 'multi') return params.actions.map(a => ({error: null, result: [...schema.fields[a.params.modelName]]}))
+    if (action === 'modelNamesAndIds' && schema.ids) return {...schema.ids}
+    if (action === 'multi') return params.actions.map(a => ({error: null, result: a.action === 'modelTemplates' ?
+        schema.templates?.[a.params.modelName] ?? null : [...schema.fields[a.params.modelName]]}))
     throw Error('Unexpected Anki action: ' + action)
 }`)
 register('fast-scan', 'export const withFastScanReadLock = async (_plugin, task) => task(); export const savePluginDataInOrder = async (_plugin, task) => task()')
@@ -98,11 +100,11 @@ export const previewPageMigration = async (plugin, options, signal, progress) =>
 export const migrationBackupDirectory = async () => '/backups/test vault'
 export const applyPageMigration = async (plugin, ...args) => plugin.apply(...args)
 `)
-for (const name of ['interface-language', 'sync-outcome', 'page-id-location', 'plugin-identity', 'copy-block', 'card-format-presets', 'note-type-rules', 'delimited-rule', 'id-marker-literals', 'regexp-wizard', 'note-type-refresh', 'note-type-rule-ui', 'page-migration-ui', 'first-connection']) register(name, source(name))
+for (const name of ['interface-language', 'sync-outcome', 'page-id-location', 'plugin-identity', 'copy-block', 'card-format-presets', 'delimited-rule', 'mask-codec', 'study-rules', 'study-ui', 'study-detection', 'note-type-rules', 'id-marker-literals', 'regexp-wizard', 'note-type-refresh', 'marker-rule-settings', 'marker-rule-editor', 'note-type-rule-ui', 'page-migration-ui', 'first-connection']) register(name, source(name))
 
 const { modals, Element } = await import(modules.obsidian)
-const { cardFormatPresets } = await import(modules['card-format-presets'])
-const { installNoteTypeRules } = await import(modules['note-type-rule-ui'])
+const { cardFormatPresets, regexpTemplates } = await import(modules['card-format-presets'])
+const { installNoteTypeRules, renderQuickStartNoteTypeRules } = await import(modules['note-type-rule-ui'])
 const { registerSetupCommand, verifyFirstConnection } = await import(modules['first-connection'])
 const { schema } = await import(modules['sync-audit'])
 const { profile, AnkiProfileError } = await import(modules['anki-profile'])
@@ -111,10 +113,30 @@ function offline(t) {
     profile.read = async () => { throw new AnkiProfileError('unreachable') }
     t.after(() => { profile.read = original })
 }
-const row = (el, name) => { const found = el.all().find(item => item.text === name); assert.ok(found, 'control: ' + name); return found }
+const row = (el, name) => { const found = el.all().find(item => item.tag !== 'option' && item.text === name) ?? el.all().find(item => item.text === name); assert.ok(found, 'control: ' + name); return found }
 const select = (el, label, value) => row(el, label).children[0].change(value)
 const click = (el, label) => row(el, label).onclick()
+function markerChoices(form) {
+    const group = form.all().find(el => el.cls === 'rudonium-marker-formats')
+    assert.equal(group.tag, 'fieldset')
+    assert.equal(group.children[0].tag, 'legend')
+    const choices = group.all().filter(el => el.attr.type === 'radio')
+    assert.deepEqual(choices.map(el => el.value), ['table','block'])
+    assert.ok(choices[0].attr.name && choices[0].attr.name === choices[1].attr.name)
+    assert.equal(choices.filter(el => el.checked).length, 1)
+    return choices
+}
+function chooseMarker(form, format) {
+    const choices = markerChoices(form)
+    for (const radio of choices) radio.checked = radio.value === format
+    choices.find(radio => radio.checked).onchange()
+}
 const settle = () => setImmediate()
+async function addLegacyRule(parent) {
+    click(parent, 'Add rule')
+    assert.equal(row(modals.at(-1).contentEl, 'Card format').children[0].value, 'explicit')
+    await settle()
+}
 const id = 'rudonium-anki-toolkit'
 
 function setupCommand(plugin) {
@@ -214,14 +236,17 @@ test('legacy block-only profile retains its custom delimiters, optional fields a
     setupCommand(plugin).callback()
     const modal = modals.at(-1)
     await settle()
-    const types = row(modal.contentEl, 'Типы записей').parent
+    const types = row(modal.contentEl, 'Правила Markdown').parent
     assert.equal(types.tag,'fieldset')
-    assert.equal(row(types, 'EnDic26').hint, 'CARD / ENDCARD')
+    assert.ok(row(types, 'EnDic26')); assert.ok(row(types, 'CARD / ENDCARD'))
     assert.ok(!modal.contentEl.all().some(el => ['Basic', 'Формат карточки', 'Поле ссылки на файл', 'Поле контекста'].includes(el.text)))
     click(modal.contentEl,'Изменить')
     const editor = modals.at(-1).contentEl
     assert.equal(row(editor, 'Формат карточки').children[0].value, 'explicit')
     assert.equal(row(editor, 'Поле ссылки на файл').children[0].value, 'File')
+    const mappings = editor.all().filter(el => el.cls === 'rudonium-rule-mapping')
+    assert.deepEqual(mappings.map(item => item.children[0].text), ['Поле ссылки на файл', 'Поле контекста'])
+    assert.ok(mappings.every(item => item.children.length === 1 && item.parent.cls === 'rudonium-rule-mappings'))
     assert.equal(row(editor, 'Поле контекста').children[0].value, 'Context')
     assert.ok(editor.all().some(el => el.text?.startsWith('CARD\nEnDic26\nWord: Какую русскую народную роспись') && el.text.endsWith('Хохлома\nENDCARD')))
     click(editor, 'Отмена')
@@ -301,7 +326,7 @@ test('opening Quick Start automatically checks Anki once, offers help only after
     t.after(() => { profile.read = original })
     for (const [language, check, help, checking, offline, connected] of [
         ['en', 'Check Connection', 'Set up AnkiConnect', 'Checking Anki connection…', 'No connection to Anki', 'Connected to Anki'],
-        ['ru', 'Проверить соединение', 'Как настроить AnkiConnect', 'Проверяем соединение с Anki…', 'Нет соединения с Anki', 'Соединение с Anki установлено'],
+        ['ru', 'Проверить соединение', 'Как настроить AnkiConnect', 'Проверяем соединение с Anki…', 'Нет соединения с Anki', 'Подключено к Anki'],
     ]) {
         let rejectCheck
         profile.read = () => new Promise((_resolve, reject) => { rejectCheck = reject })
@@ -319,9 +344,9 @@ test('opening Quick Start automatically checks Anki once, offers help only after
         assert.equal(row(el,help).parent.open,false)
         profile.read = original
         click(el,check); await settle()
-        assert.ok(row(el,connected))
+        assert.ok(row(modal.titleEl,connected))
         assert.equal(row(el,guideText).attr.href, guideUrl)
-        assert.equal(row(el,language === 'en' ? 'Deck' : 'Колода').children[0].value, 'Default')
+        assert.equal(row(el,language === 'en' ? 'Anki deck' : 'Колода Anki').children[0].value, 'Default')
         assert.ok(!el.all().some(item => item.text === help || item.text === check))
         modal.close()
     }
@@ -394,7 +419,7 @@ test('Quick Start hides the profile offline and switches to the selected live An
         assert.equal(modals.at(-1), modal)
         assert.equal(quickProfile(el).value, 'Second')
         assert.equal(quickProfile(el).focused, true)
-        assert.ok(row(el, 'Deck'))
+        assert.ok(row(el, 'Anki deck'))
         assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE, undefined)
     } finally { modal.close() }
 })
@@ -408,7 +433,7 @@ test('old AnkiConnect without a profile list keeps the confirmed profile and dec
         await settle()
         assert.ok(row(modal.contentEl, 'Default profile'))
         assert.ok(!quickProfile(modal.contentEl))
-        assert.ok(row(modal.contentEl, 'Deck'))
+        assert.ok(row(modal.contentEl, 'Anki deck'))
     } finally { modal.close() }
 })
 
@@ -423,10 +448,10 @@ test('a pinned profile mismatch allows selecting the expected collection without
     try {
         await settle()
         assert.equal(quickProfile(el).value, 'Second')
-        assert.ok(!el.all().some(item=>item.text==='Deck'))
+        assert.ok(!el.all().some(item=>item.text==='Anki deck'))
         await chooseProfile(el,'Default profile')
         assert.equal(quickProfile(el).value,'Default profile')
-        assert.ok(row(el,'Deck'))
+        assert.ok(row(el,'Anki deck'))
     } finally { modal.close() }
 })
 
@@ -440,7 +465,7 @@ test('a refused switch preserves the active deck and a disconnected switch hides
         assert.ok(row(el, 'loadRefused'))
         click(el, 'Check Connection'); await settle()
         assert.equal(quickProfile(el).value, 'Default profile')
-        assert.equal(row(el, 'Deck').children[0].value, 'Cities')
+        assert.equal(row(el, 'Anki deck').children[0].value, 'Cities')
         plugin.pickProfile = async () => { throw new AnkiProfileError('unreachable') }
         await chooseProfile(el, 'Second')
         assert.ok(row(el, 'No connection to Anki'))
@@ -456,7 +481,7 @@ test('manual profile change between a confirmed switch and schema read cannot op
         plugin.pickProfile = async () => {}
         await chooseProfile(el, 'Second')
         assert.ok(row(el, 'changed'))
-        assert.ok(!el.all().some(item => item.text === 'Deck'))
+        assert.ok(!el.all().some(item => item.text === 'Anki deck'))
         click(el, 'Check Connection'); await settle()
         assert.equal(quickProfile(el).value, 'Default profile')
     } finally { modal.close() }
@@ -469,11 +494,11 @@ test('Quick Start keeps the edited deck when profile selection or native dismiss
     await settle()
     let selections = 0
     plugin.pickProfile = () => { selections++ }
-    row(el, 'Deck').children[0].setValue('Cities').change('Cities')
+    row(el, 'Anki deck').children[0].setValue('Cities').change('Cities')
     replies.push(false)
     await chooseProfile(el, 'Second')
     assert.equal(selections, 0)
-    assert.equal(row(el, 'Deck').children[0].value, 'Cities')
+    assert.equal(row(el, 'Anki deck').children[0].value, 'Cities')
     replies.push(false)
     modal.close(); await settle()
     assert.equal(modals.at(-1), modal)
@@ -504,10 +529,10 @@ test('the same profile recovers pending choices after an offline Save; switching
     const modal = modals.at(-1), el = modal.contentEl
     try {
         await settle()
-        select(el,'Deck','Cities')
-        click(el,'Add note type')
+        select(el,'Anki deck','Cities')
+        await addLegacyRule(el)
         const editor = modals.at(-1).contentEl
-        select(editor,'Note type','Other'); click(editor,'Save rule'); await settle()
+        select(editor,'Anki note type','Other'); click(editor,'Save rule'); await settle()
         assert.ok(row(el,'Other'))
         profile.read = async () => { throw new AnkiProfileError('unreachable') }
         click(el,'Save Setup'); await settle()
@@ -515,15 +540,39 @@ test('the same profile recovers pending choices after an offline Save; switching
         assert.ok(!el.all().some(item => item.text === 'Save Setup'))
         profile.read = original
         click(el,'Check Connection'); await settle()
-        assert.equal(row(el,'Deck').children[0].value,'Cities')
+        assert.equal(row(el,'Anki deck').children[0].value,'Cities')
         assert.ok(row(el,'Other'))
         profile.read = async () => 'Another profile'
         click(el,'Save Setup'); await settle()
         click(el,'Check Connection'); await settle()
-        assert.equal(row(el,'Deck').children[0].value,'Default')
+        assert.equal(row(el,'Anki deck').children[0].value,'Default')
         assert.ok(!el.all().some(item => item.text === 'Other'))
         assert.deepEqual(plugin.settings,{ Defaults: { Deck: 'Default' }, CUSTOM_REGEXPS: {} })
     } finally { modal.close() }
+})
+test('Quick Start shows compact legacy rows, a grouped pair of markers and one add action', async () => {
+    const { standardKnowledgeExpression } = await import(modules['card-format-presets'])
+    freshSetup({ Defaults: { Deck: 'Default' }, CUSTOM_REGEXPS: { Basic: '', Other: standardKnowledgeExpression },
+        Syntax: { 'Begin Note': '!--', 'End Note': '!---' }, NOTE_TYPE_RULE_MODELS: ['Basic'],
+        MARKDOWN_RULES: ['block', 'table'].map((format, i) => ({
+            model: 'Deutsch', format, marker: i ? '@table' : '@block', fields: [{ anki: 'A', markdown: 'A' }], useAnkiNames: true,
+        })) }, () => assert.fail('opening Quick Start must not persist the draft'))
+    const wizard = modals.at(-1), el = wizard.contentEl
+    try {
+        await settle()
+        const rules = row(el, 'Markdown rules').parent
+        assert.equal(row(rules, '!-- / !---').parent, row(rules, 'Basic').parent)
+        assert.equal(row(rules, 'R, F=, B=').parent, row(rules, 'Other').parent)
+        assert.equal(el.all().filter(item => item.text === 'Add rule').length, 1)
+        const summary = row(rules, 'Deutsch').parent
+        assert.equal(summary.tag, 'summary')
+        assert.equal(summary.parent.open, false)
+        assert.ok(row(summary, '2 rules'))
+        assert.ok(row(summary, 'Table'))
+        assert.ok(row(summary, 'Text block'))
+        assert.ok(row(row(rules, '@block').parent, 'Edit'))
+        assert.ok(row(row(rules, '@table').parent, 'Edit'))
+    } finally { wizard.close() }
 })
 test('first setup saves the verified schema and deck without silently assigning a format', async () => {
     const before = modals.length
@@ -531,11 +580,12 @@ test('first setup saves the verified schema and deck without silently assigning 
     const plugin = freshSetup({Defaults:{Deck:'Default'},CUSTOM_REGEXPS:{}}, data => { written = data })
     const modal = modals.at(-1), el = modal.contentEl
     await settle()
-    select(el,'Deck','Cities')
-    const types = row(el, 'Note types').parent
+    select(el,'Anki deck','Cities')
+    const types = row(el, 'Markdown rules').parent
     assert.equal(types.tag, 'fieldset')
-    assert.ok(row(types,'Add note type'))
-    assert.ok(!el.all().some(item => ['Card format','Note type','File link field','More options','Migrate existing card files','Regular expression wizard'].includes(item.text)))
+    assert.ok(row(types,'No rules yet'))
+    assert.equal(row(el, 'Add rule').parent.parent, row(el, 'Quick Start guide').parent)
+    assert.ok(!el.all().some(item => ['Card format','Anki note type','File link field','More options','Migrate existing card files','Regular expression wizard'].includes(item.text)))
     click(el,'Save Setup'); await settle()
     assert.deepEqual(plugin.note_types,schema.names)
     assert.equal(written.settings.QUICK_START_STATUS,'complete')
@@ -613,7 +663,7 @@ test('Cancel or failed Save does not persist staged rules, deck, schema, or prof
         const editor = modals.at(-1).contentEl
         select(editor,'Card format','page')
         click(editor,'Save rule'); await settle()
-        select(el,'Deck','Cities')
+        select(el,'Anki deck','Cities')
         assert.deepEqual(settings,snapshot)
         if (attemptSave) {
             click(el,'Save Setup'); await settle()
@@ -631,7 +681,7 @@ test('schema drift aborts a save and a retry loads current fields before accepti
     freshSetup({ Defaults:{Deck:'Cities'}, CUSTOM_REGEXPS:{} }, data => { saved = data })
     const modal = modals.at(-1), el = modal.contentEl
     await settle()
-    click(el,'Add note type')
+    await addLegacyRule(el)
     select(modals.at(-1).contentEl,'File link field','Source')
     click(modals.at(-1).contentEl,'Save rule'); await settle()
     schema.fields = { ...fields, Basic: ['Front','Back','Link'] }
@@ -640,7 +690,7 @@ test('schema drift aborts a save and a retry loads current fields before accepti
     assert.ok(row(el,'The Anki note types changed. Check the connection again.'))
     click(el,'Check Connection'); await settle()
     assert.ok(!el.all().some(item => item.text === 'Basic'))
-    click(el,'Add note type')
+    await addLegacyRule(el)
     const editor = modals.at(-1).contentEl
     select(editor,'File link field','Link')
     click(editor,'Save rule'); await settle()
@@ -656,15 +706,15 @@ test('after schema drift Quick Start keeps the still-valid unsaved deck independ
     const modal = modals.at(-1), el = modal.contentEl
     try {
         await settle()
-        select(el,'Deck','Cities')
-        click(el,'Add note type')
+        select(el,'Anki deck','Cities')
+        await addLegacyRule(el)
         select(modals.at(-1).contentEl,'File link field','Source')
         click(modals.at(-1).contentEl,'Save rule'); await settle()
         schema.fields = { ...fields, Basic: ['Front','Back','Link'] }
         click(el,'Save Setup'); await settle()
         assert.equal(saved, undefined)
         click(el,'Check Connection'); await settle()
-        assert.equal(row(el,'Deck').children[0].value,'Cities')
+        assert.equal(row(el,'Anki deck').children[0].value,'Cities')
         assert.ok(!el.all().some(item => item.text === 'Basic'))
         click(el,'Save Setup'); await settle()
         assert.equal(saved.settings.Defaults.Deck, 'Cities')
@@ -687,7 +737,7 @@ test('a busy scan declines Quick Start Save before remote verification and the s
     const modal = modals.at(-1), el = modal.contentEl
     try {
         await settle()
-        select(el, 'Deck', 'Cities')
+        select(el, 'Anki deck', 'Cities')
         const checked = requests
         click(el, 'Save Setup'); await settle()
         assert.equal(requests, checked)
@@ -727,7 +777,7 @@ test('another settings edit during Quick Start keeps its value and requires a fr
     const plugin = freshSetup({Defaults:{Deck:'Default'},CUSTOM_REGEXPS:{}}, () => assert.fail('stale write'))
     const modal = modals.at(-1), el = modal.contentEl
     await settle()
-    click(el,'Add note type'); click(modals.at(-1).contentEl,'Save rule'); await settle()
+    await addLegacyRule(el); click(modals.at(-1).contentEl,'Save rule'); await settle()
     plugin.settings.CUSTOM_REGEXPS.Other = 'Q=(.+)'
     click(el,'Save Setup'); await settle()
     assert.ok(el.all().some(item => item.text?.startsWith('The setup changed while Quick Start was open.')))
@@ -741,7 +791,7 @@ test('rule editor adds one rule and cancels a later edit without touching existi
     const plugin = { settings, fields_dict: schema.fields, saveAllData: async () => { writes++ } }
     const container = new Element()
     installNoteTypeRules(container, plugin)
-    click(container, 'Add note type')
+    await addLegacyRule(container)
     for (const format of ['page', 'section']) {
         const editor = modals.at(-1).contentEl
         select(editor, 'Card format', format)
@@ -771,7 +821,7 @@ test('a custom rule requires an expression, keeps its preview in place while edi
     freshSetup({Defaults:{}, CUSTOM_REGEXPS:{}}, data => { saved = data })
     const modal = modals.at(-1)
     await settle()
-    click(modal.contentEl, 'Add note type')
+    await addLegacyRule(modal.contentEl)
     const editor = modals.at(-1)
     select(editor.contentEl, 'Card format', 'custom')
     const preview = editor.contentEl.all().find(item => item.cls === 'rudonium-rule-preview')
@@ -800,7 +850,7 @@ test('a custom rule requires an expression, keeps its preview in place while edi
     assert.ok(!preview.all().some(item => item.tag === 'textarea'))
     select(editor.contentEl, 'Regular expression', '^(- .+) :: (.+)$')
     await new Promise(resolve => setTimeout(resolve,220))
-    assert.ok(row(preview, 'Fields matched in the sample.'))
+    assert.ok(row(preview, '✓ 2 fields matched'))
     assert.ok(row(preview, 'Khokhloma'))
     select(editor.contentEl, 'Regular expression', '(')
     assert.ok(!preview.all().some(item => item.text === 'Khokhloma'))
@@ -1099,9 +1149,9 @@ test('Quick Start generates a four-field literal-colon rule from a live sample a
         freshSetup({Defaults:{}, CUSTOM_REGEXPS:{}}, data => { saved=data })
         const parent=modals.at(-1)
         await settle()
-        click(parent.contentEl,'Add note type')
+        await addLegacyRule(parent.contentEl)
         const editor = modals.at(-1)
-        select(editor.contentEl,'Note type','Vocabulary')
+        select(editor.contentEl,'Anki note type','Vocabulary')
         click(editor.contentEl,'Regular expression wizard')
         const wizard = modals.at(-1)
         select(wizard.contentEl,'Number of fields','4')
@@ -1129,7 +1179,7 @@ test('rule editor keeps edits local; wizard reopens with saved count and literal
     let saves=0
     const container=new Element()
     installNoteTypeRules(container,{app:{}, settings,fields_dict:fields,saveAllData:async()=>{saves++}})
-    click(container,'Add note type')
+    await addLegacyRule(container)
     click(modals.at(-1).contentEl, 'Regular expression wizard')
     let wizard=modals.at(-1)
     select(wizard.contentEl,'Field separator','||');select(wizard.contentEl,'Number of fields','3')
@@ -1180,7 +1230,7 @@ test('rule wizard previews multiline Markdown and reopens its layout and leaves 
     const plugin={settings,fields_dict:fields,app:{},saveAllData:async()=>{}}
     const container=new Element()
     installNoteTypeRules(container,plugin)
-    click(container,'Add note type')
+    await addLegacyRule(container)
     click(modals.at(-1).contentEl, 'Regular expression wizard')
     const wizard=modals.at(-1)
     select(wizard.contentEl,'Sample Markdown line','Tags: geography')
@@ -1202,7 +1252,7 @@ test('manual wizard copies the current pattern and can apply it when the example
     const settings = {CUSTOM_REGEXPS:{}}, fields = {Basic:['Front','Back','Extra']}
     const container = new Element()
     installNoteTypeRules(container, {app:{}, settings, fields_dict:fields, saveAllData:async()=>{}})
-    click(container,'Add note type')
+    await addLegacyRule(container)
     const editor = modals.at(-1)
     click(editor.contentEl, 'Regular expression wizard')
     const wizard = modals.at(-1).contentEl
@@ -1240,7 +1290,7 @@ test('wizard uses the currently typed custom expression when launched without re
     const container=new Element(), plugin={settings,fields_dict:fields,app:{},saveAllData:async()=>{}}
     const {delimitedRule}=await import(modules['delimited-rule'])
     installNoteTypeRules(container,plugin)
-    click(container,'Add note type')
+    await addLegacyRule(container)
     select(modals.at(-1).contentEl, 'Card format','custom')
     select(modals.at(-1).contentEl, 'Regular expression',delimitedRule(3,'||'))
     click(modals.at(-1).contentEl, 'Regular expression wizard')
@@ -1248,6 +1298,46 @@ test('wizard uses the currently typed custom expression when launched without re
     assert.equal(row(wizard.contentEl,'Field separator').children[0].value,'||')
     assert.equal(row(wizard.contentEl,'Number of fields').children[0].value,'3')
     click(wizard.contentEl,'Cancel');click(modals.at(-1).contentEl, 'Cancel')
+})
+
+test('settings and Quick Start display the same compact Markdown rules and actions', async () => {
+    const { knowledgeBulletExpression } = await import(modules['card-format-presets'])
+    const settings = { INTERFACE_LANGUAGE:'ru', Syntax:{'Begin Note':'!--','End Note':'!---'},
+        CUSTOM_REGEXPS:{EnDic26:'', Knowledge:knowledgeBulletExpression}, NOTE_TYPE_RULE_MODELS:['EnDic26','Knowledge'],
+        MARKDOWN_RULES:[
+            {model:'Deutsch',marker:'@лексика',format:'table',fields:[]},
+            {model:'Deutsch',marker:'@словарь',format:'block',fields:[]},
+        ] }
+    const plugin = {settings,fields_dict:{EnDic26:['-FW','-NW'], Knowledge:['Front','Back'], Deutsch:['Word','Translation']}}
+    const settingsView = new Element(), quick = new Element()
+    installNoteTypeRules(settingsView, plugin)
+    renderQuickStartNoteTypeRules(quick, plugin, plugin.fields_dict, () => settings, () => {},
+        () => quick.createDiv({cls:'rudonium-quick-start-links'}))
+    for (const view of [settingsView, quick]) {
+        const group = row(view,'Правила Markdown').parent
+        assert.equal(group.tag,'fieldset')
+        const list = group.children.find(el => el.cls === 'rudonium-rule-list')
+        assert.deepEqual(list.children.map(el => el.tag), ['div','div','details'])
+        for (const [model,format] of [['EnDic26','!-- / !---'],['Knowledge','R, F=, B=']]) {
+            const direct = row(group,model).parent
+            assert.equal(direct.parent,list)
+            assert.equal(row(direct,format).cls,'rudonium-legacy-format')
+            assert.equal(row(direct,'Изменить').tag,'button')
+            assert.equal(row(direct,'…').tag,'summary')
+            assert.equal(direct.all().some(el => el.cls === 'rudonium-marker-format' || el.cls === 'setting-item-description'),false)
+        }
+        const details = list.children.at(-1)
+        assert.equal(details.open,false)
+        assert.equal(row(details,'Deutsch').parent.tag,'summary')
+        assert.ok(row(details,'2 правила'))
+        assert.ok(row(row(details,'@лексика').parent,'Таблица'))
+        assert.ok(row(row(details,'@словарь').parent,'Блок текста'))
+        const add = row(view,'Добавить правило')
+        assert.equal(add.parent.cls,'rudonium-rule-actions')
+        assert.equal(group.all().includes(add),false)
+        assert.ok(view.all().indexOf(add) > view.all().indexOf(details))
+    }
+    assert.ok(settingsView.all().some(el => Object.hasOwn(el.attr,'data-anki-note-type-refresh')))
 })
 
 test('rule label falls back to the model, displays Knowledge syntax and previews an unsaved draft', async () => {
@@ -1258,21 +1348,21 @@ test('rule label falls back to the model, displays Knowledge syntax and previews
         saveAllData: async () => { saves++ }}
     const view = new Element()
     installNoteTypeRules(view,plugin)
-    assert.match(row(view,'Knowledge').hint,/Вопрос :: Ответ/)
+    assert.ok(row(view, 'Knowledge')); assert.ok(row(view, 'R, F=, B='))
     click(view,'Изменить')
     select(modals.at(-1).contentEl, 'Название правила (необязательно)','Основное')
     select(modals.at(-1).contentEl, 'Регулярное выражение','^- (.+?) :: (Хохлома) :: (Значение 3)$')
     const editor = modals.at(-1).contentEl
     assert.equal(row(editor,'Формат карточки').children[0].options.includes('knowledge'), false)
     await new Promise(resolve => setTimeout(resolve,240))
-    assert.ok(row(editor,'Показаны поля, найденные в примере.'))
+    assert.ok(row(editor,'✓ 3 поля распознаны'))
     assert.ok(row(editor,'Хохлома'))
     assert.ok(row(editor,'Поле 3 · Add Reverse'))
     assert.ok(row(editor,'Значение 3'))
     assert.equal(saves,0)
     click(modals.at(-1).contentEl, 'Сохранить правило'); await settle()
     assert.equal(settings.NOTE_TYPE_RULE_NAMES.Knowledge,'Основное')
-    assert.match(row(view,'Основное').hint,/Knowledge/)
+    assert.ok(row(view,'Основное')); assert.ok(row(view,'Knowledge'))
 })
 
 
@@ -1284,11 +1374,11 @@ test('new note types open in a separate editor, show the complete RemNote exampl
     installNoteTypeRules(container, plugin)
     const body = container.all().find(item => Object.hasOwn(item.attr, 'data-anki-note-type-refresh')).parent
     assert.equal(body.children.at(-1).attr['data-anki-note-type-refresh'], '')
-    click(container, 'Add note type')
+    await addLegacyRule(container)
     const editor = modals.at(-1)
     assert.equal(container.all().some(el => el.text === 'Card format'), false)
-    assert.deepEqual(row(editor.contentEl, 'Note type').children[0].options, ['Basic', 'Other'])
-    select(editor.contentEl, 'Note type', 'Other')
+    assert.deepEqual(row(editor.contentEl, 'Anki note type').children[0].options, ['Basic', 'Other'])
+    select(editor.contentEl, 'Anki note type', 'Other')
     select(editor.contentEl, 'Card format', 'remnote')
     const rows = editor.contentEl.all()
     assert.ok(rows.some(el => el.attr['aria-label'] === 'Copy RemNote regular expression'))
@@ -1314,10 +1404,11 @@ test('changing collection opens one Quick Start, keeps drafts isolated and resto
     let active = 'Languages'
     profile.read = async () => active
     let saved, fail = false
+    const marker = {model:'Basic',marker:'@words',format:'block',useAnkiNames:true,fields:[{anki:'Front',markdown:'Question'}]}
     const plugin = { manifest:{id}, app:{}, register(){}, note_types:[...schema.names], fields_dict:schema.fields,
         added_media:['audio.mp3'], file_hashes:{'a.md':'hash'},
         settings:{ ACTIVE_SETUP_PROFILE:'Languages', Defaults:{Deck:'Cities'}, QUICK_START_STATUS:'complete',
-            CUSTOM_REGEXPS:{Basic:'', Other:''}, NOTE_TYPE_RULE_MODELS:['Basic'], FILE_LINK_FIELDS:{Basic:'Source'},
+            CUSTOM_REGEXPS:{Basic:'', Other:''}, MARKDOWN_RULES:[marker], NOTE_TYPE_RULE_MODELS:['Basic'], FILE_LINK_FIELDS:{Basic:'Source'},
             CONTEXT_FIELDS:{}, FOLDER_DECKS:{Courses:'Cities'} },
         async saveAllData() { if (fail) throw Error('disk unavailable'); saved = JSON.stringify(this.settings) } }
     setupCommand(plugin)
@@ -1329,11 +1420,12 @@ test('changing collection opens one Quick Start, keeps drafts isolated and resto
     assert.throws(() => plugin.checkSetupProfile(active), {reason:'setup'})
     assert.equal(modals.at(-1), first)
     await settle()
-    assert.equal(row(first.contentEl,'Deck').children[0].value,'Default')
+    assert.equal(row(first.contentEl,'Anki deck').children[0].value,'Default')
     assert.equal(first.contentEl.all().some(el => el.text === 'Basic'),false)
-    click(first.contentEl,'Add note type')
+    assert(!first.contentEl.all().some(el => el.text === '@words'))
+    await addLegacyRule(first.contentEl)
     const editor = modals.at(-1)
-    select(editor.contentEl,'Note type','Other')
+    select(editor.contentEl,'Anki note type','Other')
     click(editor.contentEl,'Save rule'); await settle()
     fail = true
     click(first.contentEl,'Save Setup'); await settle()
@@ -1344,6 +1436,7 @@ test('changing collection opens one Quick Start, keeps drafts isolated and resto
     click(first.contentEl,'Save Setup'); await settle()
     assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,active)
     assert.deepEqual(plugin.settings.NOTE_TYPE_RULE_MODELS,['Other'])
+    assert.deepEqual(plugin.settings.MARKDOWN_RULES,[])
     assert.deepEqual(plugin.added_media,[])
     assert.deepEqual(plugin.file_hashes,{})
     assert.deepEqual(plugin.settings.FOLDER_DECKS,{})
@@ -1355,11 +1448,12 @@ test('changing collection opens one Quick Start, keeps drafts isolated and resto
     assert.equal(plugin.isProfileSetupOpen(),false)
     plugin.openProfileSetup()
     const second = modals.at(-1); await settle()
-    assert.equal(row(second.contentEl,'Deck').children[0].value,'Cities')
+    assert.equal(row(second.contentEl,'Anki deck').children[0].value,'Cities')
     assert.ok(row(second.contentEl,'Basic'))
     assert.equal(second.contentEl.all().some(el => el.text === 'Other'),false)
     click(second.contentEl,'Save Setup'); await settle()
     assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,'Languages')
+    assert.deepEqual(plugin.settings.MARKDOWN_RULES,[marker])
     assert.equal(plugin.settings.FILE_LINK_FIELDS.Basic,'Source')
     assert.deepEqual(plugin.settings.FOLDER_DECKS,{Courses:'Cities'})
     assert.equal(Object.hasOwn(plugin.settings.ANKI_PROFILE_SETUPS,'__proto__'),true)
@@ -1396,7 +1490,7 @@ test('custom preview leaves unmatched fields empty and displays real optional ca
     assert.ok(row(editor,'Field 4 · Supplementary'))
     assert.ok(row(editor,'Empty'))
     assert.ok(row(editor,'Value 3'))
-    assert.ok(row(editor,'Fields matched in the sample.'))
+    assert.ok(row(editor,'✓ 3 fields matched'))
     modal.close()
 
     const empty = new Element()
@@ -1486,7 +1580,7 @@ test('rule deletion waits for confirmation and returns focus to the list', async
         } }
     const container = new Element()
     installNoteTypeRules(container, plugin)
-    assert.equal(row(container,'Edit').parent, row(container,'Delete').parent)
+    assert.equal(row(container,'Edit').parent, row(container,'Delete').parent.parent)
     const previousModal = modals.at(-1)
     click(container, 'Edit')
     assert.ok(!modals.at(-1).contentEl.all().some(item => item.text === 'Delete'))
@@ -1494,7 +1588,7 @@ test('rule deletion waits for confirmation and returns focus to the list', async
     replies.push(false)
     await click(container, 'Delete')
     assert.deepEqual(calls, [])
-    assert.equal(row(container, 'Delete').focused, true)
+    assert.equal(row(container, '…').focused, true)
     assert.equal(settings.CUSTOM_REGEXPS.Basic, 'Q=(.+)')
     replies.push(true)
     await click(container, 'Delete')
@@ -1508,14 +1602,14 @@ test('rule deletion waits for confirmation and returns focus to the list', async
     assert.deepEqual(calls, ['save','save','apply'])
     assert.equal(settings.CUSTOM_REGEXPS.Basic ?? '', '')
     assert.ok(row(container,'Use the resume command.'))
-    assert.equal(row(container, 'Add note type').focused, true)
+    assert.equal(row(container, 'Add rule').focused, true)
 })
 
 test('automatic wizard detects the Markdown syntax as text changes, rejects ambiguity and reloads the literal prefix', async () => {
     const settings = {CUSTOM_REGEXPS:{}}, fields = {Basic:['Front','Back','Extra']}
     const container = new Element()
     installNoteTypeRules(container, {app:{}, settings, fields_dict:fields, saveAllData:async()=>{}})
-    click(container,'Add note type')
+    await addLegacyRule(container)
     click(modals.at(-1).contentEl,'Regular expression wizard')
     let wizard = modals.at(-1).contentEl
     select(wizard,'Detect format from sample',true)
@@ -1556,8 +1650,8 @@ test('Quick Start removes a rule from its list only after confirmation and revie
     const modal = modals.at(-1), el = modal.contentEl
     try {
         await settle()
-        const remove = row(el,'Basic').children.find(item => item.text === 'Delete')
-        assert.equal(remove.parent, row(el,'Edit').parent)
+        const remove = row(el,'Basic').parent.parent.all().find(item => item.text === 'Delete')
+        assert.equal(remove.parent.parent, row(el,'Edit').parent)
         replies.push(false)
         await remove.onclick()
         assert.ok(row(el,'Basic'))
@@ -1579,17 +1673,939 @@ test('rule editor groups eight templates and reopens a saved three-field templat
     const plugin = {settings,fields_dict:{Basic:['Question','Answer','Example']},saveAllData:async()=>{}}
     const container = new Element()
     installNoteTypeRules(container,plugin)
-    click(container,'Add note type')
+    await addLegacyRule(container)
     let editor = modals.at(-1).contentEl
-    const group = editor.all().find(el => el.tag === 'optgroup' && el.attr.label === 'Standard regular expressions')
-    assert.equal(group.children.length,8)
-    select(editor,'Card format','vocabulary-example')
+    const groups = row(editor, 'Card format').children[0].children
+    assert.deepEqual(groups.map(group => group.attr.label), ['Main formats', 'With @ marker'])
+    assert.deepEqual(groups[0].children.map(option => option.value), [...cardFormatPresets.map(preset => preset.id), 'custom', 'study-image'])
+    assert.deepEqual(groups[1].children.map(option => option.value), ['marker-table','marker-block'])
+    select(editor,'Card format','custom')
+    const templates = row(editor, 'Template').children[0]
+    assert.equal(templates.options.length, 9)
+    assert.deepEqual(templates.options, ['', ...regexpTemplates.map(preset => preset.id)])
+    for (const preset of regexpTemplates) {
+        select(editor, 'Template', preset.id)
+        assert.equal(row(editor, 'Regular expression').children[0].value, preset.expression)
+        await settle()
+        assert.ok(editor.all().some(item => item.text?.includes('fields matched')), preset.id)
+    }
+    select(editor,'Template','vocabulary-example')
+    await settle()
     editor = modals.at(-1).contentEl
     assert.ok(editor.all().some(el=>el.text?.includes('Word: lacquer\nMeaning: a protective coating')))
     assert.ok(editor.all().some(el=>el.text==='The spoon is coated with lacquer.'))
     click(editor,'Save rule'); await settle()
     click(container,'Edit')
     editor = modals.at(-1).contentEl
-    assert.equal(row(editor,'Card format').children[0].value,'vocabulary-example')
+    assert.equal(row(editor,'Card format').children[0].value,'custom')
+    assert.equal(row(editor,'Template').children[0].value,'vocabulary-example')
     modals.at(-1).close()
+})
+
+test('table and block on one model stay independent after Quick Start Save and a fresh settings window', async t => {
+    const originalNames = schema.names, originalFields = schema.fields
+    schema.names = ['Deutsch']
+    schema.fields = {Deutsch: ['Word', 'Translation', 'Example', 'Level', 'Tags']}
+    t.after(() => { schema.names = originalNames; schema.fields = originalFields })
+    let stored
+    const plugin = freshSetup({Defaults:{Deck:'Default'}}, () => { stored = structuredClone(plugin.settings) })
+    const wizard = modals.at(-1), view = wizard.contentEl
+    await settle()
+    const edit = (el, value) => { el.value = value; el.oninput() }
+    click(view, 'Add rule')
+    let editor = modals.at(-1), form = editor.contentEl
+    select(form,'Card format','marker-table')
+    assert.equal(modals.at(-1), editor)
+    edit(row(form,'Marker').children[0], '@лексика')
+    const example = () => form.all().find(el => el.tag === 'table').all().filter(el => el.tag === 'th').map(el => el.text)
+    assert.deepEqual(example(), ['Word','Translation','Example','Level','Tags','ID Anki'])
+    const removeTags = form.all().find(el => el.attr['aria-label'] === 'Remove field · Tags')
+    removeTags.onclick()
+    const useNames = () => row(form,'Use Anki field names').parent.parent.children[0]
+    useNames().checked = false; useNames().onchange()
+    form.all().find(el => el.attr['aria-label'] === 'Markdown name · Translation').onclick()
+    edit(row(form,'Markdown name').children[0], 'Перевод')
+    useNames().checked = true; useNames().onchange()
+    assert.equal(example()[1], 'Translation')
+    useNames().checked = false; useNames().onchange()
+    assert.equal(example()[1], 'Перевод')
+    const grip = form.all().find(el => el.attr['aria-label'] === 'Reorder Level')
+    grip.onkeydown({altKey:true,key:'ArrowUp',preventDefault(){}})
+    assert.deepEqual(example(), ['Word','Перевод','Level','Example','ID Anki'])
+    const drag = () => form.all().find(el => el.attr['aria-label'] === 'Reorder Example')
+    drag().ondragstart({dataTransfer:{setData(){}}})
+    form.all().find(el => el.attr['aria-label'] === 'Reorder Level').parent.parent.ondrop({preventDefault(){}})
+    assert.deepEqual(example(), ['Word','Перевод','Example','Level','ID Anki'])
+    click(form,'Save rule'); await settle()
+    assert.equal(modals.at(-1), wizard)
+    assert.equal(plugin.settings.MARKDOWN_RULES, undefined)
+    click(view, 'Add rule')
+    editor = modals.at(-1); form = editor.contentEl
+    select(form,'Card format','marker-block')
+    edit(row(form,'Marker').children[0], '@ЛЕКСИКА')
+    assert(row(form,'Save rule').disabled)
+    edit(row(form,'Marker').children[0], '@словарь')
+    assert.equal(row(form,'Save rule').disabled,false)
+    const preview = form.all().find(el => el.tag === 'pre').text
+    assert.match(preview,/^@словарь\nWord: Haus\nTranslation: house/)
+    click(form,'Save rule'); await settle()
+    assert.equal(plugin.settings.MARKDOWN_RULES, undefined)
+    click(view,'Save Setup'); await settle()
+    assert.equal(stored.MARKDOWN_RULES.length,2)
+    assert.deepEqual(stored.MARKDOWN_RULES.map(rule => [rule.marker,rule.model,rule.format,rule.fields.length]),
+        [['@лексика','Deutsch','table',4],['@словарь','Deutsch','block',5]])
+    click(view,'Done')
+    const settingsView = new Element()
+    installNoteTypeRules(settingsView, {...plugin, settings:structuredClone(stored)})
+    const summary = row(settingsView,'Deutsch').parent
+    assert.deepEqual(summary.all().filter(el => ['Table','Text block'].includes(el.text)).map(el=>el.text), ['Table','Text block'])
+    const group = summary.parent
+    assert.equal(group.open,false)
+    group.open=true;group.ontoggle()
+    const target = row(group,'@словарь').parent
+    click(target,'Edit')
+    form = modals.at(-1).contentEl
+    assert.equal(row(form,'Marker').children[0].value,'@словарь')
+    click(form,'Cancel'); await settle()
+})
+
+test('empty @ marker follows its localized placeholder in preview, explicit Add, existing-rule edits and conflict checks', async () => {
+    for (const ru of [true, false]) {
+        const label = (en, russian) => ru ? russian : en
+        const expected = label('@words', '@словарь')
+        const settings = { INTERFACE_LANGUAGE: label('en','ru'), CUSTOM_REGEXPS: { Basic: '^Q (.+) A (.+)$' } }
+        let writes = 0
+        const ui = new Element()
+        installNoteTypeRules(ui, { app: {}, settings, fields_dict: schema.fields, saveAllData: async () => { writes++ } })
+        const add = label('Add rule', 'Добавить правило')
+        const edit = label('Edit', 'Изменить')
+        const save = label('Save rule', 'Сохранить правило')
+        const markerName = label('Marker', 'Маркер')
+        const before = modals.length
+        click(ui, edit)
+        const form = modals.at(-1).contentEl
+        select(form, label('Card format','Формат карточки'), 'marker-table')
+        await settle()
+        assert.deepEqual(markerChoices(form).map(radio => radio.parent.children[1].text),
+            [label('Table','Таблица'), label('Text block','Блок текста')])
+        const input = row(form, markerName).children[0]
+        assert.ok(!input.required)
+        assert.equal(input.attr.placeholder, expected)
+        assert.equal(input.value,'')
+        assert.equal(form.all().find(el => el.tag === 'code').text,expected)
+        assert.equal(row(form, add).disabled,false)
+        chooseMarker(form,'block')
+        assert.ok(form.all().find(el => el.tag === 'pre').text.startsWith(expected + '\n'))
+        click(form, add)
+        await settle()
+        assert.equal(writes,1)
+        assert.equal(settings.MARKDOWN_RULES[0].marker,expected)
+        assert.equal(settings.MARKDOWN_RULES[0].format,'block')
+        assert.equal(settings.CUSTOM_REGEXPS.Basic,'^Q (.+) A (.+)$')
+        click(row(ui,expected).parent,edit)
+        const existing = modals.at(-1).contentEl
+        assert.ok(!existing.all().some(el => el.text === label('Main formats', 'Основные форматы')))
+        const current = row(existing,markerName).children[0]
+        current.value='   '
+        current.oninput()
+        chooseMarker(existing,'table')
+        assert.equal(row(existing,save).disabled,false)
+        click(existing,save)
+        await settle()
+        assert.equal(writes,2)
+        assert.equal(settings.MARKDOWN_RULES.length,1)
+        assert.equal(settings.MARKDOWN_RULES[0].marker,expected)
+        assert.equal(settings.MARKDOWN_RULES[0].format,'table')
+        click(ui, add)
+        const duplicate = modals.at(-1).contentEl
+        select(duplicate,label('Card format','Формат карточки'),'marker-block')
+        await settle()
+        assert.equal(row(duplicate,save).disabled,true)
+        assert.ok(duplicate.all().some(el=>el.attr.role==='status' && /already has a rule|уже используется/.test(el.text)))
+        click(duplicate,save)
+        await settle()
+        assert.equal(writes,2)
+        const unique = row(duplicate,markerName).children[0]
+        unique.value = '@cities'
+        unique.oninput()
+        assert.equal(row(duplicate,save).disabled,false)
+        click(duplicate,label('Cancel','Отмена'))
+        await settle()
+        assert.equal(modals.length,before)
+    }
+})
+
+test('Quick Start stages the default marker and radio choice only until confirmation', async () => {
+    const settings = { Defaults:{Deck:'Default'}, INTERFACE_LANGUAGE:'ru', CUSTOM_REGEXPS:{} }
+    let writes = 0
+    freshSetup(settings, () => { writes++ })
+    await settle()
+    const view = modals.at(-1).contentEl
+    click(view, 'Добавить правило')
+    const form = modals.at(-1).contentEl
+    select(form,'Формат карточки','marker-block')
+    chooseMarker(form,'table')
+    click(form,'Сохранить правило')
+    await settle()
+    assert.equal(writes,0)
+    assert.equal(settings.MARKDOWN_RULES,undefined)
+    assert.ok(row(view,'@словарь'))
+    click(view,'Сохранить настройки')
+    await settle()
+    assert.equal(writes,1)
+    assert.equal(settings.MARKDOWN_RULES[0].marker,'@словарь')
+    assert.equal(settings.MARKDOWN_RULES[0].format,'table')
+    click(view,'Готово')
+})
+
+test('settings loads the active schema when there is no cache, rechecks the owner and rolls back a failed save', async t => {
+    const originalNames = schema.names, originalFields = schema.fields, previousRead = profile.read
+    t.after(() => { schema.names = originalNames; schema.fields = originalFields; profile.read = previousRead })
+    let active = 'Languages', fail = true
+    profile.read = async () => active
+    schema.names = ['Deutsch']; schema.fields = {Deutsch:['Word','Translation']}
+    const plugin = {settings:{CUSTOM_REGEXPS:{}}, fields_dict:{}, note_types:[], app:{},
+        saveAllData: async () => { if (fail) throw Error('disk full') }}
+    const ui = new Element()
+    installNoteTypeRules(ui, plugin)
+    click(ui,'Add rule');await settle()
+    const editor = modals.at(-1), form = editor.contentEl
+    assert.equal(row(form,'Anki note type').children[0].value,'Deutsch')
+    const input=row(form,'Marker').children[0]; input.value='@words';input.oninput()
+    active='Other'
+    click(form,'Save rule');await settle()
+    assert.ok(row(form,'The Anki profile changed. Open Quick Start.'))
+    assert.deepEqual(plugin.settings,{CUSTOM_REGEXPS:{}})
+    active='Languages'
+    click(form,'Save rule');await settle()
+    assert.ok(row(form,'disk full'))
+    assert.deepEqual(plugin.settings,{CUSTOM_REGEXPS:{}})
+    assert.deepEqual(plugin.fields_dict,{})
+    fail=false;click(form,'Save rule');await settle()
+    assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,'Languages')
+    assert.deepEqual(plugin.fields_dict,schema.fields)
+    assert.deepEqual(plugin.settings.MARKDOWN_RULES[0].fields,[{anki:'Word',markdown:'Word'},{anki:'Translation',markdown:'Translation'}])
+    assert.ok(row(ui,'@words'))
+})
+
+test('switching in place preserves separate marker and regexp drafts, while Cancel persists neither', async () => {
+    const settings = { CUSTOM_REGEXPS: {}, FILE_LINK_FIELDS: {} }
+    const before = structuredClone(settings)
+    const container = new Element()
+    installNoteTypeRules(container, { app: {}, settings, fields_dict: schema.fields, saveAllData: async () => assert.fail('unexpected save') })
+    await addLegacyRule(container)
+    const editor = modals.at(-1), form = editor.contentEl, count = modals.length
+    const format = id => {
+        if (form.all().some(el => el.cls === 'rudonium-marker-formats')) {
+            if (id.startsWith('marker-')) chooseMarker(form, id.slice(7))
+            else {
+                click(form, 'Main formats')
+                if (row(form, 'Card format').children[0].value !== id) select(form, 'Card format', id)
+            }
+        } else select(form, 'Card format', id)
+        assert.equal(modals.length, count)
+        assert.equal(modals.at(-1), editor)
+        if (id.startsWith('marker-')) assert.equal(markerChoices(form).find(el=>el.checked).value, id.slice(7))
+        else assert.equal(row(form, 'Card format').children[0].value, id)
+        assert.ok(!form.all().some(item => item.text === 'Other formats…'))
+    }
+    const custom = '^Q=(.+) A=(.+)$'
+    format('custom')
+    select(form, 'Rule name (optional)', 'Question')
+    select(form, 'Regular expression', custom)
+    select(form, 'File link field', 'Source')
+    select(form, 'Template', 'remnote-forward')
+    select(form, 'Template', '')
+    assert.equal(row(form, 'Regular expression').children[0].value, custom)
+    format('marker-table')
+    assert.ok(!form.all().some(item => ['Rule name (optional)', 'File link field', 'Template'].includes(item.text)))
+    const marker = row(form, 'Marker').children[0]
+    marker.value = '@lexicon'
+    marker.oninput()
+    form.all().find(item => item.attr['aria-label'] === 'Move up · Back').onclick()
+    format('marker-block')
+    assert.match(form.all().find(item => item.tag === 'pre').text, /^@lexicon\nBack: /)
+    format('custom')
+    await settle()
+    assert.equal(row(form, 'Regular expression').children[0].value, custom)
+    assert.equal(row(form, 'Rule name (optional)').children[0].value, 'Question')
+    assert.equal(row(form, 'File link field').children[0].value, 'Source')
+    format('page')
+    format('marker-table')
+    assert.equal(row(form, 'Marker').children[0].value, '@lexicon')
+    assert.deepEqual(form.all().filter(item => item.tag === 'th').map(item => item.text), ['Back','Front','Source','ID Anki'])
+    format('custom')
+    select(form, 'Template', 'remnote-forward')
+    select(form, 'Regular expression', '^(.+) >> (.+)$')
+    assert.equal(row(form, 'Template').children[0].value, '')
+    click(form, 'Cancel')
+    await settle()
+    assert.equal(modals.length, count - 1)
+    assert.deepEqual(settings, before)
+})
+
+test('adding a marked rule to an already configured model does not replace its regular expression', async () => {
+    const expression = '^Question (.+) Answer (.+)$'
+    const settings = {CUSTOM_REGEXPS: { Basic: expression }, FILE_LINK_FIELDS: { Basic: 'Source' }}
+    const container = new Element()
+    installNoteTypeRules(container, {app: {}, fields_dict: schema.fields, settings, saveAllData: async () => {}})
+    await addLegacyRule(container)
+    const form = modals.at(-1).contentEl
+    select(form, 'Anki note type', 'Basic')
+    await settle()
+    assert.ok(!form.all().some(el => el.text === 'Main formats'))
+    chooseMarker(form, 'table')
+    const marker = row(form, 'Marker').children[0]
+    marker.value = '@basic'
+    marker.oninput()
+    click(form, 'Save rule')
+    await settle()
+    assert.equal(settings.MARKDOWN_RULES[0].model, 'Basic')
+    assert.equal(settings.MARKDOWN_RULES[0].marker, '@basic')
+    assert.equal(settings.CUSTOM_REGEXPS.Basic, expression)
+    assert.equal(settings.FILE_LINK_FIELDS.Basic, 'Source')
+})
+
+test('Edit EnDic26 offers both @ formats in Quick Start and settings without replacing the main rule', async t => {
+    const savedSchema = { names: schema.names, fields: schema.fields }
+    schema.names = ['Other', 'EnDic26']
+    schema.fields = { Other: ['Q', 'A'], EnDic26: ['-FW', '-NW', 'Source', 'Context'] }
+    t.after(() => Object.assign(schema, savedSchema))
+    for (const staged of [true, false]) {
+        const expression = staged ? '' : '^Q (.+) A (.+)$'
+        const settings = { Defaults: { Deck: 'Default' }, CUSTOM_REGEXPS: { EnDic26: expression },
+            FILE_LINK_FIELDS: { EnDic26: 'Source' }, CONTEXT_FIELDS: { EnDic26: 'Context' },
+            NOTE_TYPE_RULE_MODELS: ['EnDic26'], Syntax: { 'Begin Note': '!--', 'End Note': '!---' } }
+        let writes = 0
+        const plugin = { settings, app: {}, register() {}, fields_dict: schema.fields, saveAllData: async () => { writes++ } }
+        const before = modals.length
+        let host = new Element()
+        if (staged) {
+            setupCommand(plugin).callback()
+            await settle()
+            host = modals.at(-1).contentEl
+        } else installNoteTypeRules(host, plugin)
+        click(host, 'Edit')
+        const editor = modals.at(-1), form = editor.contentEl
+        const formats = () => row(form, 'Card format').children[0]
+        const main = expression ? 'custom' : 'explicit'
+        assert.equal(editor.titleEl.text, 'Edit note type · EnDic26')
+        assert.equal(formats().value, main)
+        assert.deepEqual(formats().children.map(group => group.attr.label), ['Main formats', 'With @ marker'])
+        assert.deepEqual(formats().children[1].children.map(option => option.value), ['marker-table','marker-block'])
+        if (staged) assert.equal(formats().children[0].children[0].text, '!-- / !---')
+        else select(form, 'Regular expression', '^New (.+) (.+)$')
+        select(form, 'Card format', 'marker-table')
+        await settle()
+        assert.equal(modals.at(-1), editor)
+        assert.equal(row(form, 'Anki note type').children[0].value, 'EnDic26')
+        assert.equal(row(form, 'Anki note type').children[0].disabled, true)
+        assert.ok(markerChoices(form)[0].checked)
+        assert.ok(row(form,'Main formats'))
+        assert.ok(row(form, 'ID Anki'))
+        const marker = row(form, 'Marker').children[0]
+        marker.value = '@words'
+        marker.oninput()
+        chooseMarker(form, 'block')
+        assert.match(form.all().find(el => el.tag === 'pre').text, /^@words\n-FW: /)
+        click(form, 'Main formats')
+        assert.equal(formats().value, main)
+        assert.equal(row(form, 'File link field').children[0].value, 'Source')
+        assert.equal(row(form, 'Context field').children[0].value, 'Context')
+        if (!staged) assert.equal(row(form, 'Regular expression').children[0].value, '^New (.+) (.+)$')
+        select(form, 'Card format', staged ? 'marker-table' : 'marker-block')
+        assert.equal(row(form, 'Marker').children[0].value, '@words')
+        click(form, 'Add rule')
+        await settle()
+        if (staged) {
+            assert.equal(modals.at(-1).contentEl, host)
+            assert.equal(writes, 0)
+            assert.equal(settings.MARKDOWN_RULES, undefined)
+            click(host, 'Save Setup')
+            await settle()
+            click(host, 'Done')
+        } else {
+            assert.equal(modals.at(-1), editor)
+            assert.equal(row(form, 'Regular expression').children[0].value, '^New (.+) (.+)$')
+            click(form, 'Cancel')
+            await settle()
+        }
+        assert.equal(writes, 1)
+        assert.equal(settings.CUSTOM_REGEXPS.EnDic26, expression)
+        assert.equal(settings.FILE_LINK_FIELDS.EnDic26, 'Source')
+        assert.equal(settings.CONTEXT_FIELDS.EnDic26, 'Context')
+        assert.deepEqual(settings.MARKDOWN_RULES.map(rule => [rule.marker, rule.model, rule.format]),
+            [['@words', 'EnDic26', staged ? 'table' : 'block']])
+        assert.equal(modals.length, before)
+    }
+})
+
+function starterFixture(t) {
+    const previous = {...schema}
+    t.after(() => {
+        for (const key of Object.keys(schema)) delete schema[key]
+        Object.assign(schema, previous)
+    })
+    const direct = {Front:'{{Вопрос}}', Back:'{{FrontSide}}<hr id="answer">{{Ответ}}'}
+    const reverse = {Front:'{{Ответ}}', Back:'{{FrontSide}}<hr id="answer">{{Вопрос}}'}
+    const image = '{{#Header}}<div>{{Header}}</div>{{/Header}}<div hidden>{{cloze:Occlusion}}</div><div id="image-occlusion-container">{{Image}}<canvas id="image-occlusion-canvas"></canvas></div><script>anki.imageOcclusion.setup();</script>'
+    const fields = {
+        Typing:['Вопрос','Ответ'],
+        Optional:['Вопрос','Ответ','Add Reverse'],
+        'Маски':['Occlusion','Image','Header','Back Extra','Comments'],
+        'Пропуски':['Текст','Комментарий'],
+        'Словарь':['Вопрос','Ответ'],
+        'Обычная':['Вопрос','Ответ'],
+    }
+    const names = Object.keys(fields)
+    const templates = {
+        Typing:{Card:{Front:'{{Вопрос}}{{type:Ответ}}',Back:'{{FrontSide}}{{Ответ}}'}},
+        Optional:{direct,reverse:{...reverse,Front:'{{#Add Reverse}}{{Ответ}}{{/Add Reverse}}'}},
+        'Маски':{Card:{Front:image,Back:image+'{{#Back Extra}}{{Back Extra}}{{/Back Extra}}'}},
+        'Пропуски':{Card:{Front:'{{cloze:Текст}}',Back:'{{cloze:Текст}}<br>{{Комментарий}}'}},
+        'Словарь':{reverse,direct}, 'Обычная':{direct},
+    }
+    Object.assign(schema, {fields, names, ids:Object.fromEntries(names.map((name,i)=>[name,1030000000000+i])), templates})
+}
+
+test('Quick Start offers the four compatible localized models as editable drafts and commits their IDs only on Save', async t => {
+    starterFixture(t)
+    const settings = {Defaults:{Deck:'Default'}, QUICK_START_STATUS:'pending', CUSTOM_REGEXPS:{}}
+    const {studyRule} = await import(modules['study-rules'])
+    let writes = 0
+    const plugin = freshSetup(settings, () => writes++)
+    await settle()
+    const modal = modals.at(-1), el = modal.contentEl
+    for (const name of ['Обычная','Словарь','Пропуски','Маски']) assert.ok(row(el,name))
+    for (const name of ['Typing','Optional']) assert.ok(!el.all().some(e=>e.text===name))
+    assert.deepEqual(settings.CUSTOM_REGEXPS,{})
+    assert.equal(writes,0)
+    click(el,'Save Setup'); await settle()
+    assert.equal(writes,1)
+    assert.deepEqual(settings.NOTE_TYPE_RULE_MODELS,['Обычная','Словарь','Пропуски','Маски'])
+    assert.deepEqual(settings.NOTE_TYPE_RULE_MODELS.map(m=>studyRule(settings.CUSTOM_REGEXPS[m]).kind),
+        ['basic','reverse','cloze','image'])
+    for (const model of settings.NOTE_TYPE_RULE_MODELS) {
+        assert.equal(settings.STUDY_BINDINGS[model].id,schema.ids[model])
+        assert.deepEqual(settings.STUDY_BINDINGS[model].fields,schema.fields[model])
+    }
+    click(el,'Done')
+    assert.equal(plugin.settings.ACTIVE_SETUP_PROFILE,'Default profile')
+})
+
+test('Quick Start never silently picks a duplicate model, and a skipped choice stays skipped', async t => {
+    starterFixture(t)
+    schema.names.push('Второй словарь')
+    schema.fields['Второй словарь']=['Вопрос','Ответ']
+    schema.templates['Второй словарь']=schema.templates.Словарь
+    schema.ids['Второй словарь']=2040000000000
+    const settings={Defaults:{Deck:'Default'},QUICK_START_STATUS:'pending',CUSTOM_REGEXPS:{}}
+    let writes=0
+    const plugin=freshSetup(settings,()=>writes++)
+    await settle()
+    const first=modals.at(-1).contentEl
+    const select=row(first,'Choose type…').parent
+    assert.deepEqual(select.children.map(e=>e.value),['','Словарь','Второй словарь'])
+    select.value='Второй словарь'
+    select.onchange()
+    assert.ok(!first.all().some(e=>e.text==='Choose type…'))
+    assert.ok(row(first,'Второй словарь'))
+    click(first,'Cancel');await settle()
+    assert.equal(writes,0)
+    plugin.openProfileSetup();await settle()
+    const second=modals.at(-1).contentEl
+    click(second,'Skip')
+    assert.ok(!second.all().some(e=>e.text==='Choose type…'))
+    click(second,'Save Setup');await settle()
+    assert.equal(writes,1)
+    assert.ok(!settings.CUSTOM_REGEXPS.Словарь && !settings.CUSTOM_REGEXPS['Второй словарь'])
+    click(second,'Done')
+    plugin.openProfileSetup();await settle()
+    assert.ok(!modals.at(-1).contentEl.all().some(e=>e.text==='Choose type…'))
+    modals.at(-1).close()
+})
+
+test('Quick Start never adds suggestions to existing profiles or profiles with saved rules', async t => {
+    starterFixture(t)
+    for (const original of [
+        {QUICK_START_STATUS:'complete'}, {QUICK_START_STATUS:'dismissed'},
+        {QUICK_START_STATUS:'pending',NOTE_TYPE_RULE_MODELS:['Typing']},
+        {QUICK_START_STATUS:'pending',INACTIVE_CUSTOM_REGEXPS:{Lost:'legacy'}},
+        {QUICK_START_STATUS:'pending',CUSTOM_REGEXPS:{Typing:'^a(.+)'}},
+    ]) {
+        const settings={Defaults:{Deck:'Default'},...original}
+        const before=structuredClone(settings)
+        freshSetup(settings,()=>assert.fail('Unexpected write'))
+        await settle()
+        const modal=modals.at(-1)
+        assert.ok(!modal.contentEl.all().some(e=>e.text==='Обычная'))
+        modal.close()
+        assert.deepEqual(settings,before)
+    }
+})
+
+test('Quick Start rejects a changed model ID or template even if ordered fields did not change', async t => {
+    starterFixture(t)
+    for (const change of ['id','template']) {
+        const settings={Defaults:{Deck:'Default'},QUICK_START_STATUS:'pending',CUSTOM_REGEXPS:{}}
+        freshSetup(settings,()=>assert.fail('Unexpected save'))
+        await settle()
+        const modal=modals.at(-1), el=modal.contentEl
+        const direct=schema.templates.Обычная.direct
+        if (change==='id') schema.ids.Обычная++
+        else schema.templates.Обычная.direct={Front:'{{Ответ}}', Back:'{{Вопрос}}'}
+        click(el,'Save Setup');await settle()
+        assert.ok(el.all().some(e=>e.text?.includes('note type or template changed')))
+        assert.deepEqual(settings.CUSTOM_REGEXPS,{})
+        schema.templates.Обычная.direct=direct
+        modal.close();await settle()
+    }
+})
+
+test('a later rename in the same profile requires explicit confirmation, then preserves custom syntax and IDs', async t => {
+    starterFixture(t)
+    const {studyExpression} = await import(modules['study-rules'])
+    const expression=studyExpression('reverse',{separator:'<=>'})
+    const settings={Defaults:{Deck:'Default'},ACTIVE_SETUP_PROFILE:'Default profile',QUICK_START_STATUS:'complete',
+        NOTE_TYPE_RULE_MODELS:['Старый словарь'],NOTE_TYPE_RULE_NAMES:{'Старый словарь':'Deutsch'},
+        CUSTOM_REGEXPS:{'Старый словарь':expression},REGEXP_WIZARD_FIELDS:{'Старый словарь':['Вопрос','Ответ']},
+        STUDY_BINDINGS:{'Старый словарь':{id:schema.ids.Словарь,kind:'reverse',fields:['Вопрос','Ответ']}}}
+    let writes=0
+    freshSetup(settings,()=>writes++)
+    await settle()
+    const modal=modals.at(-1), el=modal.contentEl
+    assert.ok(row(el,'Старый словарь → Словарь'))
+    click(el,'Use new name')
+    assert.equal(writes,0)
+    assert.equal(settings.CUSTOM_REGEXPS['Старый словарь'],expression)
+    click(el,'Save Setup');await settle()
+    assert.equal(writes,1)
+    assert.equal(settings.CUSTOM_REGEXPS.Словарь,expression)
+    assert.deepEqual(settings.NOTE_TYPE_RULE_MODELS,['Словарь'])
+    assert.equal(settings.NOTE_TYPE_RULE_NAMES.Словарь,'Deutsch')
+    assert.deepEqual(settings.REGEXP_WIZARD_FIELDS.Словарь,['Вопрос','Ответ'])
+    assert.equal(settings.STUDY_BINDINGS.Словарь.id,schema.ids.Словарь)
+    assert.ok(!Object.hasOwn(settings.STUDY_BINDINGS,'Старый словарь'))
+    click(el,'Done')
+})
+
+test('Quick Start edits localized study formats in place and commits cloze, image and reverse options together', async t => {
+    starterFixture(t)
+    const settings = {Defaults:{Deck:'Default'}, QUICK_START_STATUS:'pending', CUSTOM_REGEXPS:{}}
+    const {studyRule} = await import(modules['study-rules'])
+    let writes = 0
+    freshSetup(settings, () => writes++)
+    await settle()
+    const modal = modals.at(-1), root = modal.contentEl
+    const edit = model => { click(row(root,model).parent,'Edit'); return modals.at(-1).contentEl }
+    const save = async el => { click(el,'Save rule'); await settle(); assert.ok(modals.at(-1) === modal) }
+    const cloze = edit('Пропуски')
+    assert.equal(row(cloze,'Card format').children[0].value,'study-cloze')
+    const box = cloze.all().find(n=>n.attr.role==='switch')
+    box.checked = true
+    box.onchange()
+    await save(cloze)
+    const image = edit('Маски')
+    const modes = image.all().filter(n=>n.attr.type==='radio')
+    modes[1].checked = true
+    modes[1].onchange()
+    const tool = image.all().find(n=>n.tag==='select'&&n.children.some(o=>o.value==='ellipse'))
+    tool.value = 'ellipse'
+    tool.onchange()
+    await save(image)
+    const reverse = edit('Словарь')
+    const input = () => reverse.all().find(n=>n.tag==='input'&&n.attr.list)
+    input().value = '<=>'
+    input().oninput()
+    select(reverse,'Card format','marker-block')
+    click(reverse,'Main formats')
+    assert.equal(row(reverse, 'Card format').children[0].value, 'study-reverse')
+    assert.equal(input().value,'<=>')
+    await save(reverse)
+    assert.equal(writes,0)
+    assert.deepEqual(settings.CUSTOM_REGEXPS,{})
+    click(root,'Save Setup')
+    await settle()
+    assert.equal(writes,1)
+    assert.equal(studyRule(settings.CUSTOM_REGEXPS.Пропуски).curly,true)
+    assert.equal(studyRule(settings.CUSTOM_REGEXPS.Маски).hideAll,true)
+    assert.equal(studyRule(settings.CUSTOM_REGEXPS.Маски).tool,'ellipse')
+    assert.equal(studyRule(settings.CUSTOM_REGEXPS.Словарь).separator,'<=>')
+    click(root,'Done')
+})
+
+test('Study editor does not accept a replacement model with a different ID but the same fields', async t => {
+    starterFixture(t)
+    const settings = {Defaults:{Deck:'Default'}, QUICK_START_STATUS:'pending', CUSTOM_REGEXPS:{}}
+    freshSetup(settings, () => assert.fail('Unexpected write'))
+    await settle()
+    const modal = modals.at(-1)
+    click(row(modal.contentEl,'Маски').parent,'Edit')
+    const editor = modals.at(-1), el = editor.contentEl
+    schema.ids.Маски++
+    click(el,'Save rule')
+    await settle()
+    assert.ok(modals.at(-1) === editor)
+    assert.ok(el.all().some(n=>n.text?.includes('template does not match')))
+    assert.deepEqual(settings.CUSTOM_REGEXPS,{})
+    click(el,'Cancel')
+    await settle()
+    modal.close()
+})
+
+test('Study editor rejects an empty separator, restores focus and allows discarding all changes', async t => {
+    starterFixture(t)
+    const settings = {Defaults:{Deck:'Default'}, QUICK_START_STATUS:'pending', CUSTOM_REGEXPS:{}}
+    freshSetup(settings, () => assert.fail('Unexpected write'))
+    await settle()
+    const modal = modals.at(-1)
+    click(row(modal.contentEl,'Обычная').parent,'Edit')
+    const editor = modals.at(-1), el = editor.contentEl
+    const input = el.all().find(n=>n.tag==='input'&&n.attr.list)
+    input.value = ''
+    input.oninput()
+    click(el,'Save rule')
+    await settle()
+    assert.ok(modals.at(-1) === editor)
+    assert.ok(input.focused)
+    assert.equal(input.attr['aria-invalid'],'true')
+    click(el,'Cancel')
+    await settle()
+    assert.ok(modals.at(-1) === modal)
+    assert.deepEqual(settings.CUSTOM_REGEXPS,{})
+    modal.close()
+})
+
+test('existing settings can add all four Anki formats individually without replacing a legacy rule', async t => {
+    starterFixture(t)
+    const { studyRule } = await import(modules['study-rules'])
+    const settings = { ACTIVE_SETUP_PROFILE:'Default profile', QUICK_START_STATUS:'complete',
+        CUSTOM_REGEXPS:{ Typing:'Q=(.+)' }, NOTE_TYPE_RULE_MODELS:['Typing'] }
+    const container = new Element()
+    let saves = 0
+    installNoteTypeRules(container, { app:{}, settings, fields_dict:schema.fields, saveAllData:async()=>{ saves++ } })
+    for (const [model, kind] of [['Обычная','basic'], ['Словарь','reverse'], ['Маски','image'], ['Пропуски','cloze']]) {
+        await addLegacyRule(container)
+        const editor = modals.at(-1), form = editor.contentEl
+        select(form, 'Anki note type', model)
+        select(form, 'Card format', 'study-' + kind)
+        click(form, 'Save rule')
+        await settle()
+        assert.ok(modals.at(-1) !== editor, 'did not save ' + model)
+        assert.equal(studyRule(settings.CUSTOM_REGEXPS[model]).kind, kind)
+        assert.equal(settings.STUDY_BINDINGS[model].id, schema.ids[model])
+        assert.equal(settings.CUSTOM_REGEXPS.Typing, 'Q=(.+)')
+    }
+    assert.equal(saves,4)
+    assert.equal(Object.keys(settings.STUDY_BINDINGS).length,4)
+})
+
+test('built-in separators and custom delimited or RemNote rules cannot claim the same line in either order', async () => {
+    const { ruleProblem } = await import(modules['note-type-rules'])
+    const { studyExpression } = await import(modules['study-rules'])
+    const { delimitedRule } = await import(modules['delimited-rule'])
+    const remnote = cardFormatPresets.find(p => p.id === 'remnote').expression
+    const fields = { A:['q','a'], B:['term','definition'] }
+    const issue = (A, expression) => ruleProblem({CUSTOM_REGEXPS:{A}}, fields,
+        {model:'B',expression,file:'',context:''}, en=>en)
+    for (const [kind, legacy] of [['basic',remnote],['basic',delimitedRule(2,'::')],['reverse',delimitedRule(2,':::')]]) {
+        const expression = studyExpression(kind)
+        assert.match(issue(expression,legacy), /already handles this syntax/)
+        assert.match(issue(legacy,expression), /already handles this syntax/)
+    }
+    assert.equal(issue(studyExpression('basic'), studyExpression('reverse')), '')
+    assert.equal(issue(studyExpression('reverse'), remnote), '')
+})
+
+test('older bridges require an explicit choice without model IDs, even when only one template fits', async t => {
+    starterFixture(t)
+    delete schema.ids
+    const settings = { Defaults:{Deck:'Default'}, QUICK_START_STATUS:'pending', CUSTOM_REGEXPS:{} }
+    let writes = 0
+    freshSetup(settings,()=>writes++)
+    await settle()
+    const el = modals.at(-1).contentEl
+    assert.equal(el.all().filter(n=>n.text==='Choose type…').length,4)
+    assert.equal(el.all().filter(n=>n.text==='Edit').length,0)
+    assert.ok(row(el,'Anki did not return model IDs. Choose a type manually.'))
+    const select = row(el,'Обычная').parent
+    select.value = 'Обычная'
+    select.onchange()
+    click(el,'Skip')
+    assert.equal(el.all().filter(n=>n.text==='Choose type…').length,2)
+    assert.equal(writes,0)
+    click(el,'Save Setup')
+    await settle()
+    assert.equal(writes,1)
+    assert.deepEqual(settings.NOTE_TYPE_RULE_MODELS,['Обычная'])
+    assert.deepEqual(settings.STUDY_BINDINGS,{})
+    click(el,'Done')
+})
+
+test('collections with the same model names use independent bindings across profile changes', async t => {
+    starterFixture(t)
+    const previous = profile.read
+    t.after(() => { profile.read = previous })
+    let active = 'Default profile'
+    profile.read = async () => active
+    const settings = { Defaults:{Deck:'Default'}, QUICK_START_STATUS:'pending', CUSTOM_REGEXPS:{} }
+    let writes = 0
+    const plugin = freshSetup(settings,()=>writes++)
+    const confirm = async () => {
+        await settle()
+        const el = modals.at(-1).contentEl
+        click(el,'Save Setup')
+        await settle()
+        click(el,'Done')
+        assert.equal(settings.ACTIVE_SETUP_PROFILE,active)
+        assert.equal(settings.STUDY_BINDINGS.Обычная.id,schema.ids.Обычная)
+    }
+    await confirm()
+    const first = structuredClone(settings.STUDY_BINDINGS)
+    active = 'Second'
+    const oldIds = schema.ids
+    schema.ids = Object.fromEntries(Object.entries(oldIds).map(([m,id])=>[m,id+1000]))
+    plugin.openProfileSetup()
+    await confirm()
+    assert.deepEqual(settings.ANKI_PROFILE_SETUPS['Default profile'].rules.STUDY_BINDINGS,first)
+    const second = structuredClone(settings.STUDY_BINDINGS)
+    assert.notDeepEqual(first,second)
+    active = 'Default profile'
+    schema.ids = oldIds
+    plugin.openProfileSetup()
+    await confirm()
+    assert.deepEqual(settings.STUDY_BINDINGS,first)
+    assert.deepEqual(settings.ANKI_PROFILE_SETUPS.Second.rules.STUDY_BINDINGS,second)
+    assert.equal(writes,3)
+})
+
+test('Quick Start never saves a repeated model, model ID or overlapping syntax', async t => {
+    starterFixture(t)
+    const { studyExpression } = await import(modules['study-rules'])
+    const { delimitedRule } = await import(modules['delimited-rule'])
+    const { ruleSetProblem } = await import(modules['note-type-rules'])
+    const binding = { id:42, fields:['Вопрос','Ответ'], kind:'basic' }
+    for (const patch of [
+        { NOTE_TYPE_RULE_MODELS:['Обычная','Обычная'] },
+        { STUDY_BINDINGS:{'Обычная':binding,'Словарь':binding}, CUSTOM_REGEXPS:{'Обычная':'q=(.+)','Словарь':'a=(.+)'} },
+        { CUSTOM_REGEXPS:{'Обычная':studyExpression('basic'),'Словарь':studyExpression('reverse',{separator:'::'})} },
+        { CUSTOM_REGEXPS:{'Обычная':studyExpression('basic'),'Словарь':delimitedRule(2,'::')} }
+    ]) {
+        const settings = { Defaults:{Deck:'Default'}, QUICK_START_STATUS:'complete', ...patch }
+        const original = structuredClone(settings)
+        let writes = 0
+        freshSetup(settings,()=>writes++)
+        await settle()
+        const modal = modals.at(-1), el = modal.contentEl
+        click(el,'Save Setup')
+        await settle()
+        const issue = ruleSetProblem({...settings,CUSTOM_REGEXPS:Object.fromEntries(schema.names.map(name=>[name,settings.CUSTOM_REGEXPS?.[name]||'']))},en=>en)
+        assert.ok(issue)
+        assert.equal(writes,0)
+        assert.deepEqual(settings,original)
+        assert.ok(el.all().some(n=>n.text?.includes(issue)))
+        modal.close()
+    }
+})
+
+test('an unresolved starter proposal cannot overwrite a manually assigned format or its separator', async t => {
+    starterFixture(t)
+    schema.names.push('Ещё одна')
+    schema.fields['Ещё одна']=['Вопрос','Ответ']
+    schema.templates['Ещё одна']=schema.templates.Обычная
+    schema.ids['Ещё одна']=2040000000000
+    const settings = { Defaults:{Deck:'Default'}, QUICK_START_STATUS:'pending', CUSTOM_REGEXPS:{} }
+    let writes = 0
+    freshSetup(settings,()=>writes++)
+    await settle()
+    const modal = modals.at(-1), el = modal.contentEl
+    const stale = row(el,'Choose type…').parent
+    await addLegacyRule(el)
+    const editor = modals.at(-1).contentEl
+    select(editor,'Anki note type','Обычная')
+    select(editor,'Card format','remnote')
+    click(editor,'Save rule')
+    await settle()
+    assert.ok(modals.at(-1)===modal)
+    assert.ok(!el.all().some(n=>n.text==='Choose type…'))
+    stale.value='Обычная'
+    stale.onchange()
+    click(el,'Save Setup')
+    await settle()
+    assert.equal(writes,1)
+    assert.equal(settings.CUSTOM_REGEXPS.Обычная,cardFormatPresets.find(p=>p.id==='remnote').expression)
+    assert.ok(!settings.CUSTOM_REGEXPS['Ещё одна'])
+    click(el,'Done')
+})
+
+function upstreamThreeRules(t, mode) {
+    const savedSchema = {...schema}, original = {...profile}
+    const base = modals.length
+    t.after(() => {
+        while(modals.length > base) modals.pop()
+        for(const target of [schema, profile])for(const key of Object.keys(target)) delete target[key]
+        Object.assign(profile, original)
+        Object.assign(schema, savedSchema)
+    })
+    profile.names = async () => ['Other profile', 'Vocabulary']
+    profile.read = async () => 'Vocabulary'
+    const fields = {Basic:['Front','Back'], Knowledge:['Front','Back'], EnDic26:['-FW','-NW','File','Context']}
+    schema.fields = structuredClone(fields)
+    if (mode === 'changed') schema.fields.EnDic26 = ['-FW','-NW','Source','Notes']
+    schema.names = Object.keys(schema.fields).reverse()
+    schema.ids = {Basic:100,Knowledge:101,EnDic26:102}
+    const settings = { UPSTREAM_REVIEW_PENDING:true, QUICK_START_STATUS:'pending',
+        Defaults:{Deck:'Default'}, Syntax:{'Begin Note':'START','End Note':'END'},
+        CUSTOM_REGEXPS:{Basic:'',Knowledge:'^(.+?) :: (.+)$',EnDic26:mode==='duplicate'?'^(.+?) :: (.+)$':'^(.+?) => (.+)$'},
+        FILE_LINK_FIELDS:{Basic:'Front',EnDic26:'File'}, CONTEXT_FIELDS:{Basic:'Front',EnDic26:'Context'} }
+    const writes=[]
+    const plugin = {manifest:{id}, settings, fields_dict:fields, app:{}, note_types:Object.keys(fields),
+        register(){}, async saveAllData(){writes.push(structuredClone(this.settings))},
+        pickProfile:async()=>assert.fail('never select the first profile during transfer')}
+    const launch=setupCommand(plugin)
+    return {plugin,writes,launch,settings}
+}
+
+test('upstream transfer preserves Basic blocks and two custom separators across a reordered model list',async t=>{
+    const {plugin,writes,launch,settings}=upstreamThreeRules(t)
+    const previous=structuredClone(settings)
+    assert.throws(()=>plugin.checkSetupProfile('Vocabulary'), {reason:'setup'})
+    launch.callback(); await settle()
+    const modal=modals.at(-1), body=modal.contentEl
+    assert.equal(modal.titleEl.text,'Import from Obsidian_to_Anki')
+    assert.equal(quickProfile(body).value,'Vocabulary')
+    assert.equal(body.all().filter(n=>n.text==='Edit').length,3)
+    assert.equal(row(body,'Add Rudonium default rules').parent.children[0].checked,false)
+    assert.deepEqual(settings,previous)
+    click(body,'Save Setup'); await settle()
+    assert.equal(writes.length,1)
+    assert.equal(settings.UPSTREAM_REVIEW_PENDING,false)
+    assert.equal(settings.ACTIVE_SETUP_PROFILE,'Vocabulary')
+    assert.deepEqual(settings.CUSTOM_REGEXPS,previous.CUSTOM_REGEXPS)
+    assert.equal(settings.RULE_TRANSFER.bound.Basic.id,100)
+    assert.equal(settings.RULE_TRANSFER.original.length,3)
+    assert.equal(settings.RULE_TRANSFER.held.length,0)
+    assert.doesNotThrow(()=>plugin.checkSetupProfile('Vocabulary'))
+    click(body,'Done')
+    launch.callback();await settle()
+    assert.equal(modals.at(-1).contentEl.all().filter(n=>n.text==='Edit').length,3)
+    click(modals.at(-1).contentEl,'Save Setup');await settle()
+    assert.deepEqual(settings.RULE_TRANSFER,writes[0].RULE_TRANSFER)
+    click(modals.at(-1).contentEl,'Done')
+})
+
+test('upstream transfer holds changed fields, keeps original mappings and matches only on confirmation',async t=>{
+    const {launch,writes,settings}=upstreamThreeRules(t,'changed')
+    launch.callback();await settle()
+    const body=modals.at(-1).contentEl
+    assert.equal(body.all().filter(n=>n.text==='Edit').length,2)
+    click(body,'Match…')
+    const dialog=modals.at(-1)
+    assert.equal(row(dialog.contentEl,'Match').disabled,true)
+    click(dialog.contentEl,'Keep disabled')
+    assert.equal(writes.length,0)
+    click(body,'Save Setup');await settle()
+    assert.equal(writes.length,1)
+    assert.equal(settings.CUSTOM_REGEXPS.EnDic26,'')
+    assert.equal(settings.INACTIVE_CUSTOM_REGEXPS.EnDic26,'^(.+?) => (.+)$')
+    assert.equal(settings.RULE_TRANSFER.held[0].file,'File')
+    assert.equal(settings.RULE_TRANSFER.held[0].context,'Context')
+    click(body,'Done')
+    launch.callback();await settle()
+    const again=modals.at(-1).contentEl
+    click(again,'Match…')
+    const match=modals.at(-1).contentEl
+    const pick=(role,index)=>{
+        const list=match.all().find(n=>n.tag==='select'&&n.attr['aria-label']===role)
+        list.value=String(index);list.onchange()
+    }
+    pick('File link',2)
+    assert.equal(row(match,'Match').disabled,true)
+    pick('Context',3)
+    assert.equal(row(match,'Match').disabled,false)
+    click(match,'Match')
+    assert.equal(settings.CUSTOM_REGEXPS.EnDic26,'')
+    click(again,'Save Setup');await settle()
+    assert.equal(writes.length,2)
+    assert.equal(settings.CUSTOM_REGEXPS.EnDic26,'^(.+?) => (.+)$')
+    assert.equal(settings.FILE_LINK_FIELDS.EnDic26,'Source')
+    assert.equal(settings.CONTEXT_FIELDS.EnDic26,'Notes')
+    assert.equal(settings.RULE_TRANSFER.held.length,0)
+    assert.equal(settings.RULE_TRANSFER.original.find(r=>r.model==='EnDic26').file,'File')
+    click(again,'Done')
+})
+
+test('upstream transfer rejects duplicate separators and recycled model IDs without any write',async t=>{
+    const {launch,writes,settings}=upstreamThreeRules(t,'duplicate')
+    const before=structuredClone(settings)
+    launch.callback();await settle()
+    const modal=modals.at(-1)
+    click(modal.contentEl,'Save Setup'); await settle()
+    assert.equal(writes.length,0)
+    assert.deepEqual(settings,before)
+    assert.ok(modal.contentEl.all().some(n=>n.text?.includes('::') && n.text.includes('Knowledge') && n.text.includes('EnDic26')))
+    modal.close()
+    settings.CUSTOM_REGEXPS.EnDic26='^(.+?) => (.+)$'
+    launch.callback(); await settle()
+    schema.ids.EnDic26=910
+    click(modals.at(-1).contentEl,'Save Setup'); await settle()
+    assert.equal(writes.length,0)
+    assert.ok(modals.at(-1).contentEl.all().some(n=>n.text?.includes('Model IDs changed')))
+    modals.at(-1).close()
+})
+
+test('upstream transfer rolls back original settings, status and field cache on a failed write',async t=>{
+    const {launch,plugin,settings}=upstreamThreeRules(t,'changed')
+    const before=structuredClone(settings),fields=plugin.fields_dict
+    plugin.saveAllData=async()=>{throw new Error('disk full')}
+    launch.callback();await settle()
+    click(modals.at(-1).contentEl,'Save Setup');await settle()
+    assert.deepEqual(settings,before)
+    assert.equal(plugin.fields_dict,fields)
+    assert.throws(()=>plugin.checkSetupProfile('Vocabulary'), {reason:'setup'})
+    modals.at(-1).close()
+})
+
+test('card format menu keeps the ID and label of each option, places image after regex, and uses accessible icons', async t => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis,'CSS')
+    t.after(() => saved ? Object.defineProperty(globalThis,'CSS',saved) : delete globalThis.CSS)
+    for (const rich of [true,false]) for (const ru of [true,false]) for (const fieldCount of [2,4]) {
+        Object.defineProperty(globalThis,'CSS',{configurable:true, value:{supports: (a,b) => rich && a === 'appearance' && b === 'base-select'}})
+        const fields = ['Front','Back','File','Context'].slice(0,fieldCount)
+        const settings = { INTERFACE_LANGUAGE: ru ? 'ru' : 'en', CUSTOM_REGEXPS:{EnDic26:''},
+            NOTE_TYPE_RULE_MODELS:['EnDic26'], Syntax:{'Begin Note':'!--','End Note':'!---'} }
+        const container = new Element()
+        installNoteTypeRules(container, {settings, app:{},fields_dict:{EnDic26:fields},saveAllData:async()=>assert.fail()})
+        click(container,ru?'Изменить':'Edit')
+        const modal = modals.at(-1), form = modal.contentEl
+        const title = ru ? 'Формат карточки' : 'Card format'
+        const field = () => row(form, title)
+        const menu = field().children[0]
+        const [ordinary, marked] = menu.children
+        assert.equal(menu.attr['aria-label'],title)
+        assert.deepEqual(ordinary.children.slice(-2).map(o=>o.value), ['custom','study-image'])
+        assert.equal(ordinary.children.at(-1).text,ru?'Маски на изображении':'Image masks')
+        assert.deepEqual(marked.children.map(o=>o.value),['marker-table','marker-block'])
+        const options = [...ordinary.children, ...marked.children]
+        assert.equal(options.filter(o=>o.value==='study-image').length,1)
+        assert.equal(options.some(o=>o.value==='study-cloze'), fieldCount===2)
+        assert.equal(field().children.at(-1).icon,'brackets')
+        for (const opt of options) {
+            assert.ok(opt.text)
+            assert.equal(opt.children.length,rich ? 1 : 0)
+            if (rich) {
+                const glyph = opt.children[0]
+                assert.ok(glyph.icon)
+                assert.equal(glyph.attr['aria-hidden'],'true')
+                if (opt.value === 'study-image') assert.equal(glyph.icon,'image')
+                if (opt.value === 'custom') assert.equal(glyph.icon,'regex')
+                if (opt.value === 'remnote') assert.equal(glyph.icon,'align-left')
+            }
+        }
+        select(form,title,'remnote')
+        assert.equal(field().children[0].value,'remnote')
+        assert.equal(field().children.at(-1).icon,'align-left')
+        click(form,ru?'Отмена':'Cancel')
+        assert.equal(settings.CUSTOM_REGEXPS.EnDic26,'')
+    }
 })

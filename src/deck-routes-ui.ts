@@ -149,7 +149,7 @@ class DeckRoutingModal extends Modal {
     }
 
     onOpen(): void {
-        this.modalEl.classList.add('rudonium-modal-48rem')
+        this.modalEl.classList.add('rudonium-modal-48rem', 'rudonium-route-window')
         installModalLayout(this, uiFor(this.plugin.settings))
         this.showRules()
     }
@@ -191,10 +191,10 @@ class DeckRoutingModal extends Modal {
                 },
             })
         }
-        const add = this.contentEl.createEl('button', { text: t('Add Folder Rule', 'Добавить правило для папки') })
+        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const add = footer.createEl('button', { cls: 'mod-cta', text: t('Add Folder Rule', 'Добавить правило для папки') })
         add.onclick = () => this.edit()
         if (focusPath !== undefined) (origin ?? add).focus()
-        const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
         footer.createEl('button', { text: t('Close', 'Закрыть'), attr: { 'data-rudonium-close-action': 'true' } }).onclick = () => this.close()
     }
 
@@ -236,10 +236,7 @@ class DeckRoutingModal extends Modal {
                 return button
             },
         })
-        const folderChoice = this.contentEl.createEl('p')
-        folderChoice.classList.add('rudonium-wrap-anywhere')
-
-        const modeLabel = this.contentEl.createEl('label', { text: t('Destination', 'Целевая колода') })
+        const modeLabel = this.contentEl.createEl('label', { cls: 'rudonium-form-label', text: t('Destination', 'Целевая колода') })
         const modeSelect = modeLabel.createEl('select')
         modeSelect.classList.add('rudonium-deck-routes-mode-select')
         modeSelect.createEl('option', { value: 'inherit', text: t('Inherit from parent', 'Унаследовать от родительской папки') })
@@ -250,11 +247,13 @@ class DeckRoutingModal extends Modal {
         const deckPicker = searchDecks(deckPanel, deck, chosen => { deck = chosen; render() }, t)
         const deckStatus = deckPanel.createEl('p', { attr: { role: 'status' } })
         const retry = deckPanel.createEl('button', { text: t('Reload Anki Decks', 'Обновить список колод') })
-        const effective = this.contentEl.createEl('p')
-        effective.classList.add('rudonium-wrap-anywhere')
+        const route = this.contentEl.createDiv({ cls: 'rudonium-route-summary', attr: { role: 'status', 'aria-atomic': 'true' } })
+        const folderChoice = route.createEl('span')
+        const arrow = route.createEl('span', { text: '→', attr: { 'aria-hidden': 'true' } })
+        const effective = route.createEl('strong')
         const status = this.contentEl.createEl('p', { attr: { role: 'status' } })
-        const remove = from === undefined ? undefined : this.contentEl.createEl('button', { text: t('Remove Rule', 'Удалить правило') })
         const footer = this.contentEl.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
+        const remove = from === undefined ? undefined : footer.createEl('button', { cls: 'rudonium-form-remove', text: t('Remove Rule', 'Удалить правило') })
         const save = footer.createEl('button', { text: t('Save Rule', 'Сохранить правило'), cls: 'mod-cta' })
         const back = footer.createEl('button', { text: t('Cancel', 'Отмена'), attr: { 'data-rudonium-close-action': 'true' } })
 
@@ -289,8 +288,8 @@ class DeckRoutingModal extends Modal {
             folderChoice.setText(path ? `${path}${exists ? '' : t(' (missing)', ' (отсутствует)')}` : t('Choose a folder.', 'Выберите папку.'))
             deckPanel.hidden = mode !== 'deck'
             if (mode === 'deck' && loaded) {
-                deckStatus.setText(deck ? deckNames.includes(deck) ? deck : t(`${deck} (missing in Anki)`, `${deck} (в Anki отсутствует)`)
-                    : deckNames.length ? t('Choose an Anki deck.', 'Выберите колоду Anki.') : t('No Anki decks found.', 'Колоды Anki не найдены.'))
+                deckStatus.setText(deck ? deckNames.includes(deck) ? '' : t(`${deck} (missing in Anki)`, `${deck} (в Anki отсутствует)`)
+                    : deckNames.length ? '' : t('No Anki decks found.', 'Колоды Anki не найдены.'))
             }
             const rule = { mode, deck }
             const changed = (from !== undefined || mode !== 'inherit') &&
@@ -304,7 +303,9 @@ class DeckRoutingModal extends Modal {
             folderPicker.setDisabled(this.saving)
             deckPicker.setDisabled(this.saving)
             if (remove) remove.disabled = this.saving
-            effective.setText(path ? destination(this.plugin, path, changeRule(readRules(this.plugin), from, path, rule), t) : '')
+            arrow.hidden = effective.hidden = !path
+            effective.setText(!path ? '' : mode === 'deck' && !deck ? t('Choose an Anki deck.', 'Выберите колоду Anki.')
+                : destination(this.plugin, path, changeRule(readRules(this.plugin), from, path, rule), t))
         }
         modeSelect.onchange = () => {
             if (this.saving) return

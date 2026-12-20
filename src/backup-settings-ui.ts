@@ -69,8 +69,10 @@ class VaultRestoreModal extends Modal {
         const t = uiFor(this.plugin.settings)
         this.titleEl.setText(t('Saved Backups', 'Резервные копии'))
         installModalLayout(this, t)
+        this.contentEl.classList.add('rudonium-maintenance')
         this.contentEl.createEl('p', {
-            text: t('Use the same Obsidian ZIP for file transfer or restore it to a new folder. Transfer opens a comparison and never replaces files automatically. Anki.zip is a separate collection backup and is restored in Anki.', 'Один ZIP Obsidian подходит и для переноса файлов, и для восстановления в новую папку. Перенос открывает сравнение и не заменяет файлы автоматически. Anki.zip — отдельная копия коллекции для восстановления в Anki.'),
+            cls: 'rudonium-maint-context', text: t('Choose a saved Obsidian ZIP or enter its path. Restore Anki.zip separately in Anki.',
+                'Выберите копию Obsidian или укажите путь к архиву. Коллекцию из Anki.zip восстанавливайте в Anki.'),
         })
         const list = this.contentEl.createEl('select', { attr: { 'aria-label': t('Available vault backups', 'Доступные резервные копии') } })
         list.classList.add('rudonium-backup-list')
@@ -83,9 +85,15 @@ class VaultRestoreModal extends Modal {
         input.classList.add('rudonium-backup-input')
         const status = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
         status.classList.add('rudonium-wrap-anywhere')
-        const details = this.contentEl.createEl('p')
+        const details = this.contentEl.createEl('p', { cls: 'rudonium-maint-summary' })
         details.classList.add('rudonium-wrap-anywhere')
+        this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: t(
+            'Restore creates a new folder beside this vault. Your current vault stays unchanged.',
+            'После восстановления новая папка появится рядом с текущим хранилищем. Само хранилище останется без изменений.') })
         const saved = new Map<string, SavedVaultBackup>()
+        if (this.actions.transfer) this.contentEl.createEl('p', { cls: 'rudonium-maint-context', text: t(
+            'Transfer opens a comparison. You choose which existing files to replace.',
+            'При переносе откроется сравнение. Вы сами выбираете файлы для замены.') })
         const transfer = this.actions.transfer ? this.contentEl.createEl('button', { text: t('Use for Transfer', 'Использовать для переноса') }) : undefined
         const actions = storageFooter(this.contentEl)
         actions.classList.add('rudonium-wrap-controls')
@@ -106,8 +114,8 @@ class VaultRestoreModal extends Modal {
             details.setText(entry ? t(
                 `${entry.scope === 'selected' ? 'Selected folders' : 'Full vault'} · ${new Date(entry.completedAt).toLocaleString()} · Obsidian ZIP. ${entry.scope === 'selected' ? 'Only the saved selection can be restored or transferred.' : 'Transfer imports supported notes and media; vault settings remain unchanged.'}`,
                 `${entry.scope === 'selected' ? 'Выбранные папки' : 'Полное хранилище'} · ${new Date(entry.completedAt).toLocaleString()} · ZIP Obsidian. ${entry.scope === 'selected' ? 'Доступны только файлы, вошедшие в эту копию.' : 'При переносе импортируются заметки и поддерживаемые вложения; настройки хранилища сохраняются.'}`)
-                : t('Choose Obsidian.zip or a regular vault ZIP. Different existing files require an explicit choice.',
-                    'Выберите Obsidian.zip или обычный ZIP хранилища. Замена отличающихся файлов требует явного выбора.'))
+                : '')
+            details.hidden = !entry
             if (entry?.deckName) details.append(t(` Anki deck package: ${entry.deckName} (Deck.apkg).`,
                 ` Пакет колоды Anki: ${entry.deckName} (Deck.apkg).`))
         }
@@ -135,7 +143,7 @@ class VaultRestoreModal extends Modal {
                 }
                 this.contentEl.empty()
                 this.contentEl.createEl('p', { text: t('Open the restored folder in Obsidian using Open folder as vault.', 'Откройте восстановленную папку командой Obsidian «Открыть папку как хранилище».') })
-                const result = this.contentEl.createEl('p')
+                const result = this.contentEl.createEl('p', { cls: 'rudonium-maint-summary' })
                 storageStatus(result, folder, 'success')
                 result.classList.add('rudonium-wrap-anywhere')
                 this.dirty = false

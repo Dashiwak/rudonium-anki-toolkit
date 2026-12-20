@@ -6,6 +6,7 @@
  * Сопоставляет вложения хранилища с медиа Anki и готовит операции передачи. Учитывайте профиль,
  * старые ссылки и повторное использование одного файла разными карточками.
  */
+import { isAudioFile, safeAudioPath } from './audio-utils'
 import { TFile, TFolder } from 'obsidian'
 import type { App } from 'obsidian'
 import * as AnkiConnect from './anki'
@@ -458,6 +459,7 @@ async function planNamespaceAlias(app: App, attachment: TFile, sourceFilename: s
     const path = attachment.path
     const initialStamp = stamp(attachment)
     const bytes = await app.vault.readBinary(attachment)
+    if (isAudioFile(sourceFilename) && !bytes.byteLength) throw Error('Empty audio file. / Пустой аудиофайл.')
     if (attachment.path !== path || !sameStamp(attachment, initialStamp) || bytes.byteLength !== initialStamp[2]) {
         throw new Error('The local attachment changed during the check.')
     }
@@ -491,6 +493,8 @@ export async function planMedia(app: App, references: readonly MediaReference[],
     showReplacementReferences = false, pinnedProfile?: string,
     allowNewAliases: boolean | ReadonlySet<string> = false): Promise<MediaPlan[]> {
     const groups = new Map<string, AttachmentGroup>()
+    // Cache once per plan, only for shortened audio links. A complete vault path wins.
+    let sounds: Map<string, string[]> | undefined
     for (const { note, link } of references) {
         const filename = localMediaName(link)
         if (!filename) continue
@@ -498,6 +502,31 @@ export async function planMedia(app: App, references: readonly MediaReference[],
         if (!(attachment instanceof TFile)) {
             report(note, `Missing attachment ${link}.`)
             continue
+        }
+        if (isAudioFile(filename)) {
+            if (!safeAudioPath(link) || !safeAudioPath(attachment.path) || attachment.stat.size === 0) {
+                report(note, 'Check the audio path and file size. / Проверьте путь и размер аудиофайла: ' + link)
+                continue
+            }
+            if (attachment.path !== link) {
+                if (!sounds) {
+                    sounds = new Map()
+                    for (const file of app.vault.getFiles()) {
+                        if (!isAudioFile(file.path)) continue
+                        const key = mediaKey(file.name)
+                        const paths = sounds.get(key) ?? []
+                        paths.push(mediaKey(file.path))
+                        sounds.set(key, paths)
+                    }
+                }
+                const target = mediaKey(link)
+                const candidates = (sounds.get(mediaKey(filename)) ?? []).filter(path =>
+                    path === target || path.endsWith('/' + target))
+                if (candidates.length !== 1 || candidates[0] !== mediaKey(attachment.path)) {
+                    report(note, 'Use the full audio path. / Укажите полный путь к аудиофайлу: ' + link)
+                    continue
+                }
+            }
         }
         const key = mediaKey(filename)
         const group: AttachmentGroup = groups.get(key) ?? { filename, locations: new Map() }
@@ -565,6 +594,7 @@ export async function planMedia(app: App, references: readonly MediaReference[],
                 const initialStamp = stamp(attachment)
                 const bytes = await app.vault.readBinary(attachment)
                 if (attachment.path !== path || !sameStamp(attachment, initialStamp)) throw new Error('The local attachment changed during the check.')
+                if (isAudioFile(sourceFilename) && !bytes.byteLength) throw Error('Empty audio file. / Пустой аудиофайл.')
                 const local = await digest(bytes)
                 const current = managed?.path === path ? managed : undefined
                 const replace = Boolean(settings?.enabled && settings.replaceOriginal && /\.(?:jpe?g|png)$/i.test(sourceFilename) &&
@@ -642,6 +672,16 @@ export async function planMedia(app: App, references: readonly MediaReference[],
                             optimizedBytes: keepBytes ? result.bytes : undefined })
                         continue
                     }
+                }
+                // An earlier upload is not exclusive ownership. A shared audio file may still
+                // be used by unrelated notes. Preserve it and offer a distinct reviewed alias.
+                if (remote !== local && remote !== null && isAudioFile(sourceFilename)) {
+                    if (aliasKey && destinationProfile && allowNewAliases === true) {
+                        plans.push(await planNamespaceAlias(app, attachment, sourceFilename, sourceReferences,
+                            destinationProfile, aliasKey))
+                        continue
+                    }
+                    throw Error('Anki has different audio. Open Preview. / В Anki другая запись. Откройте предпросмотр.')
                 }
                 if (remote !== local && remote !== null &&
                     (!previous || previous.path !== path || remote !== previous.digest)) {
@@ -742,7 +782,7 @@ export async function applyMedia(app: App, plans: readonly MediaPlan[], index: M
                 }
                 for (const [filename, expectedRemote] of remoteNames) {
                     const actualRemote = await remoteDigest(filename)
-                    if ((record.image || record.namespaced) && filename === record.filename && expectedRemote === null && actualRemote === record.digest) {
+                    if ((record.image || record.namespaced || isAudioFile(record.path)) && filename === record.filename && expectedRemote === null && actualRemote === record.digest) {
                         needsUpload = false
                     } else if (actualRemote !== expectedRemote) {
                         throw new Error('The Anki copy changed before export.')
@@ -773,6 +813,7 @@ export async function applyMedia(app: App, plans: readonly MediaPlan[], index: M
                 const data = encode(outgoing)
                 const confirmedProfile = await checkProfile()
                 if (remoteBefore !== null) {
+                    if (isAudioFile(record.filename)) throw Error('Audio overwrite blocked. / Замена аудиофайла запрещена.')
                     if (!confirmedProfile) throw new AnkiProfileError('unavailable')
                     await confirmMediaOverwrite(record.filename, remoteBefore, confirmedProfile, checkProfile)
                 }

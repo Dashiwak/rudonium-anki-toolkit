@@ -45,9 +45,9 @@ function openPageFieldEditor(plugin: MyPlugin, editor: Editor, view: MarkdownVie
     const modal = new PageFieldModal(plugin.app)
     installModalLayout(modal, t)
     modal.titleEl.setText(t('Add Anki page field', 'Добавить поле страницы Anki'))
-    modal.contentEl.createEl('p', { text: path + ' · ' + model, cls: 'setting-item-description' })
-    const form = modal.contentEl.createEl('form')
-    const select = form.createEl('label', { text: t('Field', 'Поле') }).createEl('select')
+    modal.contentEl.createEl('p', { text: path + ' · ' + model, cls: 'rudonium-form-context' })
+    const form = modal.contentEl.createEl('form', { cls: 'rudonium-page-field-form' })
+    const select = form.createEl('label', { cls: 'rudonium-form-label', text: t('Field', 'Поле') }).createEl('select')
     const valueLabel = form.createDiv().createEl('label', { text: t('Value', 'Значение') })
     const input = valueLabel.createEl('textarea')
     input.rows = 4
@@ -55,7 +55,7 @@ function openPageFieldEditor(plugin: MyPlugin, editor: Editor, view: MarkdownVie
     input.classList.add('rudonium-full-width-field')
     const status = form.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } })
     const buttons = form.createDiv({ cls: ['modal-button-container', 'rudonium-dialog-footer'] })
-    const another = buttons.createEl('button', { text: t('Insert and add another', 'Вставить и добавить ещё'), attr: { type: 'button' } })
+    const another = buttons.createEl('button', { cls: 'rudonium-insert-next', text: t('Insert and add another', 'Вставить и добавить ещё'), attr: { type: 'button' } })
     const submit = buttons.createEl('button', { text: t('Insert field', 'Вставить поле'), cls: 'mod-cta', attr: { type: 'submit' } })
     buttons.createEl('button', { text: t('Cancel', 'Отмена'),
         attr: { type: 'button', 'data-rudonium-close-action': 'true' } }).onclick = () => modal.close()

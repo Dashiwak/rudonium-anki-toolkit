@@ -42,6 +42,7 @@ class CacheOptimizationModal extends Modal {
         this.titleEl.setText(t('Optimize Cache', 'Оптимизация кэша'))
         this.modalEl.classList.add('rudonium-modal-38rem')
         installModalLayout(this, t)
+        this.contentEl.classList.add('rudonium-maintenance')
         void this.run()
     }
 
@@ -61,7 +62,7 @@ class CacheOptimizationModal extends Modal {
             text: message,
             attr: kind === 'error' ? { role: 'alert' } : { role: 'status', 'aria-live': 'polite' },
         })
-        status.classList.add('rudonium-wrap-anywhere')
+        status.classList.add('rudonium-wrap-anywhere', 'rudonium-maint-summary')
         if (kind) storageStatus(status, message, kind)
     }
 
@@ -79,12 +80,16 @@ class CacheOptimizationModal extends Modal {
             [t('Anki ID index entries', 'Записи индекса Anki ID'), summary.idEntries],
             [t('Media links to missing notes', 'Ссылки на медиа отсутствующих записей'), summary.mediaLinks],
         ]
-        const list = this.contentEl.createEl('ul', { attr: { 'aria-label': applied ? t('Removed entries', 'Удалённые записи') : t('Entries to remove', 'Записи для удаления') } })
+        const breakdown = this.contentEl.createEl('details')
+        breakdown.createEl('summary', { text: applied ? t('Removed entries', 'Удалённые записи') : t('Entries to remove', 'Записи для удаления') })
+        const list = breakdown.createEl('ul', { cls: 'rudonium-maint-data' })
         for (const [label, count] of metrics) {
-            list.createEl('li', { text: `${label} · ${count.toLocaleString()}` })
+            const row = list.createEl('li')
+            row.createSpan({ text: label })
+            row.createEl('strong', { text: count.toLocaleString() })
         }
         this.contentEl.createEl('p', {
-            text: `${applied ? t('Cache index size', 'Размер индекса кэша') : t('Estimated cache index size', 'Оценка размера индекса кэша')} · ${formatBytes(summary.bytesBefore)} → ${formatBytes(summary.bytesAfter)}`,
+            cls: 'rudonium-maint-context', text: `${applied ? t('Cache index size', 'Размер индекса кэша') : t('Estimated cache index size', 'Оценка размера индекса кэша')} · ${formatBytes(summary.bytesBefore)} → ${formatBytes(summary.bytesAfter)}`,
         })
         if (summary.skipped) {
             this.contentEl.createEl('p', {
@@ -93,7 +98,8 @@ class CacheOptimizationModal extends Modal {
         }
         if (paths.length) {
             const details = this.contentEl.createEl('details')
-            details.createEl('summary', { text: t(`Obsolete paths · ${paths.length.toLocaleString()}`, `Устаревшие пути · ${paths.length.toLocaleString()}`) })
+            const heading = details.createEl('summary', { text: t('Obsolete paths', 'Устаревшие пути') })
+            heading.createSpan({ cls: 'rudonium-maint-badge', text: paths.length.toLocaleString() })
             const pathList = details.createEl('ul')
             for (const path of paths.slice(0, pathLimit)) {
                 pathList.createEl('li', { text: path }).classList.add('rudonium-wrap-anywhere')

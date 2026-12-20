@@ -6,6 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { stripTypeScriptTypes } = require("node:module");
 const test = require("node:test");
+require("./audio-format.cjs");
 
 async function loadFormatter() {
     const modules = new Map();
@@ -14,7 +15,7 @@ async function loadFormatter() {
             for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
         }));
     }
-    for (const name of ["format", "anki-markdown-renderer", "markdown-pipeline", "constants"]) {
+    for (const name of ["format", "anki-markdown-renderer", "markdown-pipeline", "constants", "audio-utils"]) {
         const code = fs.readFileSync(path.join(__dirname, "../../src", name + ".ts"), "utf8");
         modules.set("./" + name, new vm.SourceTextModule(stripTypeScriptTypes(code), { identifier: name }));
     }
