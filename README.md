@@ -1,3 +1,50 @@
+## English
+
+Write questions in Obsidian and review them in desktop Anki. [Installation and connection](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/quick-start.md) · [Switch from Obsidian_to_Anki](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/switch-from-obsidian-to-anki.md) · [Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CHANGELOG.md)
+
+### Your first card
+
+1. Open your Anki profile. In Obsidian, open **Rudonium Anki Toolkit → General → Quick Start**, confirm the profile and select a regular deck. New profiles get suggested rules for matching Anki models. Keep the Basic rule with `::`, select **Save Setup**, then **Done**. If your rules are already saved, skip this step.
+2. Enter `Capital of Austria? :: Vienna` as plain text in a Markdown note, on a separate line with spaces around the separator and no bullet. Save the note.
+3. Put the cursor on the line. Select **Preview Current Card → Sync this card**, review the deck and confirm. Keep the ID added to your note. To review a linked card, use **Open Current Card in Anki**.
+
+For a pair of cards, enter `die Brücke ::: bridge`. For two clozes, try `{{c1::Vienna}} is in {{c2::Austria}}.` For Image Occlusion, put the cursor on a vault image embed, choose **Create or edit card…** and draw masks. If more than one model matches, choose one or skip that rule. You can edit existing rules under **Cards**.
+
+For a marked table or text block, open **Add rule → Card format → With @ marker**. In English, a blank marker defaults to `@words`. If it is already in use, enter another marker such as `@terms`.
+
+Left-click **R** to sync the active folder profile, which initially covers the entire vault. Right-click it for the menu. Under **Sync**, use the preview to inspect individual field changes. **Run audit** checks the configured deck without exporting. You can attach local audio to a question or answer. Use the journal filters to find the operations for a particular file.
+
+### Connect desktop Anki
+
+Install [AnkiConnect](https://ankiweb.net/shared/info/2055492159) with code `2055492159` and restart Anki. Add `"app://obsidian.md"` to `webCorsOriginList` in AnkiConnect settings. Keep existing entries and other settings. Restart Anki and click **Check Connection** in Quick Start.
+
+To install manually, close desktop Obsidian 1.15.1 or later and extract the install ZIP into your vault’s `.obsidian/plugins/` folder. Check that `rudonium-anki-toolkit/` contains `main.js`, `manifest.json` and `styles.css` from the same release. Reopen Obsidian and enable the plugin in **Settings → Community plugins**. For updates, preserve your data and journals.
+
+### Enter the RemNote rule manually
+
+The technical example in the Russian section above contains the optional RemNote expression for older setups. Basic already uses `::`. Keep a single active rule for this syntax. To inspect an older expression, open the existing rule, choose **Regular expression → Template → No template** and compare the two captures with the question and answer. [More formats](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md) · [Sync errors](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/sync-errors.md) · [Card controls](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-controls.md)
+
+## Data and access
+
+Rudonium sends card fields, tags, deck names and linked media to the configured AnkiConnect endpoint. By default this is on your own computer, on port `8765`. Local backup and ZIP files stay on disk. Rudonium has no telemetry and requires no Rudonium account.
+
+- **Vault and clipboard.** Rudonium lists Markdown notes through the Obsidian vault API. Before syncing a folder it can check IDs across the vault because the same Anki ID may also appear in another folder. The selected scope determines which notes are exported. Copy buttons write the displayed value to the clipboard when clicked. Rudonium never reads the clipboard.
+- **Migration and recovery.** On startup, Rudonium checks the enabled plugins and its own and former plugins’ folders under the vault’s configuration directory (normally `.obsidian/plugins/`). If you choose to import settings from Obsidian to Anki or a former Rudonium installation, it copies known settings and sync history files. Interrupted transfers resume from a saved checkpoint. Sync and ZIP import keep recovery records in Rudonium’s own plugin folder.
+- **Desktop backups.** A manual or enabled automatic backup writes a verified ZIP to `Obsidian Anki Backups/<vault name>/` beside the vault, or to the external directory you set. Full backups include vault configuration files. An optional Anki collection backup reads the active profile’s database and media. An optional deck backup uses AnkiConnect. Restoring a vault creates a new folder beside the current one.
+- **ZIP transfer and images.** ZIP transfer reads or writes the archive you select and uses temporary files while preparing or verifying it. The image optimization command backs up selected originals beside the vault before replacing them. During export, the image replacement settings let you keep originals in a folder you choose. These desktop operations use Node’s filesystem API for external paths, streaming archives, checking file identities and publishing verified files.
+- **Safeguards when repairing cards.** Before writing, Rudonium checks the active Anki profile and reads the affected data again. If a Markdown file or Anki note has changed since the editor opened, saving stops and the plugin identifies the item to review. Markdown edits go through the Obsidian vault API. The repair window identifies each block by file and line range. Removing a block requires selecting it and confirming the deletion. The plugin’s source code is available for inspection. [Obsidian developer policies](https://docs.obsidian.md/community-directory/developer-policies)
+
+## Support and contributions
+
+Open an issue on GitFlic in English or Russian. Include your plugin, Obsidian and Anki versions and a small Markdown example. The author of Rudonium is **dashiwak**. [GitFlic Issues](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue) · [Contributing](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CONTRIBUTING.md)
+
+## License and credits
+
+GPL-3.0-only. Rudonium is based on **Obsidian_to_Anki 3.6.0**, by Pseudonium and the upstream contributors. [License](LICENSE) · [Notices](NOTICE.md) · [Upstream](https://github.com/ObsidianToAnki/Obsidian_to_Anki)
+
+
+
+
 [English](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.md) | [Русский](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.ru.md) · [Jump to English](#english)
 
 # Rudonium Anki Toolkit
@@ -98,46 +145,3 @@
 
 </details>
 
-## English
-
-Write questions in Obsidian and review them in desktop Anki. [Installation and connection](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/quick-start.md) · [Switch from Obsidian_to_Anki](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/switch-from-obsidian-to-anki.md) · [Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CHANGELOG.md)
-
-### Your first card
-
-1. Open your Anki profile. In Obsidian, open **Rudonium Anki Toolkit → General → Quick Start**, confirm the profile and select a regular deck. New profiles get suggested rules for matching Anki models. Keep the Basic rule with `::`, select **Save Setup**, then **Done**. If your rules are already saved, skip this step.
-2. Enter `Capital of Austria? :: Vienna` as plain text in a Markdown note, on a separate line with spaces around the separator and no bullet. Save the note.
-3. Put the cursor on the line. Select **Preview Current Card → Sync this card**, review the deck and confirm. Keep the ID added to your note. To review a linked card, use **Open Current Card in Anki**.
-
-For a pair of cards, enter `die Brücke ::: bridge`. For two clozes, try `{{c1::Vienna}} is in {{c2::Austria}}.` For Image Occlusion, put the cursor on a vault image embed, choose **Create or edit card…** and draw masks. If more than one model matches, choose one or skip that rule. You can edit existing rules under **Cards**.
-
-For a marked table or text block, open **Add rule → Card format → With @ marker**. In English, a blank marker defaults to `@words`. If it is already in use, enter another marker such as `@terms`.
-
-Left-click **R** to sync the active folder profile, which initially covers the entire vault. Right-click it for the menu. Under **Sync**, use the preview to inspect individual field changes. **Run audit** checks the configured deck without exporting. You can attach local audio to a question or answer. Use the journal filters to find the operations for a particular file.
-
-### Connect desktop Anki
-
-Install [AnkiConnect](https://ankiweb.net/shared/info/2055492159) with code `2055492159` and restart Anki. Add `"app://obsidian.md"` to `webCorsOriginList` in AnkiConnect settings. Keep existing entries and other settings. Restart Anki and click **Check Connection** in Quick Start.
-
-To install manually, close desktop Obsidian 1.15.1 or later and extract the install ZIP into your vault’s `.obsidian/plugins/` folder. Check that `rudonium-anki-toolkit/` contains `main.js`, `manifest.json` and `styles.css` from the same release. Reopen Obsidian and enable the plugin in **Settings → Community plugins**. For updates, preserve your data and journals.
-
-### Enter the RemNote rule manually
-
-The technical example in the Russian section above contains the optional RemNote expression for older setups. Basic already uses `::`. Keep a single active rule for this syntax. To inspect an older expression, open the existing rule, choose **Regular expression → Template → No template** and compare the two captures with the question and answer. [More formats](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md) · [Sync errors](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/sync-errors.md) · [Card controls](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-controls.md)
-
-## Data and access
-
-Rudonium sends card fields, tags, deck names and linked media to the configured AnkiConnect endpoint. By default this is on your own computer, on port `8765`. Local backup and ZIP files stay on disk. Rudonium has no telemetry and requires no Rudonium account.
-
-- **Vault and clipboard.** Rudonium lists Markdown notes through the Obsidian vault API. Before syncing a folder it can check IDs across the vault because the same Anki ID may also appear in another folder. The selected scope determines which notes are exported. Copy buttons write the displayed value to the clipboard when clicked. Rudonium never reads the clipboard.
-- **Migration and recovery.** On startup, Rudonium checks the enabled plugins and its own and former plugins’ folders under the vault’s configuration directory (normally `.obsidian/plugins/`). If you choose to import settings from Obsidian to Anki or a former Rudonium installation, it copies known settings and sync history files. Interrupted transfers resume from a saved checkpoint. Sync and ZIP import keep recovery records in Rudonium’s own plugin folder.
-- **Desktop backups.** A manual or enabled automatic backup writes a verified ZIP to `Obsidian Anki Backups/<vault name>/` beside the vault, or to the external directory you set. Full backups include vault configuration files. An optional Anki collection backup reads the active profile’s database and media. An optional deck backup uses AnkiConnect. Restoring a vault creates a new folder beside the current one.
-- **ZIP transfer and images.** ZIP transfer reads or writes the archive you select and uses temporary files while preparing or verifying it. The image optimization command backs up selected originals beside the vault before replacing them. During export, the image replacement settings let you keep originals in a folder you choose. These desktop operations use Node’s filesystem API for external paths, streaming archives, checking file identities and publishing verified files.
-- **Safeguards when repairing cards.** Before writing, Rudonium checks the active Anki profile and reads the affected data again. If a Markdown file or Anki note has changed since the editor opened, saving stops and the plugin identifies the item to review. Markdown edits go through the Obsidian vault API. The repair window identifies each block by file and line range. Removing a block requires selecting it and confirming the deletion. The plugin’s source code is available for inspection. [Obsidian developer policies](https://docs.obsidian.md/community-directory/developer-policies)
-
-## Support and contributions
-
-Open an issue on GitFlic in English or Russian. Include your plugin, Obsidian and Anki versions and a small Markdown example. The author of Rudonium is **dashiwak**. [GitFlic Issues](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue) · [Contributing](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CONTRIBUTING.md)
-
-## License and credits
-
-GPL-3.0-only. Rudonium is based on **Obsidian_to_Anki 3.6.0**, by Pseudonium and the upstream contributors. [License](LICENSE) · [Notices](NOTICE.md) · [Upstream](https://github.com/ObsidianToAnki/Obsidian_to_Anki)
