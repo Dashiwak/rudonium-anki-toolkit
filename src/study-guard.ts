@@ -2,7 +2,7 @@
 import type MyPlugin from '../main'
 import { auditRead } from './sync-audit'
 import { checkPinnedAnkiProfile } from './anki-profile'
-import { readStudyEvidence, sameStudyModel } from './study-detection'
+import { isStudyReply, readStudyEvidence, readStudyModelIds, sameStudyModel, validStudyFields } from './study-detection'
 import { studyRule } from './study-rules'
 import { ruleSetProblem } from './note-type-rules'
 import { uiFor } from './interface-language'
@@ -29,26 +29,30 @@ export async function verifyStudyBindings(plugin: MyPlugin, profile: string, sig
     await checkPinnedAnkiProfile(profile, signal)
     if (transferred.length) {
         const ids = transferred.some(([,binding]) => binding.id !== undefined)
-            ? await auditRead('modelNamesAndIds', {}, signal, 5000) : undefined
+            ? readStudyModelIds(await auditRead('modelNamesAndIds', {}, signal, 5000)) : undefined
         let multi = true
         for (let offset = 0; offset < transferred.length; offset += 50) {
             const batch = transferred.slice(offset, offset + 50)
-            let results: unknown
+            let results: readonly unknown[] | undefined
             if (multi) {
+                let response: unknown
                 try {
-                    results = await auditRead('multi', { actions: batch.map(([modelName]) =>
+                    response = await auditRead('multi', { actions: batch.map(([modelName]) =>
                         ({ action: 'modelFieldNames', version: 6, params: { modelName } })) }, signal, 10000)
                 } catch (error) {
                     if (signal?.aborted || !/(unsupported|unexpected|invalid|unknown) action|multi.*not supported/iu.test(String(error))) throw error
                     multi = false
                 }
+                if (multi) {
+                    if (!Array.isArray(response) || response.length !== batch.length) throw fail(batch[0][0])
+                    results = response
+                }
             }
             for (const [i, [name, binding]] of batch.entries()) {
-                const answer = multi ? Array.isArray(results) && results[i] :
+                const answer = results ? results[i] :
                     { error: null, result: await auditRead('modelFieldNames', { modelName: name }, signal, 5000) }
-                if (!answer || answer.error !== null ||
-                    binding.id !== undefined && (!ids || typeof ids !== 'object' ||
-                        !Object.hasOwn(ids,name) || (ids as Record<string, unknown>)[name] !== binding.id) ||
+                if (!isStudyReply(answer) || !validStudyFields(answer.result) ||
+                    binding.id !== undefined && ids?.get(name) !== binding.id ||
                     JSON.stringify(binding.fields) !== JSON.stringify(answer.result) ||
                     JSON.stringify(binding.fields) !== JSON.stringify(plugin.fields_dict[name])) throw fail(name)
             }
@@ -56,16 +60,16 @@ export async function verifyStudyBindings(plugin: MyPlugin, profile: string, sig
         await checkPinnedAnkiProfile(profile,signal)
         if (!active.length) return
     }
-    const fields: Record<string, string[]> = Object.create(null)
+    const fields = new Map<string, string[]>()
     for (const { name, binding, kind } of active) {
         signal?.throwIfAborted()
         const actual = await auditRead('modelFieldNames', { modelName: name }, signal, 5000)
-        if (!Array.isArray(actual) || actual.some(field => typeof field !== 'string') ||
+        if (!validStudyFields(actual) ||
             JSON.stringify(actual) !== JSON.stringify(plugin.fields_dict[name]) ||
             (binding && kind !== binding.kind)) throw fail(name)
-        fields[name] = actual
+        fields.set(name, actual)
     }
-    const evidence = await readStudyEvidence(fields, signal)
+    const evidence = await readStudyEvidence(Object.fromEntries(fields), signal)
     await checkPinnedAnkiProfile(profile, signal)
     for (const { name, binding, kind } of active) {
         if (binding ? !sameStudyModel(binding, evidence[name]) : evidence[name]?.kind !== kind) throw fail(name)

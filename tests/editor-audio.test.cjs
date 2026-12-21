@@ -152,6 +152,7 @@ test('three-field models use only safe recognized templates, without changing ty
     const tsv=audio.audioRule(tab.expression,fields)
     assert.equal(audio.formatAudioRow(tsv,row),'Haus\tдом\t![[C.opus]]')
     assert.throws(()=>audio.formatAudioRow(tsv,['Haus','дом','']))
+    assert.throws(()=>audio.formatAudioRow({...tsv,expression:'(Haus)(дом)(audio)?'},row,'Hausдом'), /three fields/)
     assert.equal(audio.audioRule('(.*) (.*) (.*)',fields),undefined)
     assert.equal(audio.audioRule(expression,['Question','Answer','File']),undefined)
     assert.equal(audio.audioRule(expression,['Front','Back']),undefined)

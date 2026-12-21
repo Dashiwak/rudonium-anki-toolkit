@@ -177,3 +177,23 @@ test('one editor submenu, keyboard fallback, right click, hidden actions and cle
     assert.equal(shown.length,before+1)
     assert.equal(events['editor-menu'],undefined)
 })
+
+test('non-callable or incompatible submenu APIs still open the keyboard-accessible fallback', async t => {
+    const { events, editor, view, calls, destroy } = await fixture()
+    t.after(destroy)
+    for (const setSubmenu of [null, true, () => ({})]) {
+        const root = new Menu()
+        root.addItem = configure => Menu.prototype.addItem.call(root, item => {
+            item.setSubmenu = setSubmenu
+            configure(item)
+        })
+        events['editor-menu'](root, editor, view)
+        assert.equal(root.items.length, 1)
+        const before = shown.length
+        root.items[0].click({view:{innerWidth:100,innerHeight:100}})
+        assert.equal(shown.length, before + 1)
+        assert.ok(shown.at(-1) instanceof Menu)
+        assert.equal(shown.at(-1).items.length, 2)
+    }
+    assert.deepEqual(calls, [])
+})

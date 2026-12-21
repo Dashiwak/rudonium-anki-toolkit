@@ -234,7 +234,7 @@ function encodePlainText(text: string): string {
 /** Match one existing local embed against the referenced Anki media file. A mask edit
  * never turns an incoming URL into a new Markdown embed or writes an image field. */
 export function matchesStudyImage(html: string | undefined, embed: string, alias?: string): boolean {
-    const path = /^!\[\[([^|\[\]<>\r\n]+)\]\]$/u.exec(embed)?.[1]
+    const path = /^!\[\[([^|[\]<>\r\n]+)\]\]$/u.exec(embed)?.[1]
     if (!path || !html || /[:\\]/u.test(path)) return false
     const image = /^<img\s+(?:alt="[^"<>]*"\s+)?src="([^"<>]+)"(?:\s+alt="[^"<>]*")?\s*\/?>$/iu.exec(unwrapEditorContainer(html))
     if (!image) return false

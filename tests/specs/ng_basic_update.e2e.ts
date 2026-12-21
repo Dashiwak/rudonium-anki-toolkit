@@ -177,7 +177,7 @@ describe(test_name_fmt, () => {
                 const row = (label: string, controls: string, cls = '') => `
                     <div class="setting-item ${cls}">
                         <div class="setting-item-info"><div class="setting-item-name">${label}</div></div>
-                        <div class="setting-item-control">${controls}</div>
+                        <div class="setting-item-control ${controls.includes('<select') ? 'rudonium-value-control' : ''}">${controls}</div>
                     </div>`
                 const home = select + '<button class="clickable-icon">↻</button>'
                 pane.innerHTML = `
@@ -206,6 +206,14 @@ describe(test_name_fmt, () => {
                     <div class="rudonium-settings-section" data-rudonium-tab="interface">
                         ${row('Язык интерфейса', select)}
                         ${row('Команды в палитре Obsidian', select)}
+                        ${row('Уведомления', '', 'setting-item-heading')}
+                    </div>
+                    <div class="rudonium-mask-editor">
+                        <div class="rudonium-mask-work">
+                            <button hidden class="rudonium-mask-button">Отмена</button>
+                            <div hidden class="rudonium-mask-stage"></div>
+                        </div>
+                        <div class="rudonium-mask-side"><button class="rudonium-mask-button">Изменить</button></div>
                     </div>
                     <div class="rudonium-rule-editor"><div class="rudonium-marker-body">
                         <div class="rudonium-marker-controls">
@@ -235,6 +243,11 @@ describe(test_name_fmt, () => {
                             '.rudonium-settings-group-body > .setting-item button', '[data-rudonium-tab="interface"] select']) {
                             check(Math.abs(box(selector).right - right) < 1, 'edge ' + selector)
                         }
+                        const heading = box('.setting-item-heading')
+                        check(heading.height > 0 && heading.height < 30, 'native section heading without control padding')
+                        check(box('.rudonium-mask-work button[hidden]').width === 0 && box('.rudonium-mask-stage').width === 0,
+                            'hidden mask tools')
+                        check(box('.rudonium-mask-side button').width > 0, 'visible mask tools')
                         const profile = box('.rudonium-home-selection select')
                         const deck = box('.rudonium-home-selection + .rudonium-home-selection select')
                         check(Math.abs(profile.left - deck.left) < 1 && Math.abs(profile.width - deck.width) < 1, 'profile and deck')

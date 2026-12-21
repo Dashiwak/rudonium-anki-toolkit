@@ -292,7 +292,7 @@ export class SettingsTab extends PluginSettingTab {
     private setupMaintenance(el: HTMLElement, title: string): void {
         const plugin = this.rudonium
         const t = uiFor(plugin.settings)
-        el.createEl('h3', { text: title })
+        new Setting(el).setName(title).setHeading()
         const images = t('Image Optimization', 'Оптимизация изображений')
         const imageBody = this.toolGroup(el, 'image-optimization', images, 'image')
         installImageOptimizationSettings(imageBody, plugin)
@@ -413,7 +413,7 @@ export class SettingsTab extends PluginSettingTab {
                 }),
             section('tools', 'Archives and transfer', 'Архивы и перенос', ['ZIP', t('Backups', 'Резервные копии'),
                 t('Migrate card files', 'Перенос карточек из файлов')], (el, title) => {
-                    el.createEl('h3', { text: title })
+                    new Setting(el).setName(title).setHeading()
                     const backups = this.toolGroup(el, 'backup', t('Backups', 'Резервные копии'), 'archive')
                     const archive = this.toolGroup(el, 'archives-transfer', t('Create and import ZIP', 'Создание и импорт ZIP'), 'file-archive')
                     installZipImportSettings(archive, plugin, backups)
@@ -421,7 +421,7 @@ export class SettingsTab extends PluginSettingTab {
                 }),
             section('tools', 'Checks and recovery', 'Проверка и восстановление', [t('Missing IDs', 'Карточки без ID'),
                 t('Duplicate IDs', 'Дубликаты ID'), t('Incomplete actions', 'Незавершённые операции')], (el, title) => {
-                    el.createEl('h3', { text: title })
+                    new Setting(el).setName(title).setHeading()
                     this.tool(el, t('Duplicate Anki IDs', 'Дубликаты ID Anki'), 'copy', 'anki-review-duplicate-ids')
                     this.tool(el, t('Cards without IDs', 'Карточки без ID'), 'search', 'check-cards-without-id')
                     const body = this.toolGroup(el, 'recovery', t('Incomplete actions', 'Незавершённые операции'), 'history')
@@ -440,13 +440,13 @@ export class SettingsTab extends PluginSettingTab {
             section('interface', 'Notifications', 'Уведомления', [t('Automatically close sync results', 'Закрывать итог синхронизации автоматически'),
                 t('Display time (seconds)', 'Время показа (секунды)')], (el, title) => {
                     el.classList.add('rudonium-compact-panel')
-                    el.createEl('h3', { text: title })
+                    new Setting(el).setName(title).setHeading()
                     this.unmountResults?.()
                     this.unmountResults = installSyncResultSettings(el, plugin, true)
                 }),
             section('interface', 'Editor', 'Редактор', ['Live Preview', t('Warnings', 'Предупреждения')], (el, title) => {
                 el.classList.add('rudonium-compact-panel')
-                el.createEl('h3', { text: title })
+                new Setting(el).setName(title).setHeading()
                 installEditorSettings(el, plugin, {
                     foldingChanged: () => refreshEditorIdFolding(plugin),
                     warningsChanged: () => refreshEditorCardWarnings(plugin),
@@ -490,6 +490,12 @@ export class SettingsTab extends PluginSettingTab {
             el.setAttribute('data-rudonium-search-aliases', section.aliases.join(' '))
         }
         section.mount(el, section.name)
+        // Identify wide fields once per mount, leaving toggles at their intrinsic width.
+        if (section.tab === 'sync' || section.tab === 'interface') {
+            for (const field of Array.from(el.querySelectorAll('select, input[type="text"]'))) {
+                field.closest('.setting-item-control')?.classList.add('rudonium-value-control')
+            }
+        }
         if (el.classList.contains('rudonium-compact-panel')) this.compactHints(el)
         // Some Obsidian hosts attach their native rows only after rendering all definitions.
         if (!section.tab) void Promise.resolve().then(() => {

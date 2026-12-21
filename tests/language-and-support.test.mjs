@@ -237,6 +237,11 @@ test('SettingsTab shares five tabs, sync actions and audit between native settin
         assert.equal(selected(), 'cards')
         assert.equal(nav.children[1].getAttribute('aria-selected'), 'true')
         assert.equal(byTab('home').length, 1, 'General contains only connection and profile settings')
+        const headings = [...byTab('tools'), ...byTab('interface')].flatMap(el => el.children
+            .filter(row => row.heading).map(row => row.label))
+        assert.deepEqual(headings, next === 'ru'
+            ? ['Archives and transfer', 'Checks and recovery', 'Maintenance', 'Notifications', 'Editor']
+            : ['Архивы и перенос', 'Проверка и восстановление', 'Обслуживание', 'Уведомления', 'Редактор'])
         const [connection] = byTab('home')
         const quickStart = connection.children[0].children[1]
         assert.equal(quickStart.text, first)
@@ -539,7 +544,7 @@ test('settings search opens matching sections and restores layout on clear, redr
                 if (selector === 'details') return node.tag === 'details'
                 if (selector === 'details[data-rudonium-settings-group]') return node.attrs.has('data-rudonium-settings-group')
                 if (selector === '[data-rudonium-search-title]') return node.attrs.has('data-rudonium-search-title')
-                if (selector === '.setting-item:not(.rudonium-errors-master)') return node.cls === 'setting-item'
+                if (selector === '.setting-item:not(.rudonium-errors-master, .setting-item-heading)') return node.cls === 'setting-item'
                 if (selector.startsWith('input[type="text"]')) return ['input', 'textarea', 'select'].includes(node.tag)
                 throw Error(selector)
             }
@@ -558,6 +563,7 @@ test('settings search opens matching sections and restores layout on clear, redr
             return { el, body: createSettingsGroup(el, plugin, key, title) }
         }
         const sync = section('sync', 'Настройки синхронизации', 'Обмен')
+        const heading = sync.el.createDiv({ cls: 'setting-item setting-item-heading', text: 'Настройки синхронизации' })
         const journal = createSettingsGroup(sync.body, plugin, 'journal', 'Журнал изменений')
         const report = journal.createDiv({ cls: 'setting-item', text: 'Создать отчёт' })
         const actions = report.createEl('details', { cls: 'rudonium-marker-actions-menu' })
@@ -567,7 +573,7 @@ test('settings search opens matching sections and restores layout on clear, redr
         const policy = sync.body.createDiv({ cls: 'setting-item', text: 'Конфликт правок' })
         const defaults = section('defaults', 'Параметры по умолчанию')
         const [input, status] = header.children[0].children
-        return { input, status, sync, defaults, journal: journal.parentElement, report, policy, actions }
+        return { input, status, sync, defaults, journal: journal.parentElement, report, policy, actions, heading }
     }
     let ui = render()
     const search = text => { ui.input.value = text; ui.input.oninput() }
@@ -578,6 +584,7 @@ test('settings search opens matching sections and restores layout on clear, redr
     assert.ok(ui.sync.body.parentElement.open && ui.journal.open)
     assert.equal(ui.actions.open, false, 'search must not open the delete menu of a matching rule')
     assert.ok(!ui.report.hidden && ui.policy.hidden && ui.defaults.el.hidden)
+    assert.equal(ui.heading.hidden, false, 'a visible setting keeps its section heading')
     ui.journal.ontoggle({})
     saveSettingsLayout(pane, plugin)
     assert.equal(stored.journal, false, 'search expansions are temporary')

@@ -15,7 +15,7 @@ import { savePluginDataInOrder, withFastScanReadLock } from './fast-scan'
 import { auditRead } from './sync-audit'
 import { duplicateRuleProblem, ruleSetProblem } from './note-type-rules'
 import type { TransferredRule, RuleSettings, RuleTransfer } from './note-type-rules'
-import { readStudyEvidence, sameStudyModel } from './study-detection'
+import { readStudyEvidence, readStudyModelIds, sameStudyModel } from './study-detection'
 
 interface RefreshResult {
     changed: boolean
@@ -145,14 +145,8 @@ export async function transferModelIds(signal?: AbortSignal, deadline = performa
         if (signal?.aborted || !/(unsupported|unexpected|invalid|unknown) (anki )?action|not supported|not implemented|unknown (api )?method/iu.test(String(error))) throw error
         return {}
     }
-    const ids = new Set<number>()
-    if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
-    const pairs = Object.entries(source)
-    for (const [,id] of pairs) {
-        if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id)) return {}
-        ids.add(id)
-    }
-    return Object.fromEntries(pairs)
+    const ids = readStudyModelIds(source)
+    return ids ? Object.fromEntries(ids) : {}
 }
 
 function remembered<T>(map: Record<string, T> | undefined, name: string): T | undefined {

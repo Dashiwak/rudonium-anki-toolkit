@@ -23,10 +23,23 @@ function references(side: string): string[] {
     return Array.from(side.replace(/<!--[\s\S]*?-->/gu, '').matchAll(/\{\{([^{}]*)\}\}/gu), token => token[1].trim())
 }
 
+/** AnkiConnect payloads are untrusted, even for a request with a known action. */
+export function validStudyFields(value: unknown): value is string[] {
+    if (!Array.isArray(value) || !value.length) return false
+    const fields: readonly unknown[] = value
+    for (const name of fields) if (typeof name !== 'string' || !name.trim()) return false
+    return new Set(fields).size === fields.length
+}
+
+export function isStudyReply(value: unknown): value is { error: null; result: unknown } {
+    return !!value && typeof value === 'object' && !Array.isArray(value) &&
+        'error' in value && value.error === null && 'result' in value
+}
+
 /** Non-English names work because the template and model use the same local field names. */
 export function detectStudyKind(fields: readonly string[], templates: unknown): StudyKind | undefined {
-    if (!Array.isArray(fields) || fields.length < 2 || new Set(fields).size !== fields.length ||
-        fields.some(name => typeof name !== 'string' || !name.trim() || /^(?:constructor|prototype|__proto__)$/iu.test(name)) ||
+    if (!validStudyFields(fields) || fields.length < 2 ||
+        fields.some(name => /^(?:constructor|prototype|__proto__)$/iu.test(name)) ||
         !templates || typeof templates !== 'object' || Array.isArray(templates)) return
     const rows: unknown[] = Object.values(templates)
     if (!rows.length || rows.length > 2 || !rows.every(template)) return
@@ -56,11 +69,12 @@ export function detectStudyKind(fields: readonly string[], templates: unknown): 
     if (sides.some(side => direct(side, first, second)) && sides.some(side => direct(side, second, first))) return 'reverse'
 }
 
-function readIds(result: unknown): Map<string, number> | undefined {
+export function readStudyModelIds(result: unknown): Map<string, number> | undefined {
     if (!result || typeof result !== 'object' || Array.isArray(result)) return
     const ids = new Map<string, number>()
     const seen = new Set<number>()
-    for (const [model, id] of Object.entries(result)) {
+    const entries: [string, unknown][] = Object.entries(result)
+    for (const [model, id] of entries) {
         if (!model.trim() || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || seen.has(id)) return
         seen.add(id)
         ids.set(model, id)
@@ -84,8 +98,9 @@ export async function readStudyEvidence(fields: Record<string, string[]>, signal
         /(?:unsupported|unexpected|invalid|unknown) (?:anki )?action|not supported|not implemented|unknown (?:api )?method/iu.test(String(cause))
     let ids: Map<string, number> | undefined
     try {
-        ids = readIds(await read('modelNamesAndIds', {}))
-        if (!ids || models.some(model => !ids!.has(model))) return {}
+        const verified = readStudyModelIds(await read('modelNamesAndIds', {}))
+        if (!verified || models.some(model => !verified.has(model))) return {}
+        ids = verified
     } catch (error) {
         if (signal?.aborted || !unsupported(error)) throw error
     }
@@ -103,8 +118,8 @@ export async function readStudyEvidence(fields: Record<string, string[]>, signal
                     ({ action: 'modelTemplates', version: 6, params: { modelName } })) })
                 if (!Array.isArray(result) || result.length !== batch.length) return {}
                 batch.forEach((name, i) => {
-                    const row = result[i]
-                    if (row && row.error === null) record(name, row.result)
+                    const row: unknown = result[i]
+                    if (isStudyReply(row)) record(name, row.result)
                 })
                 continue
             } catch (error) {

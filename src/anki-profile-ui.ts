@@ -410,7 +410,7 @@ export function installAnkiProfileSettings(container: HTMLElement, plugin: MyPlu
         showStatus(status, [hint, saveError].filter(Boolean).join('\n'), mismatch || !!saveError)
     }
     setting.addToggle(toggle => {
-        disableToggle = disabled => toggle.setDisabled(disabled)
+        disableToggle = disabled => { void toggle.setDisabled(disabled) }
         toggle.toggleEl.setAttribute('aria-label', label)
         toggle.setValue(isAnkiProfileLockEnabled(plugin)).onChange(async enabled => {
             if (changing || switching || enabled === isAnkiProfileLockEnabled(plugin)) return
@@ -476,8 +476,8 @@ export function showAnkiProfileProblem(plugin: MyPlugin, error: AnkiProfileError
                 names.empty()
                 if (!offline && problem.actual) {
                     const expected = problem.expected ?? expectedAnkiProfile(plugin)
-                    names.createEl('div', { text: t(`Expected · ${expected ?? 'None selected'}`, `Профиль хранилища · ${expected ?? 'Не выбран'}`) })
-                    names.createEl('div', { text: t(`Active in Anki · ${problem.actual}`, `Открыт в Anki · ${problem.actual}`), cls: 'rudonium-profile-current' })
+                    names.createDiv({ text: t(`Expected · ${expected ?? 'None selected'}`, `Профиль хранилища · ${expected ?? 'Не выбран'}`) })
+                    names.createDiv({ text: t(`Active in Anki · ${problem.actual}`, `Открыт в Anki · ${problem.actual}`), cls: 'rudonium-profile-current' })
                 }
                 showStatus(status, profileProblemText(problem, t))
                 footer.empty()
@@ -496,7 +496,7 @@ export function showAnkiProfileProblem(plugin: MyPlugin, error: AnkiProfileError
                         this.titleEl.setText(t('Connected to Anki', 'Соединение с Anki установлено'))
                         indicate('connected')
                         names.empty()
-                        names.createEl('div', { text: t(`Active in Anki · ${profile}`, `Открыт в Anki · ${profile}`), cls: 'rudonium-profile-current' })
+                        names.createDiv({ text: t(`Active in Anki · ${profile}`, `Открыт в Anki · ${profile}`), cls: 'rudonium-profile-current' })
                         showStatus(status, t('Close this window and run the operation again.',
                             'Закройте окно и запустите операцию ещё раз.'))
                         profileActions.empty()

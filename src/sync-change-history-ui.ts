@@ -490,9 +490,12 @@ class SyncChangeHistoryModal extends Modal {
                 const entry = table.createEl('tbody')
                 const line = entry.createEl('tr', { cls: 'rl-entry' })
                 const choose = checkbox(line.createEl('td'), t('Select row ', 'Выбрать строку ') + values.number, selected.has(row))
+                const highlight = () => line.setAttribute('data-highlighted', String(choose.checked || expanded.has(row)))
+                highlight()
                 choose.onchange = () => {
                     if (choose.checked) selected.add(row)
                     else selected.delete(row)
+                    highlight()
                     selectionState()
                 }
                 line.createEl('td', { text: values.number, cls: 'rl-number' })
@@ -520,6 +523,7 @@ class SyncChangeHistoryModal extends Modal {
                     extra.hidden = !extra.hidden
                     if (extra.hidden) expanded.delete(row)
                     else expanded.add(row)
+                    highlight()
                     details.setAttribute('aria-expanded', String(!extra.hidden))
                     arrow.setText(extra.hidden ? '›' : '⌄')
                     if (extra.hidden && row.audioPath) item.querySelector?.('audio')?.pause()

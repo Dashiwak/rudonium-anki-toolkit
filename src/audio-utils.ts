@@ -5,7 +5,8 @@ export const audioFolder = 'Attachments/Anki/Audio'
 export const audioLimit = 32 * 1024 * 1024
 
 export function isAudioFile(path: string): boolean {
-    if (!path || /(?:^[\\/]|^[a-z][a-z0-9+.-]*:|[\x00-\x1f<>:"?#|*\[\]])/iu.test(path)) return false
+    if (!path || /(?:^[\\/]|^[a-z][a-z0-9+.-]*:|[<>:"?#|*[\]])/iu.test(path)) return false
+    for (let i = 0; i < path.length; i++) if (path.charCodeAt(i) < 32) return false
     const name = path.split(/[\\/]/u).pop() || ''
     const dot = name.lastIndexOf('.')
     return dot > 0 && audioExtensions.includes(name.slice(dot).toLowerCase())
@@ -36,8 +37,8 @@ const tokens = new RegExp([
     /<(?<tag>code|pre|script|style|textarea)\b[^>]*>[\s\S]*?(?:<\/\k<tag>\s*>|(?![\s\S]))/,
     /<\/?[a-z][^<>]*>/,
     /\$\$[\s\S]*?\$\$|\$[^$\r\n]+\$/,
-    /!\[\[(?<wiki>[^\[\]|\r\n]+)(?:\|[^\[\]\r\n]*)?\]\]/,
-    /!\[[^\[\]\r\n]*\]\((?:<(?<bracketed>[^<>\r\n]+)>|(?<inline>(?:[^()\r\n]|\([^()\r\n]*\))+))\)/,
+    /!\[\[(?<wiki>[^[\]|\r\n]+)(?:\|[^[\]\r\n]*)?\]\]/,
+    /!\[[^[\]\r\n]*\]\((?:<(?<bracketed>[^<>\r\n]+)>|(?<inline>(?:[^()\r\n]|\([^()\r\n]*\))+))\)/,
 ].map(pattern => pattern.source).join('|'), 'gimu')
 
 export function audioRefs(text: string): AudioEmbed[] {

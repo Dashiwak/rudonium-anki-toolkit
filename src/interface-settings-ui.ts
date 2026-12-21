@@ -26,7 +26,7 @@ export function installSettingsHelp(container: HTMLElement, plugin: MyPlugin, pa
     const t = uiFor(plugin.settings)
     const header = container.createDiv({ cls: 'rudonium-settings-header' })
     if (pane !== container) {
-        header.createEl('span', { cls: 'rudonium-brand-mark', attr: { 'aria-hidden': 'true' } })
+        header.createSpan({ cls: 'rudonium-brand-mark', attr: { 'aria-hidden': 'true' } })
         header.createEl('strong', { text: 'Rudonium Anki Toolkit', cls: 'rudonium-pane-name' })
     }
     const controls = header.createDiv({ cls: 'rudonium-section-controls', attr: {

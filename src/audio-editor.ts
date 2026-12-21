@@ -26,7 +26,7 @@ function attachment(app: App, source: string, link: string) {
 }
 
 export function stopVaultAudio(parent: HTMLElement): void {
-    for (const media of Array.from(parent.querySelectorAll?.('audio.rudonium-audio-native') ?? []) as HTMLAudioElement[]) {
+    for (const media of parent.querySelectorAll?.<HTMLAudioElement>('audio.rudonium-audio-native') ?? []) {
         media.pause()
         media.removeAttribute('src')
         media.load()
@@ -43,8 +43,8 @@ export function renderVaultAudio(parent: HTMLElement, app: App, source: string, 
     audio.controls = true
     audio.preload = 'none'
     audio.onplay = () => {
-        for (const other of Array.from(audio.closest('.modal-content')?.querySelectorAll('audio.rudonium-audio-native') ?? [])) {
-            if (other !== audio) (other as HTMLAudioElement).pause()
+        for (const other of audio.closest('.modal-content')?.querySelectorAll<HTMLAudioElement>('audio.rudonium-audio-native') ?? []) {
+            if (other !== audio) other.pause()
         }
     }
     audio.onerror = () => {
@@ -188,17 +188,20 @@ export function readAudioRow(rule:AudioRule, value:string): [string,string,strin
     if (m && m[0]===value && m.length===4) return [m[1],m[2],m[3]]
 }
 export function formatAudioRow(rule:AudioRule, values:string[], original?:string):string {
-    const m=original && new RegExp(rule.expression,'du').exec(original)
+    const invalidRow = () => new Error('Check the three fields and separators. / Проверьте три поля и разделители.')
+    const m=original ? new RegExp(rule.expression,'du').exec(original) : undefined
     let line=rule.layout ? formattedWizardSample(rule.layout,values) : values.join('\t')
     if (original && m && m.indices) {
         line=original
         for (let i=3;i>0;i--) {
-            const [a,b]=m.indices[i]
-            line=line.slice(0,a)+values[i-1]+line.slice(b)
+            const span: unknown = m.indices[i]
+            if (!Array.isArray(span) || typeof span[0] !== 'number' || typeof span[1] !== 'number')
+                throw invalidRow()
+            line=line.slice(0,span[0])+values[i-1]+line.slice(span[1])
         }
     }
     const round=readAudioRow(rule,line)
     if (!round || values.length!==3 || round.some((v,i)=>v!==values[i]))
-        throw new Error('Check the three fields and separators. / Проверьте три поля и разделители.')
+        throw invalidRow()
     return line
 }

@@ -65,6 +65,7 @@ test('insertion preserves non-selected prose, Markdown metadata and neighboring 
 
 async function fixture(source,start=0,end=start) {
     class MarkdownView {}
+    class TFile {}
     const h={source,editorWrites:0,notices:[],profile:'active',deckKind:'ordinary'}
     class Modal {
         constructor(app) {
@@ -74,7 +75,7 @@ async function fixture(source,start=0,end=start) {
         close() { this.onClose(); this.closed=true }
     }
     const file={path:'Geo/Столицы.md',name:'Столицы.md'}
-    h.image={path:'Assets/Вена.png',name:'Вена.png',stat:{mtime:123,size:42}}
+    h.image=Object.assign(new TFile(),{path:'Assets/Вена.png',name:'Вена.png',extension:'png',stat:{mtime:123,size:42}})
     const editor={
         getValue:()=>h.source, getLine:i=>h.source.split('\n')[i],
         getCursor:side=>({line:0,ch:side==='from'?start:end}),
@@ -83,7 +84,7 @@ async function fixture(source,start=0,end=start) {
     }
     const view=Object.assign(new MarkdownView(),{file,editor,getMode:()=>'source'})
     const api={
-        MarkdownView, Modal, Notice:class{constructor(v){h.notices.push(v)}},
+        MarkdownView, Modal, TFile, Notice:class{constructor(v){h.notices.push(v)}},
         setIcon(){}, installModalLayout(){},
         mountMaskEditor(_target,state){h.state=state;return {dispose(){h.disposed=true}}},
 
@@ -110,7 +111,7 @@ async function fixture(source,start=0,end=start) {
         FOLDER_DECKS:{Geo:'Places'}, Syntax:{'Target Deck Line':'КОЛОДА','File Tags Line':'МЕТКИ','Suspend Line':'ПАУЗА'}}
     const plugin={
         settings, fields_dict:Object.fromEntries(Object.keys(models).map(m=>[m,['A','B']])),
-        app:{workspace:{on(){},getActiveViewOfType:()=>view,getLeavesOfType:()=>[{view}]},
+        app:{workspace:{on(event,handler){ if (event==='file-menu') h.fileMenu=handler },getActiveViewOfType:()=>view,getLeavesOfType:()=>[{view}]},
             vault:{getAbstractFileByPath:path=>path===h.image.path?h.image:file,getResourcePath:item=>'vault://'+item.path},
             metadataCache:{getCache:()=>null,getFirstLinkpathDest:link=>[h.image.name,h.image.path].includes(link)?h.image:null}},
         register(){},registerEvent(){},addCommand(command){this.command=command}
@@ -246,4 +247,15 @@ test('image editing keeps alt text and sizing, and blocks writing stale attachme
         assert.ok(h.source.startsWith((plain?'':embed+'\n')+'@image {{c1::image-occlusion:rect:'))
         assert.ok(h.source.endsWith(plain?embed:'![[Assets/Вена.png]]'))
     }
+})
+
+test('image menu only accepts an Obsidian TFile even if a folder or plain object looks like an image', async () => {
+    const h = await fixture('![[Вена.png|320]]')
+    const titles = []
+    const menu = { addItem: add => add({ setIcon(){return this}, setTitle(s){titles.push(s);return this}, onClick(){} }) }
+    h.fileMenu(menu, { name: h.image.name })
+    h.fileMenu(menu, { ...h.image })
+    assert.deepEqual(titles, [])
+    h.fileMenu(menu, h.image)
+    assert.deepEqual(titles, ['Rudonium · Маски на изображении…'])
 })

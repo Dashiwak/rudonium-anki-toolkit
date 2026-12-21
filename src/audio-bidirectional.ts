@@ -2,7 +2,7 @@
 /** Local audio is data, never a remote URL or an instruction to overwrite another file.
  * Preparation only reads media. Apply rechecks bytes and creates missing copies before
  * the ordinary bidirectional journal advances the corresponding fields. */
-import type { TFile } from 'obsidian'
+import { TFile } from 'obsidian'
 import type MyPlugin from '../main'
 import { isAudioFile, audioFolder as defaultFolder, audioLimit as maxBytes } from './audio-utils'
 import { audioRefs, safePath, safeName, sound, type AudioRef } from './audio-field'
@@ -62,8 +62,8 @@ async function localData(plugin: MyPlugin, path: string): Promise<ArrayBuffer | 
     const { vault } = plugin.app
     const file = vault.getAbstractFileByPath(path)
     if (!file) return null
-    if (!('extension' in file) || file.path !== path || (file as TFile).stat.size > maxBytes) throw failure(path)
-    return vault.readBinary(file as TFile)
+    if (!(file instanceof TFile) || file.path !== path || file.stat.size > maxBytes) throw failure(path)
+    return vault.readBinary(file)
 }
 function resolveLocal(plugin: MyPlugin, ref: AudioRef, note: string): string {
     const { vault, metadataCache } = plugin.app

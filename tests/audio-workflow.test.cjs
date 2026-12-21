@@ -7,6 +7,106 @@ const { join } = require('node:path')
 const { load } = require('./benchmark/migration-modules.cjs')
 const hash = async bytes => createHash('sha256').update(new Uint8Array(bytes)).digest('hex')
 
+test('audio inspection reads only TFile instances within the size limit', async () => {
+    class TFile {}
+    const { 'audio-bidirectional': audio } = await load(['audio-bidirectional'], {
+        TFile, requireExpectedAnkiProfile: async () => {}, readAnkiMediaBytes: async () => null,
+    }, {}, {crypto:webcrypto})
+    const meta = { path: 'Audio/word.ogg', name: 'word.ogg', extension: 'ogg', stat: {size: 3} }
+    let file = { ...meta }, reads = 0
+    const vault = { getAbstractFileByPath: () => file,
+        readBinary: async f => { reads++; assert.equal(f,file); return Uint8Array.of(1,2,3).buffer } }
+    const inspect = () => audio.inspectAudio({app:{vault}, settings:{}}, 'Demo', 'Words.md',
+        {front:'![[Audio/word.ogg]]', back:'Word'}, [], undefined, audio.audioVerification())
+    await assert.rejects(inspect(), /Check the audio file/)
+    file = Object.assign(new TFile(),meta,{stat:{size:32*1024*1024+1}})
+    await assert.rejects(inspect(), /Check the audio file/)
+    assert.equal(reads,0)
+    file = Object.assign(new TFile(),meta)
+    assert.equal((await inspect()).copies.size,1)
+    assert.equal(reads,1)
+})
+
+test('audio transfer rechecks both directions when a file becomes a folder after preview', async () => {
+    class TFile {}
+    const bytes=Uint8Array.of(7,8,9).buffer, local=new Map(), remote=new Map()
+    const { 'audio-bidirectional': audio } = await load(['audio-bidirectional'], {
+        TFile, requireExpectedAnkiProfile: async () => {}, hasPendingAnkiWrite:()=>false, hasPendingBidirectionalWrite:()=>false,
+        readAnkiMediaBytes: async name=>remote.get(name) ?? null, withBidirectionalWriteDeadline:(_app,run)=>run(),
+        invoke:async(action,{filename,data,deleteExisting})=>{
+            assert.equal(action,'storeMediaFile')
+            assert.equal(deleteExisting,false)
+            assert.ok(!remote.has(filename))
+            remote.set(filename,Uint8Array.from(Buffer.from(data,'base64')).buffer)
+            return filename
+        }
+    }, {}, {crypto:webcrypto,btoa})
+    const put=(path,data)=>local.set(path,Object.assign(new TFile(),{path,name:path.split('/').pop(),
+        extension:'ogg',stat:{size:data.byteLength},data}))
+    const vault = {getAbstractFileByPath:p=>local.get(p),getFiles:()=>[...local.values()].filter(f=>f instanceof TFile),
+        readBinary:async f=>f.data, adapter:{exists:async p=>local.has(p)}, createFolder:async path=>local.set(path,{path}),
+        createBinary:async (path,data)=>{assert.ok(!local.has(path));put(path,data)}}
+    const plugin={app:{vault},settings:{AUDIO_IMPORT_FOLDER:'Received'}}
+    const dirs=[]
+    const guard={check(){},writing(){},recorded:dir=>dirs.push(dir)}
+    for (const sending of [true,false]) {
+        const name = sending ? 'word.ogg' : 'answer.ogg'
+        const path = (sending?'Source/':'Received/')+name, token='![['+path+']]'
+        if(sending) put(path,bytes)
+        else remote.set(name,bytes)
+        const card=await audio.inspectAudio(plugin,'Demo','Words.md',{front:sending?token:'',back:''},
+            sending?[]:['[sound:'+name+']'],undefined,audio.audioVerification())
+        const apply=()=>audio.transferAudio(plugin,'Demo',card,[token],[],guard)
+        local.set(path,{path,name})
+        await assert.rejects(apply(),/Check the audio file/)
+        if(sending) put(path,bytes)
+        else local.delete(path)
+        await apply()
+        await apply()
+        assert.deepEqual(local.get(path).data,bytes)
+        assert.deepEqual(remote.get(name),bytes)
+    }
+    assert.deepEqual(dirs,['to-anki','to-obsidian'])
+})
+
+test('audio paths reject brackets and all C0 controls, while aliases and sound tags keep their boundaries', async () => {
+    const { 'audio-utils': utils, 'audio-field': field } = await load(['audio-utils','audio-field'], {})
+    for (let i=0; i<32; i++) assert.equal(utils.isAudioFile('a'+String.fromCharCode(i)+'b.mp3'),false)
+    for (const ch of ['[',']']) assert.equal(utils.isAudioFile('a'+ch+'b.ogg'),false)
+    assert.equal(utils.isAudioFile('Аудио/два слова.MP3'),true)
+    assert.deepEqual(Array.from(utils.audioRefs('![[a[.ogg]] ![[b.ogg|word]] ![test](c.ogg)'),r=>r.link),['b.ogg','c.ogg'])
+    assert.deepEqual(Array.from('[sound:a[b.mp3] [sound:А.ogg]'.matchAll(field.sound),m=>m[1]),['А.ogg'])
+})
+
+test('manual audio recovery reuses a hidden vault-window picker after a cancelled confirmation', async () => {
+    const files = [{name:'word.mp3',size:3}]
+    let confirmations = 0, clicks = 0
+    const { 'audio-restore': restore } = await load(['audio-restore'], {
+        confirmDialog:async()=>{confirmations++;return false}
+    })
+    const nodes=[]
+    const parent = {createDiv(){return this},createEl(tag, props) {
+        const node={tag,...props,click(){clicks++}}
+        nodes.push(node)
+        return node
+    }}
+    restore.attachAudioRecovery(parent, {settings:{},app:{}}, {name:'word.mp3',sources:['Words.md']},
+        'Demo',undefined,en=>en,new AbortController().signal,true,()=>true)
+    const input=nodes.find(n=>n.tag==='input')
+    assert.ok(input.hidden && input.attr.type==='file' && input.attr.accept.split(',').includes('.mp3'))
+    for(let i=0; i<2; i++) {
+        nodes.find(n=>n.tag==='button').onclick()
+        input.value='word.mp3'
+        input.files=files
+        input.onchange()
+        await new Promise(resolve=>setImmediate(resolve))
+        assert.equal(input.value,'')
+    }
+    assert.equal(confirmations,2)
+    assert.equal(clicks,2)
+    assert.equal(nodes.filter(n=>n.tag==='input').length,1)
+})
+
 test('a confirmed media upload can be reused by multiple notes and cannot overwrite shared audio', async () => {
     class TFile {}
     const remote = new Map(), writes = [], errors = []

@@ -128,7 +128,7 @@ class ExportRulesModal extends Modal {
         const panel = parent.createEl('details', { cls: 'rudonium-form-panel' })
         const summary = panel.createEl('summary')
         const title = summary.createEl('strong')
-        const condition = summary.createEl('span')
+        const condition = summary.createSpan()
         const describe = () => {
             title.setText(rule.name || t('New rule', 'Новое правило'))
             const filters = [rule.folder, rule.heading && '# ' + rule.heading,

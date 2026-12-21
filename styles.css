@@ -2832,7 +2832,7 @@ input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
     display: flex;
     justify-content: space-between;
     align-items: stretch;
-    column-gap: .35rem;
+    gap: .35rem;
     border-bottom: var(--rudonium-settings-rule);
     overflow-x: auto;
     scrollbar-width: thin;
@@ -2863,12 +2863,6 @@ input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
     outline: 2px solid var(--interactive-accent);
     outline-offset: -2px;
 }
-.rudonium-settings-pane .rudonium-settings-section > h3 {
-    margin: 1.1em 0 .35em;
-    font-size: var(--font-ui-large);
-    font-weight: var(--font-semibold);
-    color: var(--text-normal);
-}
 /* The native settings view wraps each section in a setting-item. The ribbon
    dialog uses plain divs. Give both the same insets, including the first and
    last rows, without stacking Obsidian's borders with our tab underline. */
@@ -2890,12 +2884,6 @@ input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
     border-block: 0;
     box-shadow: none;
 }
-.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="interface"] > h3 {
-    font-size: var(--font-ui-medium);
-    margin: 1rem 0 .1rem;
-    padding: 0;
-    border: 0;
-}
 .rudonium-settings-pane .rudonium-settings-section > .setting-item {
     padding: var(--rudonium-row-pad) 0;
     gap: .5rem .85rem;
@@ -2903,6 +2891,23 @@ input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
 }
 .rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="tools"] > .setting-item {
     border-bottom: var(--rudonium-settings-rule);
+}
+.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab] > .setting-item.setting-item-heading {
+    margin: 1.1em 0 .35em;
+    padding: 0;
+    border: 0;
+    min-block-size: 0;
+}
+.rudonium-settings-pane .rudonium-settings-section > .setting-item-heading .setting-item-name {
+    font-size: var(--font-ui-large);
+    font-weight: var(--font-semibold);
+    color: var(--text-normal);
+}
+.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="interface"] > .setting-item.setting-item-heading {
+    margin: 1rem 0 .1rem;
+}
+.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="interface"] > .setting-item-heading .setting-item-name {
+    font-size: var(--font-ui-medium);
 }
 .rudonium-settings-pane .rudonium-settings-section > .setting-item > .setting-item-info,
 .rudonium-settings-pane .rudonium-settings-section [data-anki-note-type-refresh] .setting-item-info,
@@ -2916,7 +2921,7 @@ input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
     flex: 0 1 auto;
     margin-inline-start: auto;
     justify-content: flex-end;
-    column-gap: .6rem;
+    gap: var(--size-4-2, 8px) .6rem;
 }
 .rudonium-settings-pane .rudonium-settings-section [data-anki-note-type-refresh] > .setting-item {
     padding-inline: 0;
@@ -2943,8 +2948,11 @@ input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
 .rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="interface"] > .setting-item .setting-item-control select {
     inline-size: min(12rem, 100%);
 }
-.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="home"] .setting-item-description:has(> [role="status"]:only-child:empty),
+.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="home"] .setting-item-description,
 .rudonium-settings-pane .rudonium-compact-panel .setting-item-description:empty { margin-block: 0; }
+.rudonium-settings-pane [data-rudonium-tab="home"] .setting-item-description > [role="status"]:not(:empty) {
+    padding-block-start: .25em;
+}
 .rudonium-settings-pane:not([data-rudonium-filtering]) .rudonium-compact-panel > .setting-item:not(.rudonium-show-description) .rudonium-hint {
     display: none;
 }
@@ -3243,7 +3251,7 @@ input.rudonium-audit-issue-search { width: 100%; margin-top: .75rem; }
 }
 .rudonium-marker-controls > label {
     grid-template-columns: auto 1fr;
-    column-gap: .3em;
+    gap: var(--size-2-2, 4px) .3em;
 }
 .rudonium-marker-controls > .rudonium-marker-model::after {
     content: "*";
@@ -3906,9 +3914,9 @@ fieldset.rudonium-quick-start-types .rudonium-marker-group > summary:hover {
 }
 /* Match the right column of the mode and scope sections, including nested
    settings. Never pin a narrow text input to a second row behind its icon. */
-.rudonium-settings-pane .rudonium-mode-panel > .setting-item > .setting-item-control:has(select),
+.rudonium-settings-pane .rudonium-mode-panel > .setting-item > .setting-item-control.rudonium-value-control,
 .rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="sync"] [data-rudonium-settings-group="sync-scope"] .setting-item-control,
-.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="sync"] [data-rudonium-settings-group="sync-audio"] .setting-item-control:has(input[type="text"]) {
+.rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="sync"] [data-rudonium-settings-group="sync-audio"] .setting-item-control.rudonium-value-control {
     flex-basis: var(--rudonium-field-width);
 }
 .rudonium-settings-pane .rudonium-mode-panel > .setting-item .setting-item-control select,
@@ -3929,7 +3937,7 @@ fieldset.rudonium-quick-start-types .rudonium-marker-group > summary:hover {
     .rudonium-settings-pane .setting-item-control {
         --rudonium-field-width: 100%;
     }
-    .rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="interface"] > .setting-item > .setting-item-control:has(select) {
+    .rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="interface"] > .setting-item > .setting-item-control.rudonium-value-control {
         flex-basis: 100%;
     }
     .rudonium-settings-pane .rudonium-settings-section[data-rudonium-tab="interface"] > .setting-item .setting-item-control select {
@@ -4993,7 +5001,6 @@ select.rudonium-run-filter { max-inline-size: 100%; }
     min-width: 0;
     container-type: inline-size;
 }
-.rudonium-mask-editor [hidden] { display: none !important; }
 .rudonium-mask-work, .rudonium-mask-side { min-width: 0; }
 .rudonium-mask-tools, .rudonium-mask-nav, .rudonium-mask-file {
     display: flex;
@@ -5139,6 +5146,8 @@ select.rudonium-run-filter { max-inline-size: 100%; }
     box-shadow: none;
 }
 .rudonium-mask-side [data-action="preview"] { margin-top: auto; }
+.rudonium-mask-editor .rudonium-mask-work [hidden],
+.rudonium-mask-editor .rudonium-mask-side [hidden] { display: none; }
 @container (max-width: 540px) {
     .rudonium-mask-work, .rudonium-mask-side { grid-column: 1 / -1; }
     .rudonium-mask-side { gap: 6px; }
@@ -5455,7 +5464,7 @@ fieldset.rudonium-quick-start-types .rudonium-study-rule-row.setting-item {
 .rudonium-log-table time { color: var(--rudonium-window-ink); display: block; }
 .rudonium-log-table small { display: block; margin-top: .1rem; }
 .rudonium-log-table .rl-entry { cursor: pointer; }
-.rudonium-log-table .rl-entry:is(:hover, :focus-within, :has(input:checked), :has([aria-expanded=true])) {
+.rudonium-log-table .rl-entry:is(:hover, :focus-within, [data-highlighted="true"]) {
     background-color: color-mix(in srgb, var(--rudonium-window-accent) 6%, transparent);
 }
 .rudonium-log-table .rl-ellipsis {

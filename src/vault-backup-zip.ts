@@ -9,6 +9,7 @@
 import { files as fs, paths as path, bytes as binary, hashes, fileErrorCode } from './desktop-io'
 import type { DesktopPaths, FileStat, FileHandle, Bytes } from './desktop-io'
 import { pipeline } from 'node:stream/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createDeflateRaw, createInflateRaw } from 'node:zlib'
 
 export interface VaultZipResult {
@@ -330,8 +331,7 @@ export async function writeVaultZip(source: string, archive: string, onProgress?
         try { return await writeVaultZipOnce(source, archive, onProgress, options) }
         catch (err) {
             if (!(err instanceof BackupSourceChanged) || attempt >= 3) throw err
-            const timers = typeof window === 'undefined' ? globalThis : window
-            await new Promise<void>(resolve => timers.setTimeout(resolve, 125 * attempt))
+            await delay(125 * attempt)
         }
     }
 }

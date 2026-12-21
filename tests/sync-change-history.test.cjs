@@ -156,11 +156,21 @@ test('history viewer filters modes, directions and IDs, renders field content as
     const panel = all().find(node => node.attrs.id === toggle.attrs['aria-controls'])
     assert.equal(panel.hidden, true)
     assert.equal(toggle.text, 'История/Крепости.md')
+    const row = toggle.parent.parent
+    const choose = row.nodes[0].nodes[0]
+    assert.equal(row.attrs['data-highlighted'], 'false')
     toggle.onclick()
+    assert.equal(row.attrs['data-highlighted'], 'true')
+    choose.checked = true
+    choose.onchange()
     assert.equal(panel.hidden, false)
     assert.equal(toggle.attrs['aria-expanded'], 'true')
     toggle.onclick()
     assert.equal(panel.hidden, true)
+    assert.equal(row.attrs['data-highlighted'], 'true', 'collapse keeps selected rows highlighted')
+    choose.checked = false
+    choose.onchange()
+    assert.equal(row.attrs['data-highlighted'], 'false')
     assert.equal(count(), 2)
     assert.ok(find('pre', '<img src=x>'))
     assert.ok(find('pre', '(Пусто)'))
@@ -595,6 +605,9 @@ test('first-field excerpts stay within 100 Unicode code points and leave the und
     assert.equal(api.historyFirstField('Word<!--' + 'secret'.repeat(2000) + '-->'), 'Word…')
     assert.equal(api.historyFirstField('<b>Зимний</b>\n   [[замок|дворец]] &amp; **сад** [sound:W.mp3]'), 'Зимний дворец & сад')
     assert.equal(api.historyFirstField('  ![[Media/test.mp3]]  '), undefined)
+    const controls = Array.from({length:32},(_,i)=>String.fromCharCode(i)).join('') + '\x7f'
+    assert.equal(api.historyFirstField('one'+controls+'two\u00a0three'), 'one two three')
+    assert.equal(api.historyFirstField('one\u0081two'), 'one\u0081two')
     assert.equal(api.historyFirstField('{{c1::Haus::дом}} [Quelle](source.md)'), 'Haus Quelle')
     const after = 'Б'.repeat(200)
     await api.recordSyncChanges(plugin, [

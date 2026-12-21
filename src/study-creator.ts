@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /** One source-editor command for all four study rules. The only write here is an undoable
  * editor replacement. Card creation in Anki stays in the normal reviewed export path. */
-import { FuzzySuggestModal, MarkdownView, Modal, Notice } from 'obsidian'
-import type { Editor, TFile } from 'obsidian'
+import { FuzzySuggestModal, MarkdownView, Modal, Notice, TFile } from 'obsidian'
+import type { Editor } from 'obsidian'
 import type MyPlugin from '../main'
 import { audioRule, readAudioRow, formatAudioRow, DraftAudio, supplyAudioEmbeds, stopVaultAudio } from './audio-editor'
 import type { AudioRule } from './audio-editor'
@@ -58,7 +58,7 @@ function countLabel(n: number, t: UiText): string {
 }
 
 function embeddedPath(line: string): string | undefined {
-    const link = /^!\[\[([^\[\]\r\n|#]+)\]\]$/u.exec(line)?.[1]
+    const link = /^!\[\[([^[\]\r\n|#]+)\]\]$/u.exec(line)?.[1]
     if (link && imageName.test(link)) return link
 }
 
@@ -66,14 +66,14 @@ function embeddedPath(line: string): string | undefined {
  * the editor adds a new study row directly below the original image instead of rewriting it. */
 function sourceEmbed(line: string): string | undefined {
     if (embeddedPath(line)) return line
-    const alias = /^!\[\[([^\[\]\r\n|#]+)\|[^\[\]\r\n]+\]\]$/u.exec(line)?.[1]
+    const alias = /^!\[\[([^[\]\r\n|#]+)\|[^[\]\r\n]+\]\]$/u.exec(line)?.[1]
     let name = alias
     if (!name) {
-        const ref = /^!\[[^\[\]\r\n]*\]\((?:<([^<>\r\n]+)>|([^\r\n]+))\)$/u.exec(line)
+        const ref = /^!\[[^[\]\r\n]*\]\((?:<([^<>\r\n]+)>|([^\r\n]+))\)$/u.exec(line)
         if (!ref) return
         try {name=decodeURIComponent(ref[1] ?? ref[2])} catch {return}
     }
-    if (imageName.test(name) && !/[:#<>\[\]|\r\n]/u.test(name) && !name.startsWith('/')) return '![['+name+']]'
+    if (imageName.test(name) && !/[:#<>[\]|\r\n]/u.test(name) && !name.startsWith('/')) return '![['+name+']]'
 }
 
 function resolveImage(plugin: MyPlugin, path:string, embedded:string) {
@@ -136,7 +136,7 @@ function openCreator(plugin: MyPlugin, editor: Editor, view: MarkdownView, onClo
     let from = editor.getCursor('from'), to = editor.getCursor('to')
     if (attachment) {
         const visible = source.split('\n').flatMap((raw,i) => {
-            const embed = sourceEmbed(raw) ?? /^@image .+ (!\[\[[^\[\]\r\n]+\]\])$/u.exec(raw)?.[1]
+            const embed = sourceEmbed(raw) ?? /^@image .+ (!\[\[[^[\]\r\n]+\]\])$/u.exec(raw)?.[1]
             return embed && resolveImage(plugin,path,embed)?.path === attachment.path ? [i] : []
         })
         if (!visible.includes(from.line) && visible.length !== 1)
@@ -386,12 +386,12 @@ export function installStudyCreator(plugin:MyPlugin):void {
         }})
     plugin.registerEvent(plugin.app.workspace.on('file-menu',(menu,file)=>{
         const view=plugin.app.workspace.getActiveViewOfType(MarkdownView)
-        if (!view?.file || !('extension' in file) || !imageName.test(file.name) || view.getMode()!=='source') return
+        if (!view?.file || !(file instanceof TFile) || !imageName.test(file.name) || view.getMode()!=='source') return
         const source=view.file
         const content=view.editor.getValue()
         if (!content.includes(file.name) && !content.includes(encodeURIComponent(file.name))) return
         menu.addItem(item=>item.setIcon('image').setTitle(t('Rudonium · Image masks…', 'Rudonium · Маски на изображении…')).onClick(()=>{
-            if (source===view.file && view===plugin.app.workspace.getActiveViewOfType(MarkdownView)) launch(view.editor,view,file as TFile)
+            if (source===view.file && view===plugin.app.workspace.getActiveViewOfType(MarkdownView)) launch(view.editor,view,file)
         }))
     }))
     plugin.register(()=>close?.())

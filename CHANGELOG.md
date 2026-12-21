@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.18.0 · Совместимость с Obsidian и проверка данных / Obsidian compatibility and data validation
+
+- Разделы настроек используют стандартные заголовки Obsidian. Обновлены стили настроек, редактора и журнала синхронизации.
+- Усилена проверка типов записей, полей и шаблонов Anki, а также файлов для аудио и масок. Уточнена обработка ошибок при работе с профилями и командами.
+- Settings now use native Obsidian headings. This release improves validation of Anki responses and attachment types, error handling and compatibility with pop-out windows.
+
+[Примечания к выпуску / Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.18.0.md)
+
 ## 0.17.6 · Исправление формата и настройки / Format repair and settings
 
 - Ссылка из уведомления открывает карточку вместе с ID и датой на следующей строке. Перед сохранением исправления плагин повторно проверяет связь, если за это время изменился другой файл.

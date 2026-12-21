@@ -119,7 +119,7 @@ function promptRows(plugin: MyPlugin, t: UiText, change: Change, rows: RecordRow
                 const eligible = rows.filter(row => change.remove ? row.block : row.converted !== undefined).length
                 const summary = this.contentEl.createDiv({ cls: 'rudonium-impact-summary' })
                 summary.createEl('strong', { text: t(`Affected notes · ${lost} of ${rows.length}`, `Затронуто записей · ${lost} из ${rows.length}`) })
-                if (lost) summary.createEl('span', { text: t('These notes will lose or change their field mappings.',
+                if (lost) summary.createSpan({ text: t('These notes will lose or change their field mappings.',
                     'У этих записей изменится сопоставление полей или пропадёт связь с блоком.') })
                 this.contentEl.createEl('p', { text: change.remove ? t(
                     `You can keep every card, or delete ${eligible} verified blocks and the Anki notes linked to them. Other blocks stay in Markdown.`,
@@ -137,7 +137,7 @@ function promptRows(plugin: MyPlugin, t: UiText, change: Change, rows: RecordRow
                         const row = rows[limit]
                         const enabled = change.remove ? !!row.block : row.converted !== undefined
                         const item = list.createEl('li')
-                        item.createEl('span', { text: `${row.file.path} · ${row.line} · ID ${row.id}` })
+                        item.createSpan({ text: `${row.file.path} · ${row.line} · ID ${row.id}` })
                         item.createEl('small', { text: enabled ? change.remove ? t('Selected for removal', 'К удалению') : t('Can convert', 'Можно преобразовать')
                             : !row.changed ? t('Link retained', 'Связь сохранится') : t('Manual review', 'Вручную'),
                             cls: enabled && change.remove ? 'rudonium-text-error' : 'rudonium-text-muted' })
@@ -181,7 +181,7 @@ function conversionTemplate(plugin: MyPlugin, t: UiText, model: string, names: s
                 this.contentEl.createEl('p', { cls: 'rudonium-form-context', text: t('Enter the Markdown around the fields. Rudonium inserts each existing ID and checks all resulting fields.',
                     'Введите Markdown вокруг полей. Rudonium добавит прежний ID и проверит значения всех полей.') })
                 const tokens = this.contentEl.createDiv({ cls: 'rudonium-template-fields' })
-                names.forEach((name, i) => tokens.createEl('span', { text: '{{' + (i + 1) + '}} ' + name }))
+                names.forEach((name, i) => tokens.createSpan({ text: '{{' + (i + 1) + '}} ' + name }))
                 const label = this.contentEl.createEl('label', { cls: 'rudonium-template-label', text: t('Markdown template', 'Шаблон Markdown') })
                 const area = label.createEl('textarea', { attr: { rows: '4' } })
                 area.value = initial

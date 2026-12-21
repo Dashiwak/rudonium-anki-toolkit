@@ -255,7 +255,7 @@ async function prepareStudyDraft(plugin: MyPlugin, connection: Connection, draft
     let evidence: StudyEvidence
     try {
         evidence = await readStudyEvidence(connection.fields, signal)
-    } catch (error) {
+    } catch {
         // With an older bridge keep manual setup usable. Never fall back to the first model.
         signal.throwIfAborted()
         evidence = {}
@@ -412,7 +412,7 @@ function renderTransferRows(plugin: MyPlugin, list: HTMLElement, rerender: () =>
         box.onchange = () => {
             if (!draft.study || !draft.recommendations) return
             draft.offerDefaults = box.checked
-            draft.study.options = box.checked ? new Map(draft.recommendations) : new Map()
+            draft.study.options = new Map<StudyKind, string[]>(box.checked ? draft.recommendations : undefined)
             rerender()
         }
         list.createEl('small',{text:t('Only free types and separators are offered.',

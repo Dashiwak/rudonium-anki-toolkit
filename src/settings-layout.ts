@@ -147,14 +147,11 @@ function highlightSettingsMatches(section: HTMLElement, pattern: RegExp, marks: 
     for (const node of nodes) {
         const matches = Array.from(node.data.matchAll(pattern))
         if (!matches.length) continue
-        const parent = node.parentElement
-        if (!parent || !parent.createEl) continue
-        const fragment = doc.createDocumentFragment()
+        const fragment = createFragment()
         let start = 0
         for (const match of matches) {
             fragment.append(node.data.slice(start, match.index))
-            const mark = parent.createEl('mark', { cls: 'rudonium-settings-match', text: match[0] })
-            fragment.append(mark)
+            const mark = fragment.createEl('mark', { cls: 'rudonium-settings-match', text: match[0] })
             marks.push(mark)
             start = match.index + match[0].length
         }
@@ -224,7 +221,7 @@ export function installSettingsFilter(header: HTMLElement, pane: HTMLElement, pl
                 searchExpansions.add(group)
             }
             const namedGroups = details.filter(group => matches(group.querySelector(':scope > summary')?.textContent ?? ''))
-            const rows = Array.from(section.querySelectorAll<HTMLElement>('.setting-item:not(.rudonium-errors-master)'))
+            const rows = Array.from(section.querySelectorAll<HTMLElement>('.setting-item:not(.rudonium-errors-master, .setting-item-heading)'))
             const matching = new Set(rows.filter(row => {
                 const controls = Array.from(row.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
                     'input[type="text"], input:not([type]), textarea, select'))

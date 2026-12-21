@@ -186,6 +186,10 @@ function fillEditorMenu(plugin: MyPlugin, menu: Menu, editor: Editor, view: View
     add('move-this-page-id', 'move')
 }
 
+function isSubmenuFactory(value: unknown): value is () => unknown {
+    return typeof value === 'function'
+}
+
 export function installCommandMenus(plugin: MyPlugin, ribbon: HTMLElement, openSettings: () => void): void {
     const catalogue = catalogues.get(plugin)
     if (!catalogue) return
@@ -196,8 +200,8 @@ export function installCommandMenus(plugin: MyPlugin, ribbon: HTMLElement, openS
             const name = 'Rudonium Anki Toolkit'
             item.setIcon('rudonium-anki-sync').setTitle(name)
             // Older versions lack native submenus. A regular item opens the same accessible list.
-            if ('setSubmenu' in item && typeof item.setSubmenu === 'function') {
-                const child: unknown = item.setSubmenu()
+            if ('setSubmenu' in item && isSubmenuFactory(item.setSubmenu)) {
+                const child = item.setSubmenu()
                 if (child instanceof Menu) {
                     fillEditorMenu(plugin, child, editor, view)
                     return

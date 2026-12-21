@@ -1,28 +1,96 @@
-## English
+[English](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.md) | [Русский](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.ru.md)
 
-Write questions in Obsidian and review them in desktop Anki. [Installation and connection](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/quick-start.md) · [Switch from Obsidian_to_Anki](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/switch-from-obsidian-to-anki.md) · [Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CHANGELOG.md)
+# Rudonium Anki Toolkit
 
-### Your first card
+Turn Markdown notes in Obsidian into Anki flashcards for spaced repetition. Preview what will change, export cards to desktop Anki, or turn on bidirectional sync to bring edits back into Obsidian.
 
-1. Open your Anki profile. In Obsidian, open **Rudonium Anki Toolkit → General → Quick Start**, confirm the profile and select a regular deck. New profiles get suggested rules for matching Anki models. Keep the Basic rule with `::`, select **Save Setup**, then **Done**. If your rules are already saved, skip this step.
-2. Enter `Capital of Austria? :: Vienna` as plain text in a Markdown note, on a separate line with spaces around the separator and no bullet. Save the note.
-3. Put the cursor on the line. Select **Preview Current Card → Sync this card**, review the deck and confirm. Keep the ID added to your note. To review a linked card, use **Open Current Card in Anki**.
+**[Version 0.18.0](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/releases/0.18.0.md)** checks AnkiConnect responses when refreshing note types and distinguishes files from folders when you add audio or images. Your existing card rules stay in place.
 
-For a pair of cards, enter `die Brücke ::: bridge`. For two clozes, try `{{c1::Vienna}} is in {{c2::Austria}}.` For Image Occlusion, put the cursor on a vault image embed, choose **Create or edit card…** and draw masks. If more than one model matches, choose one or skip that rule. You can edit existing rules under **Cards**.
+Rudonium keeps a file index to speed up repeat exports. In a benchmark with 20,000 previously exported cards in 20,000 unchanged Markdown files, a one-way vault scan took **0.16 s with Rudonium** and **54.1 s with Obsidian_to_Anki**. 
 
-For a marked table or text block, open **Add rule → Card format → With @ marker**. In English, a blank marker defaults to `@words`. If it is already in use, enter another marker such as `@terms`.
+Development and support are on GitFlic. GitHub mirrors the source code and hosts releases for Obsidian. Please use GitFlic Issues for bug reports, questions, and feature requests. [GitFlic Issues](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/issue) · [GitFlic repository](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit) · [GitHub mirror](https://github.com/Dashiwak/rudonium-anki-toolkit)
 
-Left-click **R** to sync the active folder profile, which initially covers the entire vault. Right-click it for the menu. Under **Sync**, use the preview to inspect individual field changes. **Run audit** checks the configured deck without exporting. You can attach local audio to a question or answer. Use the journal filters to find the operations for a particular file.
+[Documentation](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/README.md) · [Quick start](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/quick-start.md) · [Migrate existing card files](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/migrate-card-files.md) · [Suspension, deletion, and shared fields](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-controls.md) · [Release notes](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CHANGELOG.md) · [Wiki (Russian)](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/Home.md)
 
-### Connect desktop Anki
+## What you can do
 
-Install [AnkiConnect](https://ankiweb.net/shared/info/2055492159) with code `2055492159` and restart Anki. Add `"app://obsidian.md"` to `webCorsOriginList` in AnkiConnect settings. Keep existing entries and other settings. Restart Anki and click **Check Connection** in Quick Start.
+- Write cards on a single line, in a marked block, or on **a dedicated page**. For several questions in one note, use the heading format and add `#anki-section` to each question heading. The text below the heading is its answer. Choose a built-in Markdown format for an Anki note type or define your own with a regular expression. You can map several tables and text blocks to the same note type using distinct markers such as `@words`.
+- Sync supported fields in either direction. With **bidirectional sync** enabled, an edit to a linked field in Anki can update the corresponding text in Obsidian. Preview each affected note, the fields that will change and the direction of each change. Filter the sync log by result or identify a card by the beginning of its first field.
+- **Attach audio** to a question or answer, for example `das Haus ![[Audio/Haus.mp3]] :: house`. Sync audio files in either direction or use a dedicated `Audio` field.
+- **Create cloze and image occlusion cards** in the Obsidian editor. Draw masks over an image without changing the original file.
+- **Audit a deck** to find missing links, duplicate first fields, duplicate IDs and other sync errors. Review the matching source or Anki note before repairing its link. [Sync errors and repairs](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/sync-errors.md)
+- **Preview an export**, check the destination deck, and choose which files to send. Map folders to decks to keep different subjects in separate decks.
+- **Sync a single card**. Place the cursor in the card, run Preview Current Card, then choose Sync this card to review and apply the changes.
+- **Back up a vault** or selected folders, and transfer Markdown files and attachments in a ZIP archive.
+- **Migrate existing card files** from supported plugins. Preview the records found in each file, select the ones to convert and keep the existing links to Anki. [Supported formats and examples](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/migrate-card-files.md)
+- Cards created with **Obsidian_to_Anki** can continue syncing in their existing format. Import your settings and review the field mappings in Quick Start. Your existing rules take precedence over suggested presets. Keep the existing Anki note IDs to preserve links and review history.
 
-To install manually, close desktop Obsidian 1.15.1 or later and extract the install ZIP into your vault’s `.obsidian/plugins/` folder. Check that `rudonium-anki-toolkit/` contains `main.js`, `manifest.json` and `styles.css` from the same release. Reopen Obsidian and enable the plugin in **Settings → Community plugins**. For updates, preserve your data and journals.
+## Setup
+
+1. Open desktop Anki on the computer where you use Obsidian. Select the Anki profile where you want to study your cards. [Download Anki](https://apps.ankiweb.net/)
+2. In Anki, open **Tools → Add-ons → Get Add-ons**, enter `2055492159`, and restart Anki. If AnkiConnect is already installed, check that it is enabled. [AnkiConnect on AnkiWeb](https://ankiweb.net/shared/info/2055492159)
+3. Open **Tools → Add-ons**, select **AnkiConnect**, and click **Config**. Add `"app://obsidian.md"` to the `webCorsOriginList` array. Keep your existing entries and other settings. This example shows the default local connection with Obsidian added.
+
+   ```json
+   {
+     "apiKey": null,
+     "apiLogPath": null,
+     "webBindAddress": "127.0.0.1",
+     "webBindPort": 8765,
+     "webCorsOrigin": "http://localhost",
+     "webCorsOriginList": [
+       "http://localhost",
+       "app://obsidian.md"
+     ]
+   }
+   ```
+
+4. Save the configuration, restart Anki, and leave the selected profile open while you work in Obsidian.
+5. Open your vault in desktop Obsidian **1.15.1 or later**. Under **Settings → Community plugins**, enable community plugins if prompted. Choose **Browse** and search for **Rudonium Anki Toolkit**. If it is listed, click **Install**, then **Enable**. You can also install from the release ZIP as described below. [Download Obsidian](https://obsidian.md/)
+6. The plugin starts in English. To change the language, open **Interface → Interface Language** in its settings and reload the plugin to update command names. Open **General → Quick Start** and wait for the automatic connection check. Verify that the profile name matches the one open in Anki. Continue with **Set up your first card** below to choose your deck, note type, and card format.
+
+After you enable Rudonium, look for the **R** button ![Anki ribbon icon](Images/anki-ribbon-sync.png) on the far left of Obsidian. Left-click to run sync for the folders in your active folder profile, which initially covers the entire vault. Right-click for quick actions. To try syncing just one card first, follow **Set up your first card** below.
+
+### Manual installation from a release ZIP
+
+1. Open the release you want on GitFlic and download `Rudonium-<version>-Install.zip`. [GitFlic project](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit)
+2. Extract the ZIP into your vault’s `.obsidian/plugins/` folder. Inside `rudonium-anki-toolkit/` you should see `main.js`, `manifest.json`, and `styles.css`. If your vault uses a custom configuration folder, use that folder in place of `.obsidian`.
+3. Open **Settings → Community plugins** and enable **Rudonium Anki Toolkit**. To update an existing installation, close Obsidian, replace the release files in the existing plugin folder, and reopen the vault. Check the version in the plugin settings.
+
+## Set up your first card
+
+**Quick Start** suggests rules for compatible Anki note types. Try `Capital of Austria? :: Vienna` for a basic card or `das Haus ::: house` for a card and its reverse. Write either example on its own line without a bullet. The RemNote example below shows how to use a bullet instead.
+
+A RemNote-style card fits on one line. The question goes before `::` and the answer after it. This example uses the **Basic** Anki note type, which has two fields, **Front** and **Back**.
+
+1. **Choose the deck and note type.** Open **Quick Start** and choose an ordinary deck, such as **Default**. Under **Markdown rules**, select **Edit** beside **Basic**. If there is no rule yet, select **Add rule**. In the rule window choose **Basic** and **RemNote · single line**. Check the question about the Rudonium logo and its answer. Choose **Save rule**, then **Save Setup** in Quick Start.
+2. **Write one card.** Create a Markdown note in a folder included in your sync profile. Paste just this line into the editor as ordinary text and save the note.
+
+   ```markdown
+   - Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? :: Khokhloma
+   ```
+
+3. **Preview and export.** Leave bidirectional sync off for this example (the default). Place the cursor on the card, open the command palette, and run **Preview Current Card**. Check the destination deck. **Front** should read `Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble?` and **Back** should read `Khokhloma`. Choose **Sync this card**, review the proposed creation, and click **Export Changes**.
+4. **Find the ID.** After a successful export, switch the note to **Source mode**. Rudonium writes the ID assigned by Anki directly below the card. Your number will be different.
+
+   ```markdown
+   - Which Russian folk painting style do the red berries and golden leaves on the Rudonium Anki Toolkit logo resemble? :: Khokhloma
+   <!--ID: 1795150951806-->
+   ```
+
+   By default the ID is an HTML comment, hidden in Reading view. With **ID Comments** turned off, the line reads `ID: 1795150951806` instead. Leave your generated ID in place when editing the question or answer. To see the linked note in Anki, place the cursor on the card and run **Open Current Card in Anki**.
+
+![The Rudonium logo and a RemNote card about its Khokhloma motif, before and after export to Anki.](Images/remnote-first-card-en.png)
 
 ### Enter the RemNote rule manually
 
-The technical example in the Russian section above contains the optional RemNote expression for older setups. Basic already uses `::`. Keep a single active rule for this syntax. To inspect an older expression, open the existing rule, choose **Regular expression → Template → No template** and compare the two captures with the question and answer. [More formats](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md) · [Sync errors](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/sync-errors.md) · [Card controls](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-controls.md)
+If you selected the preset above, the rule is already saved. To enter the same expression by hand, open the plugin settings and select **Cards → Markdown rules**. Next to **Basic**, click **Edit**. If it has no rule yet, click **Add rule** and select **Basic**. Under **Card format**, choose **Regular expression**. Paste the following line into **Regular expression**, exactly as shown, then click **Save rule**.
+
+```regex
+^(?:[-*+][ \t]+)?((?!::)[^\s](?:(?:(?!::)[^\r\n])*?(?!::)[^\s])?)[ \t]*::(?!:)[ \t]*((?!::)[^\s](?:(?:(?!::)[^\r\n])*?(?!::)[^\s])?)(?:[ \t]*::[ \t]*(?:R|[FB]=[a-z]{2,3}\\?_[A-Z]{2}\.?))*[ \t]*(?=\r?$)
+```
+
+The first capture group fills the first Anki field (the question), and the second fills the next field (the answer). Paste only the expression into the setting, without surrounding slashes or flags. In your Markdown note, enter the question and answer as in step 2. [More card formats](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/en/card-formats.md)
 
 ## Data and access
 
@@ -41,107 +109,3 @@ Open an issue on GitFlic in English or Russian. Include your plugin, Obsidian an
 ## License and credits
 
 GPL-3.0-only. Rudonium is based on **Obsidian_to_Anki 3.6.0**, by Pseudonium and the upstream contributors. [License](LICENSE) · [Notices](NOTICE.md) · [Upstream](https://github.com/ObsidianToAnki/Obsidian_to_Anki)
-
-
-
-
-[English](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.md) | [Русский](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=README.ru.md) · [Jump to English](#english)
-
-# Rudonium Anki Toolkit
-
-Пишите карточки в заметках Obsidian и повторяйте их в Anki. Для обычной карточки достаточно одной строки.
-
-```markdown
-Столица Австрии? :: Вена
-```
-
-[Wiki — справочник по задачам](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/Home.md) · [Установка и подключение](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/01-start.md) · [Переход с Obsidian_to_Anki](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/07-migration.md) · [История версий](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=CHANGELOG.md)
-
-## Как создать первую карточку
-
-1. Откройте нужный профиль настольной Anki. В Obsidian откройте **Rudonium Anki Toolkit → Основные → Быстрый старт**. При английском интерфейсе выберите **General → Quick Start**.
-2. Проверьте профиль и колоду. В новом профиле плагин предлагает готовые правила для распознанных типов Anki. Для примера выше достаточно обычной карточки с `::`. Нажмите **Сохранить настройки → Готово**. Если правила уже сохранены, переходите к следующему шагу.
-3. Вставьте строку с вопросом в заметку как обычный текст, без ограждения из обратных кавычек, маркера списка и отступа. Сохраните заметку.
-4. Поставьте курсор на строку. Вызовите **Предпросмотр текущей карточки** через меню Rudonium в редакторе или палитру команд. На лицевой стороне должно быть «Столица Австрии?», на обороте — «Вена». Проверьте колоду.
-5. Нажмите **Синхронизировать эту карточку** и подтвердите создание. Плагин добавит ID записи Anki. Сохраните его при следующих правках.
-
-**Если в заметке уже есть ID из Obsidian_to_Anki**, сначала [проверьте перенесённые правила](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/07-migration.md). Для существующей карточки предпросмотр должен показывать её прежнюю связь с Anki.
-
-## Четыре готовых формата
-
-| Что вы хотите выучить | Что написать или сделать | Результат |
-| --- | --- | --- |
-| Факт · Basic | `Столица Австрии? :: Вена` | Один вопрос |
-| Слово в обе стороны · Basic (and reversed card) | `die Brücke ::: мост` | Одна запись, две карточки |
-| Пропуски · Cloze | `{{c1::Вена}} — столица {{c2::Австрии}}.` | По карточке на каждый номер |
-| Подписи на рисунке · Image Occlusion | Поставьте курсор на `![[Дом.png]]`, выберите **Создать или изменить карточку…** и закройте подписи масками | По карточке на каждую группу масок |
-
-Ставьте пробелы по обе стороны `::` и `:::`. Если плагин нашёл несколько подходящих типов, укажите нужный или пропустите предложение. Названия типов в вашей коллекции могут отличаться. Список правил доступен в **Карточки → Правила Markdown**. [Примеры всех форматов](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/02-cards.md)
-
-Для таблицы или блока текста откройте **Добавить правило → Формат карточки → С маркером @**. В русском интерфейсе пустое поле маркера означает `@словарь`. Если этот маркер уже занят, укажите другой, например `@термины`.
-
-## Пять возможностей для повседневной работы
-
-1. **[Редактор карточек](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/02-cards.md)** показывает вопрос, ответ и пропуски до вставки. Маски хранятся отдельно от исходного рисунка.
-2. **[Двусторонняя синхронизация](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/03-sync.md)** позволяет проверить изменения по полям и выбрать, какие правки перенести из Anki в Markdown.
-3. **[Аудиовложения](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/04-audio.md)** добавляют произношение прямо к слову или ответу. Для отдельной дорожки можно использовать существующее поле `Audio`.
-4. **[Аудит и журнал](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/05-journal.md)** помогают найти карточку по первому полю, проверить её связь с Anki и перейти к исходной строке заметки.
-5. **[Перенос прежних правил](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/07-migration.md)** позволяет продолжить работу с вашими обозначениями и ID. Отдельно проверьте типы, у которых изменились поля.
-
-Кнопка **R** слева запускает синхронизацию выбранных папок. На новой установке область может включать всё хранилище. Правая кнопка мыши открывает меню. Для первого опыта с одной записью используйте предпросмотр под курсором.
-
-## Подключение и справка
-
-Нужны настольные Obsidian от 1.15.1 и Anki с [AnkiConnect](https://ankiweb.net/shared/info/2055492159). Если подключение уже работает, менять конфигурацию не требуется. Чтобы выбрать русский язык, откройте **Interface → Interface Language → Русский** и перезапустите плагин.
-
-[Установка по шагам](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/01-start.md) · [Проверка и восстановление](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/06-audit.md) · [Копии и перенос файлов](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/wiki/08-backup.md) · [Полное руководство по запуску](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/ru/quick-start.md)
-
-В исходниках справочник начинается с `docs/wiki/Home.md`. Для чтения в Obsidian откройте папку `docs/wiki` как отдельное хранилище.
-
-<details>
-<summary>Настройка AnkiConnect при первом подключении</summary>
-
-В Anki установите дополнение `2055492159` и перезапустите программу. В настройках AnkiConnect добавьте `"app://obsidian.md"` в список `webCorsOriginList`. Сохраните остальные адреса и параметры. Ниже показан пример для стандартного локального подключения.
-
-```json
-{
-  "apiKey": null,
-  "apiLogPath": null,
-  "webBindAddress": "127.0.0.1",
-  "webBindPort": 8765,
-  "webCorsOrigin": "http://localhost",
-  "webCorsOriginList": [
-    "http://localhost",
-    "app://obsidian.md"
-  ]
-}
-```
-
-Перезапустите Anki, откройте профиль и нажмите **Проверить соединение** в быстром старте.
-
-</details>
-
-<details>
-<summary>Пример служебного ID и совместимость с прежним форматом RemNote</summary>
-
-В режиме исходного текста после первой синхронизации можно увидеть такую запись. Номер для вашей карточки выдаст Anki. Не копируйте ID из примера.
-
-```markdown
-Столица Австрии? :: Вена
-<!--ID: 1795150951806-->
-```
-
-### Как ввести правило RemNote вручную
-
-Этот вариант пригодится для сверки старого правила. Встроенный Basic уже обрабатывает `::`. Одновременное назначение того же разделителя другому типу может вызвать конфликт.
-
-В **Карточки → Правила Markdown** откройте существующее правило RemNote. Если вам требуется пользовательское выражение, выберите **Формат карточки → Регулярное выражение → Шаблон → Без шаблона**. Первая группа заполняет вопрос, вторая — ответ.
-
-```regex
-^(?:[-*+][ \t]+)?((?!::)[^\s](?:(?:(?!::)[^\r\n])*?(?!::)[^\s])?)[ \t]*::(?!:)[ \t]*((?!::)[^\s](?:(?:(?!::)[^\r\n])*?(?!::)[^\s])?)(?:[ \t]*::[ \t]*(?:R|[FB]=[a-z]{2,3}\\?_[A-Z]{2}\.?))*[ \t]*(?=\r?$)
-```
-
-[Другие форматы и шаблоны](https://gitflic.ru/project/dashiwak/rudonium-anki-toolkit/blob?file=docs/ru/card-formats.md)
-
-</details>
-

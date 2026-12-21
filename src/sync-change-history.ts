@@ -130,14 +130,14 @@ export function historyFirstField(value?: string): string | undefined {
     // The raw budget can cut through a surrogate pair or a hidden comment.
     const text = value.slice(0, 8192).replace(/[\uD800-\uDBFF]$/u, '')
         .replace(/<!--[\s\S]*?(?:-->|$)|<[^<>]*>|!\[\[[^\]\n]+\]\]|\[sound:[^\]\n]*\]|!\[[^\]\n]*\]\([^()\n]+\)/giu, ' ')
-        .replace(/\[\[([^\[\]\n]*?)\]\]/gu, (_, target: string) => target.split('|').pop() ?? '')
-        .replace(/\[([^\[\]\n]+)\]\([^()\n]+\)/gu, '$1')
+        .replace(/\[\[([^[\]\n]*?)\]\]/gu, (_, target: string) => target.split('|').pop() ?? '')
+        .replace(/\[([^[\]\n]+)\]\([^()\n]+\)/gu, '$1')
         .replace(/\{\{c\d+::([^{}]*?)\}\}/giu, (_, body: string) => body.split('::', 1)[0])
         .replace(/&(?:nbsp|amp|lt|gt|quot|apos|#39);/gu, code => ({
             '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&#39;': "'",
         })[code])
         .replace(/(\*\*|__|`|~~)(.+?)\1/gu, '$2')
-        .replace(/[\s\u0000-\u001f\u007f]+/gu, ' ').trim()
+        .replace(/(?:\s|(?=\p{ASCII})\p{Cc})+/gu, ' ').trim()
     if (!text) return undefined
     if (text.length <= firstFieldLimit && value.length <= 8192) return text
     const chars = Array.from(text)

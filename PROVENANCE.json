@@ -4,7 +4,7 @@
   "release": {
     "id": "rudonium-anki-toolkit",
     "name": "Rudonium Anki Toolkit",
-    "version": "0.17.6",
+    "version": "0.18.0",
     "license": "GPL-3.0-only"
   },
   "upstream": {
@@ -26,19 +26,19 @@
     {
       "path": "manifest.json",
       "bytes": 383,
-      "sha256": "f61edb4bf2996e1ccfb3f43ed93d32da9165d57a35899424e9f00f369c2da0fa",
+      "sha256": "c1bab50ccb5788152660096abbd9d70f2be80db5e8f86b84902501e84e2eb493",
       "change": "modified"
     },
     {
       "path": "package-lock.json",
       "bytes": 26767,
-      "sha256": "684ea5a864143f1c0f4ed49fdc0380c3d0a57523ae24bd4ca56819b0222a28d0",
+      "sha256": "dfa2e9d5f194999573e576c1643c23fbb3350eaa9c0cd50723b24bd52b35eb86",
       "change": "modified"
     },
     {
       "path": "package.json",
       "bytes": 2307,
-      "sha256": "decf9e5c75bcec55d54aa71202c056a4ceddced0a2945c024ed2939e59b02c4b",
+      "sha256": "66a3fe7271b4f889babb89db140274c786dd8ea99ba39f7d2cd015ec0150a603",
       "change": "modified"
     },
     {
@@ -97,8 +97,8 @@
     },
     {
       "path": "src/anki-profile-ui.ts",
-      "bytes": 30372,
-      "sha256": "1afd394b1b6f3687f95bcd403e7f99a1aa83c2cb2b1f32d75a793f60dd723a22",
+      "bytes": 30363,
+      "sha256": "ab6402bb27abe8aa35c77588267512121ac4c5b0c29b1a8ef8832f587f93ca16",
       "change": "added"
     },
     {
@@ -169,26 +169,26 @@
     },
     {
       "path": "src/audio-bidirectional.ts",
-      "bytes": 18215,
-      "sha256": "18ca248fd1f9efc6bc6ac2f3367128d90d5ccd838e887ece4feac0375c2a7e50",
+      "bytes": 18192,
+      "sha256": "25d0895f192821749e63a8a78aeb4d693b9e549c4eabe031d8044dbee52d537a",
       "change": "added"
     },
     {
       "path": "src/audio-editor.ts",
-      "bytes": 10715,
-      "sha256": "63bd91d60f0e8ca04dc71131a19fa1952323844db24a7aa85129867a656b3a8b",
+      "bytes": 10893,
+      "sha256": "37dbbc797ff8ccf732371da3b2ef775f4c5c9656264182d07fe62d745acf214c",
       "change": "added"
     },
     {
       "path": "src/audio-field.ts",
-      "bytes": 3434,
-      "sha256": "d9d66f13ca7c45d550b10631aa045ead6c4495e701e228c5a332820e39b12640",
+      "bytes": 3433,
+      "sha256": "88b57602270e2268e1f7d2b2265740b18f5826f7306fe1f668befff94efa3ea7",
       "change": "added"
     },
     {
       "path": "src/audio-restore.ts",
-      "bytes": 6280,
-      "sha256": "129b3076e3d88ca49c6e06af3b30153d10d104a874fc3218fac43615222e68c2",
+      "bytes": 6349,
+      "sha256": "dbedaffb2f9eef83490055c7e448178f7f9931caac9cc2a0462a1ae953c90fff",
       "change": "added"
     },
     {
@@ -211,8 +211,8 @@
     },
     {
       "path": "src/audio-utils.ts",
-      "bytes": 3409,
-      "sha256": "ce674c68ed6e1b3a2cfa88509082df5aca373a5825c663094b3cd68ba24b04be",
+      "bytes": 3480,
+      "sha256": "844c8084259ef49d3030f69690dc4b8abe64f427c0366f2ef36b63b6ef3a995f",
       "change": "added"
     },
     {
@@ -277,8 +277,8 @@
     },
     {
       "path": "src/bidirectional-markdown.ts",
-      "bytes": 29031,
-      "sha256": "88215c257d8090f623c108de88e05e1c82b4e67399a3b6d791ce6ad23fa7a6a7",
+      "bytes": 29030,
+      "sha256": "2a85899b7a7a51bce8272a1144305e0694ce5a50a7a7944282d76c447b4f7a55",
       "change": "added"
     },
     {
@@ -403,8 +403,8 @@
     },
     {
       "path": "src/command-preferences.ts",
-      "bytes": 19196,
-      "sha256": "eda358a3743578ec9fed7b6b5cd9424c34c1d560fb7c937195620c363fdcf465",
+      "bytes": 19293,
+      "sha256": "a678ac4d35c8f8ad346e8eb2e38f036a12e714f9a16bb70d4ca661016bb502d7",
       "change": "added"
     },
     {
@@ -439,8 +439,8 @@
     },
     {
       "path": "src/deck-routes-ui.ts",
-      "bytes": 23840,
-      "sha256": "5977c462fd70f1d6703eb692364f0a288a83bf0d2d6d20a6d870c85dae74d7ee",
+      "bytes": 23830,
+      "sha256": "3e1eb85a15d463c54890700e79aa29bc0da460968839947fcd05bd11630cd760",
       "change": "added"
     },
     {
@@ -583,8 +583,8 @@
     },
     {
       "path": "src/export-rules-ui.ts",
-      "bytes": 14314,
-      "sha256": "f7f46e2e15724820f60139a0e21a03123b0a8c1457e325ca6781e14b08a45883",
+      "bytes": 14310,
+      "sha256": "8c3ed6142393042b6852ebf5b194b7b433d6d2d920d15c920605fbc593a47da5",
       "change": "added"
     },
     {
@@ -613,8 +613,8 @@
     },
     {
       "path": "src/first-connection.ts",
-      "bytes": 59485,
-      "sha256": "a876783e46a542eee9ae84bf9b5feb0b640aea7c68c9bac6bf1dd48f6958b88d",
+      "bytes": 59498,
+      "sha256": "ccdea4b20f786964187e109b36e79044a2693772bd507e9ff13444225f0e7f97",
       "change": "added"
     },
     {
@@ -697,8 +697,8 @@
     },
     {
       "path": "src/interface-settings-ui.ts",
-      "bytes": 10079,
-      "sha256": "11081a36f23b50e48533c4b1728bd0a0093b359bbf7eb17ba4170800ac395440",
+      "bytes": 10073,
+      "sha256": "82f033750a0a1c2043d94cdacc432744b0838a245741fd3ea857d4468ba58315",
       "change": "added"
     },
     {
@@ -877,8 +877,8 @@
     },
     {
       "path": "src/note-type-refresh.ts",
-      "bytes": 23023,
-      "sha256": "2c4a23763ae2e5e8fb31496749aef74e0c0f6279aad129df55a5cd02db7059c9",
+      "bytes": 22802,
+      "sha256": "17ab4829843fcc531e63e518723998475a07f5118cea67fc10b51f694994c33f",
       "change": "added"
     },
     {
@@ -1033,8 +1033,8 @@
     },
     {
       "path": "src/rule-lifecycle.ts",
-      "bytes": 42865,
-      "sha256": "3768796c377ffad4ac7e52dc9a947b2b69c4c3a18704bf66e53f4505d261290c",
+      "bytes": 42847,
+      "sha256": "ab79e9aee0c4a2a5302db7d37abfb2e32f97f95dd2d2b2e3d90ea789272ad415",
       "change": "added"
     },
     {
@@ -1063,8 +1063,8 @@
     },
     {
       "path": "src/settings-layout.ts",
-      "bytes": 16534,
-      "sha256": "a434943bb47a516957b1a162744743adb3fac8b66a010ff28103665ed923e5fb",
+      "bytes": 16421,
+      "sha256": "0952172eb261edc3b4e9c1dd493ea34ce3548828ca9f6ed16b2744465d510a56",
       "change": "added"
     },
     {
@@ -1075,8 +1075,8 @@
     },
     {
       "path": "src/settings.ts",
-      "bytes": 34945,
-      "sha256": "98f6dabc8214354f88972cab6d7f415ba40b818c24a64361655ff502eb2d8109",
+      "bytes": 35366,
+      "sha256": "475fc54b65e7daff0cad678e568569ce1053112dcae685c76897e7077d522133",
       "change": "modified"
     },
     {
@@ -1117,20 +1117,20 @@
     },
     {
       "path": "src/study-creator.ts",
-      "bytes": 25263,
-      "sha256": "286d76608e36d1f990506c8b49cd5c2692e95680bc814aac3998898da9003ecd",
+      "bytes": 25250,
+      "sha256": "5eb5950225b8384f6c83cbc1b0e61fd61801ea63b718e0c91155e0e261d6a09b",
       "change": "added"
     },
     {
       "path": "src/study-detection.ts",
-      "bytes": 9014,
-      "sha256": "c538627d5d3e6104406a11e743cba540c15cc00defb345403ce38f7784eb19b0",
+      "bytes": 9692,
+      "sha256": "04401ac42bd7e1bd1119f823abcc4616984546beb65480474bb29446948e4d99",
       "change": "added"
     },
     {
       "path": "src/study-guard.ts",
-      "bytes": 4320,
-      "sha256": "c5985dc2594ae98f1467899640f767889cb221e74a48e1a93fde7ea5451da446",
+      "bytes": 4493,
+      "sha256": "2574b1fcada0a9fab88dd7134f9df775530f6fb774b8ceee97d439556f2eb838",
       "change": "added"
     },
     {
@@ -1183,14 +1183,14 @@
     },
     {
       "path": "src/sync-change-history-ui.ts",
-      "bytes": 43528,
-      "sha256": "9dac3092816421225724f60cb1eba41cad5bd7bac79fb0512383a4b93b72d7a9",
+      "bytes": 43743,
+      "sha256": "2e360eda87b5ac48e8ab9f53a34c5fcc3ae5083498353e83ee1261c8d6e920e7",
       "change": "added"
     },
     {
       "path": "src/sync-change-history.ts",
-      "bytes": 22927,
-      "sha256": "2cf1cf95acb0ccac947d90c24e563622d4ce01bb377a024187a79c098d4b4aec",
+      "bytes": 22928,
+      "sha256": "aedeaa2716a4dd85b4ae0c0e60bd1f580ad55fd2a011a0482303327c92948191",
       "change": "added"
     },
     {
@@ -1255,8 +1255,8 @@
     },
     {
       "path": "src/vault-backup-zip.ts",
-      "bytes": 36938,
-      "sha256": "5100dd349527936fc61e4852162d21121f8f8fdc9a1f4161b923f83ed0f5fa9e",
+      "bytes": 36867,
+      "sha256": "6e3896530c40a559fd4807d7cd71afe842e39816476ac6fe70107b8fc7dfe97e",
       "change": "added"
     },
     {
@@ -1315,8 +1315,8 @@
     },
     {
       "path": "styles.css",
-      "bytes": 311088,
-      "sha256": "dbe05acb4e5c4afdc222636cfb40637d66cd75c1bee1974c476fd86fe230bf8d",
+      "bytes": 311605,
+      "sha256": "286bd5f880871305d97281b98b4ec56699586d87fed7cfe2307e0ef3a471bb38",
       "change": "modified"
     },
     {
@@ -1331,12 +1331,12 @@
     {
       "path": "manifest.json",
       "bytes": 383,
-      "sha256": "f61edb4bf2996e1ccfb3f43ed93d32da9165d57a35899424e9f00f369c2da0fa"
+      "sha256": "c1bab50ccb5788152660096abbd9d70f2be80db5e8f86b84902501e84e2eb493"
     },
     {
       "path": "styles.css",
-      "bytes": 311088,
-      "sha256": "dbe05acb4e5c4afdc222636cfb40637d66cd75c1bee1974c476fd86fe230bf8d"
+      "bytes": 311605,
+      "sha256": "286bd5f880871305d97281b98b4ec56699586d87fed7cfe2307e0ef3a471bb38"
     }
   ],
   "dependencies": {
@@ -1351,6 +1351,6 @@
     "This record is not a digital signature or a copyright clearance.",
     "Original conflicting license declarations remain recorded; this report does not resolve them.",
     "Compilation, desktop behavior and dependency license compatibility are not asserted by this collector.",
-    "This source package retains the dependency notices collected for 0.17.0. The release builder regenerates the inventory from the installed dependencies for 0.17.6."
+    "This source package retains the dependency notices collected for 0.17.0. The release builder regenerates the inventory from the installed dependencies for 0.18.0."
   ]
 }

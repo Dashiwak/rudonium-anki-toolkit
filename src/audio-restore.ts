@@ -94,12 +94,13 @@ export function attachAudioRecovery(parent:HTMLElement, plugin:MyPlugin, issue:A
     if (remote && safeName(remote) && plugin.settings.AUDIO_FROM_ANKI!==false) {
         controls.createEl('button',{text:t('Restore from Anki…','Восстановить из Anki…')}).onclick=()=>void restore()
     }
-    controls.createEl('button',{text:t('Choose file…','Указать файл…')}).onclick=()=>{
-        const pick=parent.ownerDocument.createElement('input')
-        pick.type='file'
-        pick.accept=audioExtensions.join(',')
-        pick.onchange=()=>{ const file=pick.files?.[0];if(file)void restore(file) }
-        pick.click()
+    const pick=controls.createEl('input',{attr:{type:'file',accept:audioExtensions.join(',')}})
+    pick.hidden=true
+    pick.onchange=()=>{
+        const file=pick.files?.[0]
+        pick.value='' // Allow another attempt with the same file after cancellation.
+        if(file)void restore(file)
     }
+    controls.createEl('button',{text:t('Choose file…','Указать файл…')}).onclick=()=>pick.click()
 }
 

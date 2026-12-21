@@ -13,6 +13,7 @@ class El {
     constructor(opts = {}) { this.nodes=[]; this.text=opts.text || '' }
     createEl(tag, opts) {const node=new El(opts); node.tag=tag; this.nodes.push(node); return node}
     createDiv(opts){return this.createEl('div',opts)}
+    createSpan(opts){return this.createEl('span',opts)}
     all(){return [this,...this.nodes.flatMap(x=>x.all())]}
     setText(text){this.text=text}
     focus(){}

@@ -38,9 +38,41 @@ test('typed, optional-reverse, conditional, malformed, hidden or incomplete temp
         { a: { Front:'{{cloze:Вопрос}}{{Ответ}}', Back:'{{cloze:Вопрос}}{{Ответ}}' } },
         { a: { ...direct, Front: '{{Вопрос}}'.repeat(16000) } },
     ]) assert.equal(detect(fields, bad), undefined)
-    for (const badFields of [['Вопрос','Ответ','Add Reverse'], ['Вопрос','Вопрос'], ['Вопрос',''], ['Вопрос','constructor']]) {
+    for (const badFields of [null, {}, 'invalid', ['Вопрос', 2], ['Вопрос', null], ['Вопрос', '   '],
+        ['Вопрос','Ответ','Add Reverse'], ['Вопрос','Вопрос'], ['Вопрос',''], ['Вопрос','constructor']]) {
         assert.equal(detect(badFields, template), undefined)
     }
+})
+
+test('malformed AnkiConnect rows never acquire templates or shift the next model', async () => {
+    for (const row of [null, undefined, 'broken', {}, [], { error: null }, { result: template },
+        { error: false, result: template }, { error: 'failed', result: template }]) {
+        const api = await detector(action => action === 'modelNamesAndIds'
+            ? { A: 19, B: 21 } : [row, { error: null, result: template }])
+        assert.deepEqual(plain(await api.readStudyEvidence({ A: fields, B: fields })), {
+            B: { kind: 'basic', fields, id: 21 },
+        })
+    }
+})
+
+test('active starter bindings stop at invalid field names before checking card templates', async () => {
+    let response = fields, reads = 0
+    const host = { uiFor: () => en => en, checkPinnedAnkiProfile() {}, auditRead: action => {
+        if (action === 'modelFieldNames') return response
+        reads++
+        return action === 'modelNamesAndIds' ? { A: 19 } : [{ error: null, result: template }]
+    } }
+    const { 'study-guard': guard, 'study-rules': rules } = await load(['study-guard', 'study-rules'], host)
+    const settings = { CUSTOM_REGEXPS: { A: rules.studyExpression('basic') },
+        STUDY_BINDINGS: { A: { id: 19, fields, kind: 'basic' } } }
+    const verify = () => guard.verifyStudyBindings({ settings, fields_dict: { A: response } }, 'Profile')
+    for (response of [null, {}, [], ['A','A'], ['A', 3], ['A',' '], ['A',null], new Array(2)]) {
+        await assert.rejects(verify, /refresh/)
+    }
+    assert.equal(reads, 0)
+    response = fields
+    await verify()
+    assert.equal(reads, 2)
 })
 
 test('evidence reads bounded batches, tolerates an individual failure and handles unsupported older bridges', async () => {

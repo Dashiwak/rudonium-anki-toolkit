@@ -2,7 +2,7 @@
 import { isAudioFile, audioRefs as embedRefs, audioName, safeAudioPath as safePath, replaceAudioRefs } from './audio-utils'
 
 export { safePath }
-export const sound = /\[sound:([^\[\]\r\n]+)\]/gu
+export const sound = /\[sound:([^[\]\r\n]+)\]/gu
 const tokenMarker = 'RudoniumAudioMark'
 export function safeName(name: string): boolean {
     return !name.includes('/') && safePath(name) && isAudioFile(name)

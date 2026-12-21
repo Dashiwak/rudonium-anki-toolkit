@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import overlay from '../Build/overlay-source.cjs'
 import { loadSync } from './benchmark/load-sync.mjs'
-import { useHost } from './benchmark/host.mjs'
+import { TFile, useHost } from './benchmark/host.mjs'
 
 const id = 1795150951806
 const profile = 'Test'
@@ -25,8 +25,8 @@ async function fixture(t) {
     const store = new Map(), files = new Map([[file.path, file]]), media = new Map()
     const counts = { send: 0, receive: 0, fields: 0 }
     const hooks = {}
-    const put = (path, data) => files.set(path, { name: path.split('/').pop(), path, extension: path.split('.').pop(),
-        stat: { mtime: 1, ctime: 1, size: data.length }, data })
+    const put = (path, data) => files.set(path, Object.assign(new TFile(), { name: path.split('/').pop(), path, extension: path.split('.').pop(),
+        stat: { mtime: 1, ctime: 1, size: data.length }, data }))
     const events = {}
     function write(text) {
         file.text = text

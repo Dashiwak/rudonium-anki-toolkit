@@ -108,3 +108,27 @@ test('new phone ZIPs use a Rudonium marker and read current and legacy markers a
         } finally { await zip.dispose() }
     }
 })
+
+test('vault backup retries a changed source even after the originating window is gone', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rudonium-zip-retry-'))
+    t.after(() => fs.rm(dir, {recursive: true, force: true}))
+    const root = path.join(dir, 'Vault')
+    const output = path.join(dir, 'Test.zip')
+    const restored = path.join(dir, 'Restored')
+    await fs.mkdir(root)
+    const source = path.join(root, 'Example.md')
+    await fs.writeFile(source, 'old')
+    const { 'vault-backup-zip': zip } = await load(['vault-backup-zip'], {}, {}, {
+        window: undefined, setTimeout: undefined,
+    })
+    let attempts = 0
+    const newer = 'saved after initial inventory'
+    await zip.writeVaultZip(root, output, progress => {
+        if (progress.phase === 'write' && progress.files === 0 && progress.bytes === 0 && !progress.path) {
+            if (++attempts === 1) require('node:fs').writeFileSync(source, newer)
+        }
+    })
+    assert.equal(attempts, 2)
+    await zip.restoreVaultZip(output, restored)
+    assert.equal(await fs.readFile(path.join(restored, 'Example.md'), 'utf8'), newer)
+})
